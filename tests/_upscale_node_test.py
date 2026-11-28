@@ -1,0 +1,1101 @@
+"""Drive H3 Chain Upscale end to end with numpy fakes.
+
+The heavy steps (upscale, refine, decode, encode) are replaced with small
+fakes that record what they were asked to do, so this checks the node's
+own logic: which clips run, what is reused, when the head is faded, when
+the chain is joined, and how long the movie and its sound come out.
+
+Numpy only, no ComfyUI or torch.
+
+    python tests/_upscale_node_test.py
+"""
+
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import types
+
+import numpy as np
+
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+_PKG_DIR = os.path.dirname(_TESTS_DIR)
+FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
+RATE = 32000
+CALLS = []
+COPIES = []
+SIGMAS = []
+
+try:
+    from PIL import Image as PIL_IMAGE
+except ImportError:  # thumbnails are then only checked for not crashing
+    PIL_IMAGE = None
+
+
+def pixel_frames(steps):
+    return sum(FRAME_PER_TOKEN[k % 5] for k in range(steps))
+
+
+def steps_for_frames(frames):
+    t = 0
+    while pixel_frames(t) < frames:
+        t += 1
+    return t if pixel_frames(t) == frames else None
+
+
+class T:
+    """numpy-backed stand-in for a torch tensor."""
+
+    def __init__(self, a):
+        self.a = np.asarray(a)
+
+    shape = property(lambda self: self.a.shape)
+    ndim = property(lambda self: self.a.ndim)
+
+    def __getitem__(self, idx):
+        return T(self.a[idx])
+
+    def contiguous(self):
+        return self
+
+    def clone(self):
+        return T(self.a.copy())
+
+    def cpu(self):
+        return self
+
+    def unsqueeze(self, d):
+        return T(np.expand_dims(self.a, d))
+
+    def numpy(self):
+        return self.a
+
+    def flatten(self):
+        return T(self.a.reshape(-1))
+
+    def tolist(self):
+        return self.a.tolist()
+
+    def float(self):
+        return self
+
+
+def save(path, tensors, metadata=None):
+    """Write a real safetensors file (float32), so header reads are tested."""
+    header, blobs, offset = {}, [], 0
+    for key in sorted(tensors):
+        a = np.ascontiguousarray(tensors[key].a, dtype=np.float32)
+        data = a.tobytes()
+        header[key] = {"dtype": "F32", "shape": list(a.shape),
+                       "data_offsets": [offset, offset + len(data)]}
+        offset += len(data)
+        blobs.append(data)
+    if metadata:
+        header["__metadata__"] = {k: str(v) for k, v in metadata.items()}
+    raw = json.dumps(header).encode()
+    raw += b" " * (-len(raw) % 8)
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<Q", len(raw)) + raw + b"".join(blobs))
+
+
+def load(path):
+    with open(path, "rb") as handle:
+        size = struct.unpack("<Q", handle.read(8))[0]
+        header = json.loads(handle.read(size))
+        body = handle.read()
+    out = {}
+    for key, info in header.items():
+        if key == "__metadata__":
+            continue
+        first, end = info["data_offsets"]
+        a = np.frombuffer(body[first:end], dtype=np.float32)
+        out[key] = T(a.reshape(info["shape"]).copy())
+    return out
+
+
+def install(outdir):
+    for name in ("comfy", "comfy_api"):
+        sys.modules[name] = types.ModuleType(name)
+    mm = types.ModuleType("comfy.model_management")
+    mm.soft_empty_cache = lambda: None
+    mm.unload_all_models = lambda: None
+    sys.modules["comfy.model_management"] = mm
+    sys.modules["comfy"].model_management = mm
+    impl = types.ModuleType("comfy_api.input_impl")
+    impl.VideoFromFile = lambda p: ("VIDEO", p)
+    sys.modules["comfy_api.input_impl"] = impl
+    lf = types.ModuleType("comfy.latent_formats")
+
+    class MiniMaxH3Video:
+        latent_rgb_factors = [[0.5, 0.2, -0.1]] * 24
+        latent_rgb_factors_bias = [0.0, 0.0, 0.0]
+    lf.MiniMaxH3Video = MiniMaxH3Video
+    sys.modules["comfy.latent_formats"] = lf
+    fp = types.ModuleType("folder_paths")
+    fp.get_output_directory = lambda: outdir
+    fp.get_temp_directory = lambda: os.path.join(outdir, "_temp")
+    sys.modules["folder_paths"] = fp
+
+    pkg = types.ModuleType("h3up_pkg")
+    pkg.__path__ = [_PKG_DIR]
+    sys.modules["h3up_pkg"] = pkg
+
+    def stub(name, **attrs):
+        m = types.ModuleType("h3up_pkg." + name)
+        m.__dict__.update(attrs)
+        sys.modules["h3up_pkg." + name] = m
+
+    def under_root(root, path, default=""):
+        root = os.path.realpath(root)
+        p = (path or "").strip() or default
+        if not p:
+            return None
+        p = os.path.realpath(os.path.join(root, p))
+        return p if p == root or p.startswith(root + os.sep) else None
+
+    def under_output(path):
+        # read the output folder each call, so tests that switch it work
+        return under_root(fp.get_output_directory(), path, "h3_context")
+
+    stub("nodes", _st_load=load, _write_safetensors=save,
+         _under_output=under_output, _under_root=under_root)
+    stub("refine_blend", steps_for_frames=steps_for_frames)
+
+    # the refine's sampler and sigmas are built on the node from its own
+    # settings: stand-ins that say which settings they came from
+    samplers = types.ModuleType("comfy.samplers")
+
+    class KSampler:
+        SAMPLERS = ["euler", "dpmpp_2m"]
+    samplers.KSampler = KSampler
+    samplers.sampler_object = lambda name: "sampler:" + name
+    sys.modules["comfy.samplers"] = samplers
+    sys.modules["comfy"].samplers = samplers
+
+    def start_noise_sigmas(model, start_noise, steps, prefix):
+        SIGMAS.append((float(start_noise), int(steps)))
+        return T(np.linspace(start_noise / 100.0, 0.0, int(steps) + 1))
+    stub("sigma_tools", start_noise_sigmas=start_noise_sigmas)
+
+    def upscale_video(video, name, scale):
+        CALLS.append(("upscale", scale))
+        return T(video.a.repeat(2, axis=3).repeat(2, axis=4))
+
+    def refine_tiled(model, cond, sampler, sigmas, video, audio, seed,
+                     index, start, steps, *a, **k):
+        kfs = cond[0][1].get("minimax_keyframes") or []
+        held = k.get("held")
+        CALLS.append(("refine", index, seed, steps, start,
+                      [kf["resolved_frame_index"] for kf in kfs],
+                      None if held is None else
+                      (tuple(held.shape), float(held.a.flat[0])),
+                      cond[0][0]))
+        out = video.a + 0.0
+        if held is not None:
+            out[:, :, :held.shape[2]] = held.a
+        return T(out)
+
+    def blend_head(c_vid, p_vid, overlap, curve):
+        CALLS.append(("blend", overlap))
+        assert p_vid.shape[3:] == c_vid.shape[3:]
+        return T(c_vid.a), [0.5]
+
+    def frame_path(folder, i):
+        return os.path.join(folder, "%08d.png" % i)
+
+    def saved_frames(folder, total):
+        n = 0
+        while n < total and os.path.isfile(frame_path(folder, n)):
+            n += 1
+        return n
+
+    def decode_video(vae, video, folder, trim, lead=None):
+        total = pixel_frames(int(video.shape[2]))
+        start = saved_frames(folder, total)
+        thumb = os.sep + "thumbs" + os.sep in folder
+        CALLS.append(("thumb" if thumb else "decode", start, total,
+                      None if lead is None else (
+                          tuple(lead.shape), float(lead.a.flat[0]))))
+        for i in range(start, total):
+            if thumb and PIL_IMAGE is not None:
+                # a real picture, so the thumbnail can be made from it
+                PIL_IMAGE.new("RGB", (int(video.shape[4]) * 16,
+                                      int(video.shape[3]) * 16)).save(
+                    frame_path(folder, i), format="PNG")
+            else:
+                open(frame_path(folder, i), "wb").close()
+        return total
+
+    def decode_audio(audio_vae, audio, trim, frames):
+        n = int(round(frames / 24.0 * RATE))
+        return T(np.full((2, n), float(audio.a.flat[0]), np.float32)), RATE
+
+    def write_mp4(frame_paths, wave, rate, path, codec, *a, **k):
+        if callable(frame_paths):
+            frame_paths = frame_paths()
+        count = 0
+        for p in frame_paths:
+            assert os.path.isfile(p), "frame missing when encoded: " + p
+            count += 1
+        CALLS.append(("mp4", os.path.basename(path), count,
+                      None if wave is None else wave.shape, codec))
+        if k.get("info") is not None:
+            k["info"]["encoder"] = codec
+        with open(path, "wb") as f:
+            f.write(b"v" * count)
+        return count
+
+    def make_preview(src, dst, gpu=False):
+        CALLS.append(("preview", os.path.basename(src)))
+        if not os.path.isfile(dst):
+            shutil.copyfile(src, dst)
+        return dst
+
+    class CopyRefused(ValueError):
+        pass
+
+    def join_copies(parts, wave, rate, path, *a, **k):
+        # the fake clip videos hold one byte per frame
+        count = 0
+        for clip, first, end in parts:
+            assert os.path.isfile(clip), "clip video missing: " + clip
+            have = os.path.getsize(clip)
+            count += (have if end is None else end) - first
+        COPIES.append([(os.path.basename(c), f, e) for c, f, e in parts])
+        CALLS.append(("mp4", os.path.basename(path), count,
+                      None if wave is None else wave.shape, "copy"))
+        with open(path, "wb") as f:
+            f.write(b"v" * count)
+        return count
+
+    stub("video_out", PREVIEW_SUBDIR="h3_preview", gpu_encoders=lambda: [],
+         CopyRefused=CopyRefused, join_copies=join_copies,
+         gpu_for=lambda c: {"libx264": "h264_nvenc"}.get(c),
+         make_preview=make_preview,
+         preview_name=lambda src: "preview_%s_%d.mp4" % (
+             os.path.basename(src).replace(".", "_"),
+             os.stat(src).st_mtime_ns),
+         grab_frame=lambda path, i: b"PNG:%s:%d" % (
+             os.path.basename(path).encode(), i))
+
+    stub("disk_upscale", upscale_video=upscale_video, upscale_list=lambda: ["u"],
+         _decode_video_to_disk=decode_video, _decode_audio=decode_audio,
+         _frame_path=frame_path, _saved_frames=saved_frames,
+         write_mp4=write_mp4)
+    stub("chain_upscale", refine_tiled=refine_tiled, TOKEN_CEILING=74898)
+    stub("upscale_join_blend", blend_head=blend_head)
+    import h3up_pkg.upscale_pass as up
+    return up
+
+
+def make_chain(outdir, clips, steps=37, pins=None, name="h3_context",
+               prompts=None):
+    """Clips 1..n. steps is one length for all, or a list, one per clip.
+    pins and prompts, when given, are what each clip's file records, one
+    per clip, as Save Latent writes them (None: not recorded).
+    """
+    folder = os.path.join(outdir, name)
+    os.makedirs(folder, exist_ok=True)
+    lengths = steps if isinstance(steps, list) else [steps] * clips
+    for i, s in enumerate(lengths[:clips], start=1):
+        a_steps = int(round(pixel_frames(s) * 5 / 3.0))
+        meta = {}
+        if pins is not None and pins[i - 1] is not None:
+            meta["pin_frames"] = pins[i - 1]
+        if prompts is not None and prompts[i - 1] is not None:
+            meta["prompt"] = prompts[i - 1]
+        save(os.path.join(folder, "clip_%05d.safetensors" % i), {
+            "video": T(np.full((1, 24, s, 4, 6), i, np.float32)),
+            "audio": T(np.full((1, 32, 2, a_steps), i, np.float32))}, meta)
+    return pixel_frames(lengths[0])
+
+
+class FakeInner:
+    def __init__(self, weights):
+        self.weights = weights
+
+    def state_dict(self):
+        return dict(self.weights)
+
+
+class FakeModel:
+    def __init__(self, weights, patches=None):
+        self.model = FakeInner(weights)
+        self.patches = patches or {}
+
+
+def model_ids(up):
+    w = {"diffusion_model.a": np.arange(10, dtype=np.float32),
+         "diffusion_model.b": np.ones(10, np.float32)}
+    base = up._model_id(FakeModel(w))
+    assert base == up._model_id(FakeModel(dict(w))), "must be stable"
+    other = dict(w, **{"diffusion_model.b": np.zeros(10, np.float32)})
+    assert up._model_id(FakeModel(other)) != base, "different weights"
+    lora = {"diffusion_model.a": [(1.0, (np.ones(4, np.float32),), 1.0,
+                                   None, None)]}
+    with_lora = up._model_id(FakeModel(w, lora))
+    assert with_lora != base, "a LoRA must count"
+    # loading writes the LoRA into the weight it patches; that must not
+    # make the model look different
+    loaded = dict(w, **{"diffusion_model.a": np.zeros(10, np.float32)})
+    assert up._model_id(FakeModel(loaded, lora)) == with_lora
+    stronger = {"diffusion_model.a": [(0.5, (np.ones(4, np.float32),), 1.0,
+                                       None, None)]}
+    assert up._model_id(FakeModel(w, stronger)) != with_lora, "strength"
+    print("model id: weights and LoRAs count, a loaded LoRA does not move it")
+
+
+def kinds(name):
+    return [c for c in CALLS if c[0] == name]
+
+
+def main():
+    outdir = tempfile.mkdtemp()
+    up = install(outdir)
+    node = up.MiniMaxH3ChainUpscale()
+    frames = make_chain(outdir, 3)
+    assert frames == 124
+
+    base = dict(vae="vae", chain_folder="h3_context", output_folder="",
+                pin_length="22",
+                upscale_model="u", scale="2x", custom_scale=2.0, refine=True, make_video=True,
+                sound="chain audio", codec="H.264", crf=14,
+                encoder_speed="slow", audio_kbps="320",
+                keep_frames=True, gpu_encode=False, make_movie=False,
+                token_budget=70000,
+                tile_overlap=64, min_tile_size=256, blend_curve="smooth",
+                sampler_name="euler", start_noise=63.0, upscale_steps=4,
+                model="m", conditioning=[["c", {}]], audio_vae="avae",
+                unique_id="7")
+
+    def key(**kw):
+        # the Video settings as the panel sends them
+        k = {"codec": "H.264", "crf": 14, "encoder_speed": "slow",
+             "audio_kbps": "320", "gpu_encode": False,
+             "sound": "chain audio"}
+        k.update(kw)
+        return k
+
+    def run(index, **kw):
+        args = dict(base, clip_index=index)
+        args.update(kw)
+        return node.run(**args)
+
+    def movie(**kw):
+        # the panel's Create movie button
+        return run(1, make_movie=True, **kw)
+
+    # whole chain, in order: clips never join by themselves
+    for i in (1, 2, 3):
+        out = run(i)
+    assert not [c for c in kinds("mp4") if c[1].endswith("_upscaled.mp4")], \
+        "upscaling the last clip must not make the movie"
+    root = os.path.join(outdir, "h3_chain_upscale", "h3_context")
+    st = up.chain_status("h3_context")
+    assert st["movie_state"] == "none" and st["movie_ready"], st
+    assert st["movie_reasons"] == [], st
+    out = movie()
+    mpath = os.path.join(root, "h3_context_upscaled.mp4")
+    assert out["result"][0] == mpath, out["result"][0]
+    assert [c[1] for c in kinds("refine")] == [1, 2, 3]
+    seeds = {c[2] for c in kinds("refine")}
+    assert len(seeds) == 1, "every clip must share the chain seed"
+    assert all(c[3] == 7 for c in kinds("refine")), "22 frames is 7 steps"
+    assert [c[4] for c in kinds("refine")] == [0, 30, 60], \
+        "equal clips: each starts 37 - 7 steps after the last"
+    assert not kinds("blend"), \
+        "refined with the head held: nothing to fade or ease"
+    # the previous clip's upscale of the overlap (its last 7 steps) is
+    # held in the refine with a noise mask of 0: no keyframes added
+    assert [c[5] for c in kinds("refine")] == [[], [], []], kinds("refine")
+    assert [c[6] for c in kinds("refine")] == [
+        None, ((1, 24, 7, 8, 12), 1.0), ((1, 24, 7, 8, 12), 2.0)], \
+        "clip 2 held from clip 1's upscale, clip 3 from clip 2's"
+    assert {c[7] for c in kinds("refine")} == {"c"}, "the prompt is kept"
+    assert set(SIGMAS) == {(63.0, 4)}, \
+        "the refine starts at the node's start noise, for its step count"
+    # every clip after the first is decoded with the previous clip's 5
+    # upscaled steps before the overlap (steps 25-29) as a lead-in
+    assert [c[3] for c in kinds("decode")] == [
+        None, ((1, 24, 5, 8, 12), 1.0), ((1, 24, 5, 8, 12), 2.0)], \
+        kinds("decode")
+    assert [c[2] for c in kinds("decode")] == [124, 124, 124], \
+        "the lead-in frames are not kept"
+    joined = [c for c in kinds("mp4") if c[1].endswith("_upscaled.mp4")]
+    assert len(joined) == 1
+    total = 102 + 102 + 124
+    assert joined[0][2] == total, joined[0]
+    assert joined[0][3] == (2, int(round(total / 24.0 * RATE))), joined[0]
+    status = up.chain_status("h3_context")
+    assert status["done"] == [1, 2, 3] and status["movie"], status
+    assert status["movie_state"] == "current", status
+    assert status["movie_changed"] == [], status
+    assert all(s["state"] == "done" for s in status["states"]), status
+    # a clip refined before joins were pinned shows as out of date
+    mp2 = os.path.join(outdir, "h3_chain_upscale", "h3_context",
+                       "clip_00002", "manifest.json")
+    m2 = up.plan.read_json(mp2)
+    old = dict(m2, settings={k: v for k, v in m2["settings"].items()
+                             if k != "head"})
+    up.plan.write_json(mp2, old)
+    assert up.chain_status("h3_context")["states"][1] == {
+        "clip": 2, "state": "stale", "why": "unpinned", "was": None}
+    up.plan.write_json(mp2, m2)
+    assert m2["settings"]["head"] == "masked-held" and \
+        "head" not in up.plan.read_json(mp2.replace("00002", "00001"))[
+            "settings"], "clip 1 has nothing to pin to"
+    print("whole chain: 3 clips upscaled, 2 heads faded, one seed, movie "
+          "of %d frames with sound to match" % total)
+
+    # thumbnails: frame 0 of every clip, made once, at 96 px high
+    thumbs = up.chain_status("h3_context")["thumbs"]
+    assert sorted(thumbs) == ["1", "2", "3"], thumbs
+    if PIL_IMAGE is not None:
+        assert all(v.endswith(":s") for v in thumbs.values()), thumbs
+        assert len(kinds("thumb")) == 3, "one per clip, on the first run"
+        assert all(c[2] == 5 for c in kinds("thumb")), \
+            "only the first two latent steps are decoded"
+        with PIL_IMAGE.open(os.path.join(root, "thumbs",
+                                         "clip_00002.jpg")) as im:
+            assert im.size == (144, 96), im.size
+        print("thumbnails: frame 0 of every clip, 96 px high")
+
+    # what the player gets: the movie with its joins, and each clip's MP4
+    vids = up.chain_status("h3_context")["videos"]
+    assert vids["fps"] == 24
+    assert vids["movie"]["filename"] == "h3_context_upscaled.mp4"
+    assert vids["movie"]["subfolder"] == "h3_chain_upscale/h3_context"
+    assert vids["movie"]["joins"] == [102, 204], vids["movie"]
+    assert sorted(vids["clips"]) == ["1", "2", "3"]
+    assert vids["clips"]["2"]["subfolder"] == \
+        "h3_chain_upscale/h3_context/clip_00002", vids["clips"]["2"]
+    print("player: movie joins at frames 102 and 204, every clip's MP4")
+
+    # running the last clip again reuses everything
+    CALLS.clear()
+    run(3)
+    movie()
+    assert not kinds("upscale") and not kinds("mp4"), CALLS
+    if PIL_IMAGE is not None:
+        assert not kinds("thumb"), "thumbnails are made once"
+    print("re-run: nothing redone, movie already up to date")
+
+    # a clip decoded before the lead-in needs decoding again, not upscaling
+    mp3 = os.path.join(outdir, "h3_chain_upscale", "h3_context",
+                       "clip_00003", "manifest.json")
+    m3 = up.plan.read_json(mp3)
+    assert m3["decode"] == "lead-in", m3
+    up.plan.write_json(mp3, {k: v for k, v in m3.items() if k != "decode"})
+    st = up.chain_status("h3_context", key())
+    assert st["states"][2] == {"clip": 3, "state": "encode", "why": "decode",
+                               "was": None}, st["states"]
+    CALLS.clear()
+    run(3)
+    assert not kinds("upscale") and not kinds("refine"), CALLS
+    assert [(c[1], c[3][0]) for c in kinds("decode")] == [
+        (0, (1, 24, 5, 8, 12))], "decoded again from the first frame"
+    assert up.plan.read_json(mp3)["decode"] == "lead-in"
+    movie()
+    print("lead-in: clips after the first decode with the previous clip's "
+          "steps in front; older clips are decoded again, not upscaled")
+
+    # 2x typed as Custom is the same scale: nothing redone
+    CALLS.clear()
+    run(3, scale="Custom", custom_scale=2.0)
+    assert not kinds("upscale"), CALLS
+    try:
+        run(3, scale="Custom", custom_scale=5.0)
+    except ValueError as e:
+        assert "custom_scale must be" in str(e), str(e)
+    else:
+        raise AssertionError("a 5x custom scale was accepted")
+    print("custom scale: 2x typed in matches 2x picked; past 4x refused")
+
+    # a new CRF re-encodes, but does not upscale again
+    CALLS.clear()
+    run(3, crf=10)
+    assert up.chain_status("h3_context", key(crf=10))[
+            "movie_state"] == "stale", "made with the old CRF"
+    movie(crf=10)
+    assert not kinds("upscale")
+    assert [c[1] for c in kinds("mp4")] == ["clip_00003.mp4",
+                                           "h3_context_upscaled.mp4"]
+    print("CRF change: clip 3 and the movie re-encoded, no upscale")
+
+    # redo clip 2: clip 3's head is now stale and the panel says so
+    assert up.redo_clip("h3_context", 2)
+    st = up.chain_status("h3_context")
+    assert st["done"] == [1], st
+    assert [s["state"] for s in st["states"]] == ["done", "new", "stale"]
+    assert not st["movie_ready"] and st["movie_state"] == "stale", st
+    assert st["movie_changed"] == [2], st["movie_changed"]
+    assert st["movie_reasons"] == ["not upscaled yet: clip 2",
+                                   "out of date, upscale again: clip 3"], st
+    try:
+        movie()
+    except ValueError as e:
+        assert "cannot be made yet" in str(e), str(e)
+    else:
+        raise AssertionError("made a movie from clips not ready")
+    CALLS.clear()
+    run(2, crf=10)
+    st = up.chain_status("h3_context")
+    assert st["done"] == [1, 2]
+    assert st["states"][2] == {"clip": 3, "state": "stale",
+                               "why": "previous", "was": None}, st
+    run(3, crf=10)
+    assert [c[1] for c in kinds("refine")] == [2, 3]
+    assert up.chain_status("h3_context")["done"] == [1, 2, 3]
+    print("redo clip 2: clip 3 marked stale, then redone with its head "
+          "faded into the new clip 2")
+
+    # a clip stopped partway shows as partial and resumes when run
+    import shutil
+    shutil.rmtree(os.path.join(root, "clip_00003", "frames"))
+    m = up.plan.read_json(os.path.join(root, "clip_00003", "manifest.json"))
+    m["mp4_done"] = False
+    up.plan.write_json(os.path.join(root, "clip_00003", "manifest.json"), m)
+    assert up.chain_status("h3_context")["states"][2] == {
+        "clip": 3, "state": "partial", "why": None, "was": None}
+    CALLS.clear()
+    run(3, crf=10)
+    assert not kinds("upscale"), "a stopped clip must resume, not restart"
+    assert kinds("decode")[0][1] == 0
+    print("resume: stopped clip shows as partial, only its decode and MP4 "
+          "redone")
+
+    # Redo throws a stopped clip away too, and reports when there was
+    # nothing to throw away
+    m = up.plan.read_json(os.path.join(root, "clip_00003", "manifest.json"))
+    m["mp4_done"] = False
+    up.plan.write_json(os.path.join(root, "clip_00003", "manifest.json"), m)
+    assert up.redo_clip("h3_context", 3)
+    assert not up.redo_clip("h3_context", 3)
+    assert up.chain_status("h3_context")["states"][2]["state"] == "new"
+    CALLS.clear()
+    run(3, crf=10)
+    assert [c[1] for c in kinds("refine")] == [3], "redo starts from scratch"
+    print("redo: a stopped clip is thrown away and made from scratch")
+
+    # frames deleted: the join decodes again rather than failing
+    up.clear_frames("h3_context")
+    CALLS.clear()
+    run(3, crf=23)
+    movie(crf=23)
+    assert len(kinds("decode")) == 3, CALLS
+    print("frames cleared: decoded again for the movie")
+
+    # a lone clip 3 with clip 2 missing is not faded, and no movie is made
+    outdir2 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir2
+    make_chain(outdir2, 3)
+    CALLS.clear()
+    out = run(3)
+    assert not kinds("blend")
+    assert out["result"][0].endswith("clip_00003.mp4")
+    st = up.chain_status("h3_context")
+    assert not st["movie"] and not st["movie_ready"], st
+    assert st["states"][2] == {"clip": 3, "state": "stale",
+                               "why": "unblended", "was": None}, st
+    print("lone clip: tail kept, head not faded, no movie until clips 1-2 "
+          "are done")
+
+    # silent, and a soundtrack that replaces the chain audio
+    CALLS.clear()
+    run(1, sound="silent", audio_vae=None)
+    assert kinds("mp4")[0][3] is None
+    st_wave = T(np.zeros((1, 1, RATE * 30), np.float32))
+    CALLS.clear()
+    run(2)
+    run(3)
+    movie(soundtrack={"waveform": st_wave, "sample_rate": RATE})
+    joined = [c for c in kinds("mp4") if c[1].endswith("_upscaled.mp4")]
+    assert joined and joined[-1][3] == (2, int(round(328 / 24.0 * RATE)))
+    print("sound: silent clip has no audio; a 30s mono soundtrack becomes "
+          "stereo cut to the movie's length")
+
+    # loud failures
+    for kw, needle in ((dict(audio_vae=None), "audio_vae is not wired"),
+                       (dict(model=None), "refine is on"),
+                       (dict(clip_index=9), "no clip 9"),
+                       (dict(chain_folder="../x"), "not a folder")):
+        try:
+            args = dict(base, clip_index=1)
+            args.update(kw)
+            node.run(**args)
+        except (ValueError, FileNotFoundError) as e:
+            assert needle in str(e), (needle, str(e))
+        else:
+            raise AssertionError("did not refuse: %s" % needle)
+    assert node.check_lazy_status(refine=False) == []
+    assert node.check_lazy_status(refine=True, model="m") == [
+        "conditioning"]
+    print("refusals: missing audio VAE, missing refine inputs, missing "
+          "clip, folder outside output; lazy inputs only wanted for refine")
+
+    # mixed lengths: 175, 124 and 226 frames are 52, 37 and 67 steps
+    outdir3 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir3
+    make_chain(outdir3, 3, [52, 37, 67])
+    CALLS.clear()
+    for i in (1, 2, 3):
+        out = run(i)
+    movie()
+    assert [c[4] for c in kinds("refine")] == [0, 45, 75], kinds("refine")
+    joined = [c for c in kinds("mp4") if c[1].endswith("_upscaled.mp4")]
+    assert joined and joined[-1][2] == 153 + 102 + 226, joined
+    print("mixed lengths: clips start at timeline steps 0, 45 and 75, "
+          "movie of %d frames" % joined[-1][2])
+
+    # a changed refine input redoes that clip, and the clip after it goes
+    # out of date because its head was faded into the old version
+    for change in (dict(conditioning=[["c2", {}]]), dict(model="m2"),
+                   dict(sampler_name="dpmpp_2m"), dict(start_noise=50.0),
+                   dict(upscale_steps=6)):
+        CALLS.clear()
+        run(2, **change)
+        assert [c[1] for c in kinds("refine")] == [2], (change, CALLS)
+        assert up.chain_status("h3_context")["done"] == [1, 2], change
+        run(2)
+        run(3)
+        assert up.chain_status("h3_context")["done"] == [1, 2, 3]
+    CALLS.clear()
+    run(2)
+    assert not kinds("refine"), "same inputs must reuse the upscale"
+    print("refine inputs: a new prompt or reference, model, sampler, start "
+          "noise or step count redoes the clip; the same ones reuse it")
+
+    # a new codec or CRF: the panel shows each clip and the movie as
+    # needing re-encoding, whole chain re-encodes them all, nothing is
+    # upscaled again
+    now = key(codec="H.265", crf=10)
+    st = up.chain_status("h3_context", now)
+    assert [s["state"] for s in st["states"]] == ["encode"] * 3, st
+    was = st["states"][0]["was"]
+    assert was and was["codec"] == "H.264" and st["movie_was"] == was, st
+    assert st["done"] == [], "whole chain must pick them up"
+    assert up.chain_status("h3_context")["done"] == [1, 2, 3], \
+        "without a key the old answer stands"
+    CALLS.clear()
+    for i in (1, 2, 3):
+        run(i, codec="H.265", crf=10)
+    movie(codec="H.265", crf=10)
+    assert not kinds("upscale") and not kinds("refine"), CALLS
+    assert [c[1] for c in kinds("mp4")] == [
+        "clip_00001.mp4", "clip_00002.mp4", "clip_00003.mp4",
+        "h3_context_upscaled.mp4"], kinds("mp4")
+    st = up.chain_status("h3_context", now)
+    assert st["done"] == [1, 2, 3] and st["movie_was"] is None, st
+    for bad in (None, {}, {"codec": 1}, "x"):
+        assert up.chain_status("h3_context", bad)["done"] == [1, 2, 3]
+    print("re-encode: new codec and CRF show on every clip and the "
+          "movie; whole chain re-encodes all of them without upscaling")
+
+    # output_folder: the upscale goes exactly there, one chain per folder
+    CALLS.clear()
+    out = run(1, output_folder="renders/mall_final")
+    custom = os.path.join(outdir3, "renders", "mall_final")
+    assert os.path.isfile(os.path.join(custom, "clip_00001",
+                                       "clip_00001.mp4")), out
+    assert kinds("upscale"), "a new folder starts fresh"
+    st = up.chain_status("h3_context", None, "renders/mall_final")
+    assert st["done"] == [1], st
+    assert up.chain_status("h3_context")["done"] == [1, 2, 3], \
+        "the default folder is untouched"
+    other = os.path.join(outdir3, "h3_other")
+    os.makedirs(other)
+    os.replace(os.path.join(outdir3, "h3_context", "clip_00001.safetensors"),
+               os.path.join(other, "clip_00001.safetensors"))
+    for kw, needle in ((dict(chain_folder="h3_other",
+                             output_folder="renders/mall_final"),
+                        "already holds the upscale"),
+                       (dict(output_folder="../escape"), "has to be a folder"),
+                       (dict(output_folder="."), "has to be a folder")):
+        try:
+            run(1, **kw)
+        except ValueError as e:
+            assert needle in str(e), (needle, str(e))
+        else:
+            raise AssertionError("did not refuse: %s" % needle)
+    try:
+        up.chain_status("h3_other", None, "renders/mall_final")
+    except ValueError as e:
+        assert "already holds" in str(e)
+    else:
+        raise AssertionError("status did not refuse another chain")
+    print("output_folder: upscale goes where it is set, the default folder "
+          "is untouched, a second chain or a path outside output is refused")
+
+    # before any run every clip still has a picture: frame 0 of its
+    # latent, colored with ComfyUI's preview table, and nothing is written
+    fresh = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: fresh
+    make_chain(fresh, 2)
+    st = up.chain_status("h3_context")
+    assert all(v.endswith(":p") for v in st["thumbs"].values()), st["thumbs"]
+    if PIL_IMAGE is not None:
+        jpg = up.thumb_bytes("h3_context", "", 2)
+        assert jpg[:2] == b"\xff\xd8", "a JPEG"
+        import io
+        with PIL_IMAGE.open(io.BytesIO(jpg)) as im:
+            assert im.size == (144, 96), im.size
+    assert up.thumb_bytes("h3_context", "", 9) is None
+    assert not os.path.exists(os.path.join(fresh, "h3_chain_upscale")), \
+        "looking at a chain writes nothing"
+    print("clip pictures before any run: latent preview, nothing written")
+
+    # two passes: pass 1 makes latents only, pass 2 reads pass 1's
+    # output folder as its chain and makes the video
+    outdir4 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir4
+    make_chain(outdir4, 3)
+    CALLS.clear()
+    for i in (1, 2, 3):
+        out = run(i, output_folder="up1", make_video=False, audio_vae=None)
+    assert not kinds("decode") and not kinds("mp4"), "latent only"
+    assert out["result"][1] is None
+    assert out["result"][0].endswith(os.path.join("clip_00003",
+                                                  "latent.safetensors"))
+    st = up.chain_status("h3_context", None, "up1", video=False)
+    assert st["done"] == [1, 2, 3] and st["video"] is False, st
+    assert up.chain_status("h3_context", None, "up1")["done"] == [], \
+        "with video on, latent-only clips are not finished"
+    CALLS.clear()
+    for i in (1, 2, 3):
+        out = run(i, chain_folder="up1", output_folder="up2")
+    out = movie(chain_folder="up1", output_folder="up2")
+    assert len(kinds("upscale")) == 3 and not kinds("blend")
+    assert [c[4] for c in kinds("refine")] == [0, 30, 60]
+    shape = load(os.path.join(outdir4, "up2", "clip_00001",
+                              "latent.safetensors"))["video"].shape
+    assert shape == (1, 24, 37, 16, 24), "upscaled twice: %s" % (shape,)
+    joined = [c for c in kinds("mp4") if c[1].endswith("_upscaled.mp4")]
+    assert joined and joined[-1][2] == 328, joined
+    assert out["result"][0].endswith("up2_upscaled.mp4"), out
+    print("two passes: latent-only pass 1, pass 2 reads its folder, "
+          "upscales again and joins a movie of %d frames" % joined[-1][2])
+
+    # redoing a pass 1 clip: pass 2 sees it as out of date, and the pass 1
+    # clip after it drops out of pass 2's chain until it is redone too
+    assert up.redo_clip("h3_context", 2, "up1")
+    run(2, output_folder="up1", make_video=False, audio_vae=None)
+    st = up.chain_status("up1", None, "up2")
+    assert st["clips"] == 2, st
+    assert st["states"][1]["state"] == "stale" and \
+        st["states"][1]["why"] == "lowres", st
+    run(3, output_folder="up1", make_video=False, audio_vae=None)
+    st = up.chain_status("up1", None, "up2")
+    assert st["clips"] == 3 and st["done"] == [1], st
+    CALLS.clear()
+    for i in (2, 3):
+        run(i, chain_folder="up1", output_folder="up2")
+    assert [c[1] for c in kinds("refine")] == [2, 3]
+    assert up.chain_status("up1", None, "up2")["done"] == [1, 2, 3]
+    # a pass 1 clip stopped partway is not read
+    mp = os.path.join(outdir4, "up1", "clip_00003", "manifest.json")
+    m = up.plan.read_json(mp)
+    m["latent_done"] = False
+    up.plan.write_json(mp, m)
+    assert up.chain_status("up1", None, "up2")["clips"] == 2
+    print("redo in pass 1: pass 2 marks it out of date; a pass 1 clip that "
+          "is stale or stopped partway is not read")
+
+    # what the panel is told about the chain: its kind, where the upscale
+    # goes, frames on disk, the size it comes out at and the refine tiles
+    st = up.chain_status("up1", None, "up2", preview={
+        "clip": 2, "scale": "2x", "refine": True, "token_budget": 70000,
+        "tile_overlap": 64, "min_tile_size": 64})
+    assert st["kind"] == "upscale" and st["output"] == "up2", st
+    assert st["frames_bytes"] == 0, "fake frames are empty files"
+    p = st["preview"]
+    assert p["from"] == [192, 128] and p["to"] == [384, 256], p
+    assert p["grid"] == [1, 1] and p["tokens"] == 12 * 8 * 37, p
+    st = up.chain_status("h3_context", None, "up1", video=False)
+    assert st["kind"] == "lowres" and st["preview"] is None
+    p = up.chain_status("up1", None, "up2", preview={
+        "clip": 99, "scale": "2x", "refine": True, "token_budget": 100,
+        "tile_overlap": 64, "min_tile_size": 64})["preview"]
+    assert "error" in p, "a budget nothing fits is reported, not raised"
+    p = up.chain_status("up1", None, "up2", preview={
+        "scale": "2x", "refine": True, "token_budget": 70000,
+        "tile_overlap": 50, "min_tile_size": 64})["preview"]
+    assert "multiples of 32" in p["error"], p
+    chains = up.list_chains()
+    assert {c["path"]: c["kind"] for c in chains} == {
+        "h3_context": "lowres", "up1": "upscale", "up2": "upscale"}, chains
+    print("panel info: chain kind, output, size and tiling preview, chain "
+          "list")
+
+    # the pin recorded in the chain beats the Pin setting, which is only
+    # the fallback; mixed pins are refused
+    outdir5 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir5
+    make_chain(outdir5, 3, pins=[0, 39, 39])
+    st = up.chain_status("h3_context")
+    assert st["pin"] == 39 and st["pin_error"] is None, st
+    CALLS.clear()
+    run(2, pin_length="22")
+    assert kinds("refine")[0][3] == 12, "39 frames is 12 steps, not 22's 7"
+    make_chain(outdir5, 3, pins=[0, 39, None], name="partly")
+    assert up.chain_status("partly")["pin"] == 39, \
+        "clips saved without it do not stop the others speaking"
+    make_chain(outdir5, 3, name="unrecorded")
+    st = up.chain_status("unrecorded")
+    assert st["pin"] is None and st["pin_error"] is None, st
+    make_chain(outdir5, 3, pins=[0, 22, 39], name="mixed")
+    st = up.chain_status("mixed")
+    assert st["pin"] is None and "mixes pin lengths" in st["pin_error"], st
+    try:
+        run(1, chain_folder="mixed")
+    except ValueError as e:
+        assert "mixes pin lengths" in str(e)
+    else:
+        raise AssertionError("mixed pins were not refused")
+    make_chain(outdir5, 3, pins=[0, 22, 0], name="restarted")
+    st = up.chain_status("restarted")
+    assert "clip 3 records no pin" in st["pin_error"], st
+    make_chain(outdir5, 1, pins=[0], name="single")
+    assert up.chain_status("single")["pin"] is None, "one clip, no join"
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir4
+    assert up.chain_status("up1", None, "up2")["pin"] == 22, \
+        "pass 2 reads the pin from pass 1's settings"
+    print("pin: the chain's recorded pin wins over the setting, clips "
+          "without one are skipped, mixed pins are refused, pass 2 reads "
+          "pass 1's")
+
+    # prompts: Save Latent records them, an upscale carries them into its
+    # own latents, and H3 Chain Prompt hands each clip's back
+    outdir6 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir6
+    make_chain(outdir6, 3, pins=[0, 22, 22],
+               prompts=["she walks in", "she dances", "the lights pulse"])
+    node_p = up.MiniMaxH3ChainPrompt()
+    graph = {"9": {"inputs": {"text": ["5", 0]}}}
+    assert node_p.run("h3_context", 2, graph, "5") == ("she dances", 2)
+    for i in (1, 2, 3):
+        run(i, output_folder="up1", make_video=False, audio_vae=None)
+    labels = up.plan.latent_labels(os.path.join(outdir6, "up1", "clip_00003",
+                                                "latent.safetensors"))
+    assert labels.get("prompt") == "the lights pulse", labels
+    assert labels.get("pin_frames") == "22", labels
+    assert node_p.run("up1", 3, graph, "5")[0] == "the lights pulse", \
+        "pass 2 reads the prompt pass 1 carried"
+    v1 = up.MiniMaxH3ChainPrompt.IS_CHANGED("h3_context", 2)
+    assert v1 == up.MiniMaxH3ChainPrompt.IS_CHANGED("h3_context", 2)
+    assert v1 != up.MiniMaxH3ChainPrompt.IS_CHANGED("h3_context", 3)
+    # a chain without prompts: refused only when the prompt output is
+    # wired; clip_index still drives your own list
+    make_chain(outdir6, 2, name="old_chain")
+    try:
+        node_p.run("old_chain", 2, graph, "5")
+    except ValueError as e:
+        assert "clip 2 records no prompt" in str(e), str(e)
+    else:
+        raise AssertionError("a missing prompt reached the refine")
+    only_index = {"9": {"inputs": {"index": ["5", 1]}}}
+    assert node_p.run("old_chain", 2, only_index, "5") == ("", 2)
+    for bad in (("old_chain", 7), ("../x", 1)):
+        try:
+            node_p.run(bad[0], bad[1], graph, "5")
+        except (ValueError, FileNotFoundError):
+            pass
+        else:
+            raise AssertionError("did not refuse %r" % (bad,))
+    print("prompts: recorded per clip, carried into upscales, handed back "
+          "per clip; a missing one is refused only when it would be used")
+
+    # one queue: Save Latent's latent_path wired in, so the upscale runs on
+    # the clip just saved whatever the widgets say
+    outdir7 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir7
+    make_chain(outdir7, 3, pins=[0, 22, 22], name="shots/ep1")
+    saved = os.path.join(outdir7, "shots", "ep1", "clip_00003.safetensors")
+    assert up.followed_clip(saved) == ("shots/ep1", 3)
+    CALLS.clear()
+    out = run(1, chain_folder="h3_context", latent_path=saved)
+    assert [c[1] for c in kinds("refine")] == [3], kinds("refine")
+    assert out["result"][0].endswith("clip_00003.mp4"), out
+    assert up.chain_status("shots/ep1")["states"][2]["state"] == "stale", \
+        "clip 3 ran before clip 2, so its head is not faded yet"
+    auto = os.path.join(outdir7, "shots", "ep1", "clip_00004_.safetensors")
+    save(auto, {"video": T(np.zeros((1, 24, 37, 4, 6), np.float32)),
+                "audio": T(np.zeros((1, 32, 2, 207), np.float32))})
+    for bad, needle in ((auto, "not a chain slot"),
+                        (os.path.join(outdir7, "gone.safetensors"),
+                         "not a saved file"),
+                        ("../escape.safetensors", "not a saved file")):
+        try:
+            run(1, latent_path=bad)
+        except (ValueError, FileNotFoundError) as e:
+            assert needle in str(e), (needle, str(e))
+        else:
+            raise AssertionError("did not refuse %s" % bad)
+    # Follow off: the low-res run that saved the clip upscales nothing
+    CALLS.clear()
+    out = run(1, latent_path=saved, follow_save_latent=False)
+    assert not kinds("upscale") and not kinds("refine"), CALLS
+    assert out["result"] == ("", None), out
+    print("follow off: a clip saved in the same run is not upscaled")
+    # a bypassed Save Latent passes its prompt through to latent_path:
+    # ignored, the panel's chain and clip stand
+    CALLS.clear()
+    run(1, chain_folder="shots/ep1",
+        latent_path="subject_definitions:\n<Subject 1> = a woman.safetensors")
+    assert [c[1] for c in kinds("refine")] == [1], kinds("refine")
+    print("bypassed Save Latent: its prompt on latent_path is ignored")
+    print("one queue: the upscale follows the clip Save Latent just wrote; "
+          "auto-numbered saves are refused")
+
+    # Create movie on its own: no refine inputs needed, nothing upscaled
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir
+    assert node.check_lazy_status(refine=True, make_movie=True) == []
+    CALLS.clear()
+    out = movie(model=None, conditioning=None)
+    assert not kinds("upscale") and not kinds("refine"), CALLS
+    assert [c[1] for c in kinds("mp4")] == ["h3_context_upscaled.mp4"]
+    print("create movie: joins only, needs no refine wiring")
+
+    # keep_frames off: each clip's frames go once its video is written.
+    # The movie copies the clip videos, cut at the keyframe each clip was
+    # given, so nothing is decoded again
+    outdir8 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir8
+    make_chain(outdir8, 2)
+    root8 = os.path.join(outdir8, "h3_chain_upscale", "h3_context")
+    CALLS.clear()
+    for i in (1, 2):
+        run(i, keep_frames=False)
+        assert not os.path.isdir(os.path.join(root8, "clip_%05d" % i,
+                                              "frames")), i
+    m1 = up.plan.read_json(os.path.join(root8, "clip_00001", "manifest.json"))
+    assert m1["cut_at"] == 124 - 22, m1
+    st = up.chain_status("h3_context", key())
+    assert st["movie_copy_problem"] is None, st["movie_copy_problem"]
+    CALLS.clear()
+    movie(keep_frames=False)
+    assert not kinds("decode"), CALLS
+    assert kinds("mp4") == [("mp4", "h3_context_upscaled.mp4", 102 + 124,
+                             (2, int(round(226 / 24.0 * RATE))), "copy")], \
+        kinds("mp4")
+    rec = up.plan.read_json(os.path.join(root8, "chain.json"))["movie"]
+    assert rec["how"] == "copied" and "cuts" not in rec, rec
+    # clip 1 copied up to the overlap, clip 2 whole
+    assert COPIES[-1] == [("clip_00001.mp4", 0, 102),
+                          ("clip_00002.mp4", 0, None)], COPIES[-1]
+    assert m1["keyframes"] == [102], m1
+    # a movie from the version that cut held joins late is out of date
+    chain_json = os.path.join(root8, "chain.json")
+    whole = up.plan.read_json(chain_json)
+    up.plan.write_json(chain_json, dict(whole, movie=dict(rec, cuts=[2])))
+    assert up.chain_status("h3_context")["movie_changed"] == [2]
+    up.plan.write_json(chain_json, whole)
+    assert up.chain_status("h3_context")["movie_changed"] == []
+    print("quick movie: clip videos copied, cut at their keyframes, no "
+          "decoding")
+
+    # a clip encoded before quick movies (no keyframe at the cut) makes the
+    # movie the slow way, and the panel is told why
+    mp = os.path.join(root8, "clip_00001", "manifest.json")
+    keys = m1.pop("keyframes")
+    m1.pop("cut_at")
+    up.plan.write_json(mp, m1)
+    st = up.chain_status("h3_context", key())
+    assert st["movie_copy_problem"] == \
+        "clip 1 was encoded without a keyframe where the movie cuts it", \
+        st["movie_copy_problem"]
+    CALLS.clear()
+    movie(keep_frames=False, crf=23)
+    assert len(kinds("decode")) == 2, "decoded again for the slow movie"
+    assert kinds("mp4")[-1][4] == "libx264", kinds("mp4")
+    assert not any(os.path.isdir(os.path.join(root8, "clip_%05d" % i,
+                                              "frames")) for i in (1, 2))
+    st = up.chain_status("h3_context", key(crf=23))
+    assert st["movie_copy_problem"] == \
+        "clips 1 and 2 were made with other Video settings", st
+    print("slow movie: clips made before quick movies, or with other Video "
+          "settings, are decoded again, and the panel says why")
+
+    # the copy refusing at the last moment falls back to the slow way
+    m1["cut_at"] = 102
+    m1["keyframes"] = keys
+    up.plan.write_json(mp, m1)
+    real = up.join_copies
+
+    def refuse(*a, **k):
+        raise up.CopyRefused("clip_00001.mp4 has no keyframe at frame 103")
+    up.join_copies = refuse
+    CALLS.clear()
+    movie(keep_frames=False)
+    up.join_copies = real
+    assert kinds("mp4")[-1][4] == "libx264" and len(kinds("decode")) == 2
+    print("copy refused: falls back to decoding")
+
+    # refine off: nothing pinned, so the head is faded in, not held
+    outdir9 = tempfile.mkdtemp()
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir9
+    make_chain(outdir9, 2)
+    CALLS.clear()
+    run(1, refine=False)
+    run(2, refine=False)
+    assert not kinds("refine") and kinds("blend") == [("blend", 22)]
+    sys.modules["folder_paths"].get_output_directory = lambda: outdir8
+    print("refine off: the head is faded in, nothing held")
+
+    # ProRes: a .mov per clip and for the movie, the old .mp4 removed, the
+    # player told the new names
+    for i in (1, 2):
+        run(i, codec="ProRes")
+    movie(codec="ProRes")
+    for i in (1, 2):
+        folder = os.path.join(root8, "clip_%05d" % i)
+        assert os.path.isfile(os.path.join(folder, "clip_%05d.mov" % i))
+        assert not os.path.isfile(os.path.join(folder, "clip_%05d.mp4" % i))
+        assert up.plan.read_json(os.path.join(folder, "manifest.json"))[
+            "file"] == "clip_%05d.mov" % i
+    assert [c[4] for c in kinds("mp4")[-3:]] == ["prores_ks", "prores_ks",
+                                             "copy"], kinds("mp4")
+    assert os.path.isfile(os.path.join(root8, "h3_context_upscaled.mov"))
+    assert not os.path.isfile(os.path.join(root8, "h3_context_upscaled.mp4"))
+    st = up.chain_status("h3_context", key(codec="ProRes"))
+    assert st["movie_state"] == "current" and st["done"] == [1, 2], st
+    vids = st["videos"]
+    assert vids["movie"]["filename"] == "h3_context_upscaled.mov", vids
+    assert vids["clips"]["2"]["filename"] == "clip_00002.mov", vids
+    assert vids["movie"]["size"] > 0 and vids["clips"]["1"]["size"] > 0
+    assert vids["movie"]["encoder"] == "prores_ks", vids
+    assert st["gpu"] == [], st
+    # and back to H.264: the .mov files go
+    run(1)
+    assert os.path.isfile(os.path.join(root8, "clip_00001", "clip_00001.mp4"))
+    assert not os.path.isfile(os.path.join(root8, "clip_00001",
+                                           "clip_00001.mov"))
+    print("ProRes: .mov files for clips and movie, old containers removed, "
+          "player told the new names and sizes")
+
+    # the player's browser copy and frame drag find the file from the
+    # chain, never from a path the browser sends
+    got = up.preview_copy("h3_context", "", "movie")
+    assert got["subfolder"] == "h3_preview" and got["type"] == "temp", got
+    assert os.path.isfile(os.path.join(
+        sys.modules["folder_paths"].get_temp_directory(), "h3_preview",
+                                       got["filename"])), got
+    assert up.frame_png("h3_context", "", "2", 40) == \
+        b"PNG:clip_00002.mov:40"
+    for bad in ("9", "../x"):
+        try:
+            up.preview_copy("h3_context", "", bad)
+        except (OSError, ValueError):
+            pass
+        else:
+            raise AssertionError("preview of %r" % bad)
+    print("player: browser copy into temp, frame grab, unknown clips refused")
+
+    model_ids(up)
+
+    print("upscale node test passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -8,6 +8,129 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 0.8.0 - 2026-11-28
+
+Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
+
+Upscaling a finished chain, a second way to hold the previous clip, and
+Geiru drop. Make the chain at a resolution your card can sample, then
+upscale it without reopening the joins.
+
+### Chaining
+
+- **Masked hold.** A new `hold` setting on Motion Context. `pinned` is
+  the old way and stays the default. `masked` writes the previous clip's
+  frames straight into this clip's latent and locks them with a noise
+  mask of 0, so nothing is redrawn and it costs no extra time. It needs
+  `context_latent` wired, and Motion Context's new `latent` output wired
+  into the sampler instead of the empty latent. Masked hold is Roycho's
+  method, from seitanism's MultiRef.
+- **Geiru drop.** One on/off switch on Motion Context. On, the previous
+  clip's last 17 frames are skipped and the frames just before them are
+  carried over, since H3's last frames come out slightly degraded. A new
+  `geiru_drop` output carries the setting to Trim and Save Latent, so it
+  is set in one place only. Trim then also cuts this clip's last 17
+  frames, and Save Latent records it for Chain Upscale. From Roycho's
+  Geiru Context.
+- **sound_release** (masked hold, Geiru drop on). How gently the carried
+  sound hands over to the new sound. Stops pops on noisy sound like water
+  or wind. Default 12, 0 switches at once.
+- **Trim `level_first_frame`** (on by default). H3 draws the first new
+  frame after a pinned join about 5% too bright, so it flashed. Trim now
+  brings that one frame to the brightness and color of the frame after
+  it, area by area. Nothing is cut, so length and sync are unchanged.
+- **Save Latent records the chain.** Optional `pin_frames`, `prompt` and
+  `geiru_drop` inputs, written into the latent file, so Chain Upscale
+  knows the pin, each clip's prompt and the Geiru drop without being
+  told.
+- **Load Latent** gains a `shot` output: the clip being made, counting
+  from 1, for picking per-shot prompts or settings.
+
+### Upscaling
+
+- **H3 Chain Upscale (experimental).** One node, one panel, one clip per
+  run. It reads each clip's low-res latent from the chain folder,
+  upscales it in tiles sized from free VRAM, refines it with the
+  previous clip's finished upscale held in its head with a noise mask of
+  0 and noise shared across the overlap, saves its own upscale for the
+  next clip, and decodes to PNG frames on disk. Every clip after the
+  first is decoded with the previous clip's last steps in front of it,
+  which stops the bright flash a cold start gave at each join. Stopped
+  runs resume, finished clips are skipped, and redoing a clip marks the
+  next one out of date.
+- **Quick movie.** Upscaling never joins the movie; the panel's button
+  does, once every clip is current. Each clip's video gets a keyframe
+  exactly where the movie cuts it, so the movie is made by copying the
+  clip videos, with nothing decoded or compressed again. A 4K movie takes
+  seconds. Sound is rebuilt from the clips with a 20 ms fade at each cut,
+  and matches the low-res chain's length.
+- **Video settings.** H.264, H.265 or ProRes 422 HQ, with `crf`
+  (default 14), `encoder_speed`, `audio_kbps` and GPU encoding on NVIDIA
+  cards with a CPU fallback. The `quality` setting is gone. A wired
+  `soundtrack` can replace the movie's sound.
+- **Refine settings built in.** `sampler_name`, `start_noise` (default
+  63) and `upscale_steps` (default 4) are on the node. The `sampler`,
+  `sigmas` and `cfg` inputs are gone.
+- **The panel.** Chain picker, a clip strip colored by state, one main
+  button that does the next thing the chain needs, a player with join
+  markers, frame stepping, join looping, slow motion, full view and frame
+  drag, and folding Chain, Upscale, Refine and Video cards.
+- **H3 Chain Prompt.** Hands each clip its recorded prompt, so clip 3 is
+  refined with clip 3's prompt. The panel keeps it in step.
+- **Make and upscale in one queue.** Wire Save Latent's `latent_path`
+  into Chain Upscale and each clip is upscaled right after it is saved.
+  `follow_save_latent` turns that off without unwiring.
+- **Geiru drop is read from the chain.** Chains saved with Save Latent's
+  `geiru_drop` wired need nothing set. `geiru_drop_last` is only for
+  chains that do not record it, such as ones made with Roycho's Geiru
+  Context Suite.
+- **A second pass.** Chain Upscale can read another upscale's output as
+  its chain, for two smaller steps or more than 4x.
+- **H3 Disk Decode.** Decodes any H3 latent to PNG frames on disk, then
+  builds an MP4, so a large clip never has to fit in RAM. Resumes when
+  stopped.
+- The separate ComfyUI-H3-Disk-Upscale pack is replaced by these. Remove
+  it from `custom_nodes`.
+- Credits: Roycho (roycho87) for the masked hold, Geiru drop and
+  pre-release testing, drozbay for the ComfyUI layout and mask path work
+  the pack stands on, and bbaudio-2025 (Comfyui-MMH3-UltimateUpscale)
+  and PlagueKind (H3 Ultimate Upscale (LD), ComfyUI-PlagueKind-Nodes
+  1.6.0) for the refine code Chain Upscale ports.
+
+### Other nodes
+
+- **H3 Sparse Hold (experimental).** With ComfyUI's Model Sparse
+  Attention, runs the join dense: the held head and the frames right
+  after it see every token exactly, and the rest of the clip stays
+  sparse. Goes between Model Sparse Attention and the sampler.
+- **H3 Start Noise.** Sigmas for a refine pass from a start noise in
+  percent and a step count. Replaces BasicScheduler and Split Sigmas for
+  the refine. Defaults 63% and 4 steps, the tested setting.
+- **H3 Motion Context Badge.** Shows the pack's badge on the canvas.
+- **H3 Refine Blend, H3 Join Match, and H3 Sigmas Tail stay for 0.8 and retire in 1.0**, along with any
+  other node built only for the pinned hold. Masked hold and Chain
+  Upscale's refine cover what it did.
+
+### Encoding fixes
+
+- Clip and movie videos are encoded with frame threads instead of slice
+  threads, so x264 no longer splits each frame into slices.
+- CPU encodes use B-frames again. The keyframe forced at each cut closes
+  the group, so the quick movie still joins cleanly.
+- H.265 is always written with closed groups (`open-gop=0`), so every
+  clip can be copy joined, the last one included.
+
+### Docs and tests
+
+- Every hover tip rewritten to read plainly the first time.
+- README: Motion Context settings, masked hold, Geiru drop, the Chain
+  Upscale panel and wiring, the quick movie, timing dialogue with Geiru
+  drop, and the file list brought up to date.
+- Tests: `_upscale_plan_test.py`, `_upscale_node_test.py`,
+  `_disk_plan_test.py` and `_geiru_drop_test.py` (no ComfyUI needed),
+  `_video_out_test.py` (needs PyAV, adds a B-frame copy join for H.264
+  and H.265), and `_disk_torch_test.py` (needs ComfyUI's Python).
+
 ## 0.7.1 - 2026-10-17
 
 Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
@@ -22,7 +145,8 @@ Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
   auto picked the same 22 frame ramp every time. `blend_frames` is used
   as set, default 22. Saved workflows still load; the extra value is
   ignored.
-- Save Latent reports its file as `ui.latents` (`filename`, `subfolder`,
+- Portable latents, by Pendair (PR #53). Save Latent reports its file as
+  `ui.latents` (`filename`, `subfolder`,
   `type: "output"`), the same shape as stock Save Latent, so the file shows
   in `/history` and can be fetched through `/view`. Its output is
   unchanged.
@@ -31,7 +155,7 @@ Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
   uploaded with `POST /upload/image`. Same containment rule as output; index
   0 still loads nothing. The widget is last, so saved workflows load
   unchanged.
-- Smoke test: the `IS_CHANGED` check compares resolved, case-normalised
+- Smoke test: the `IS_CHANGED` check compares resolved, case-normalized
   paths, so it passes when `%TEMP%` differs from its realpath (casing,
   short names, junctions) on Windows.
 
@@ -153,7 +277,7 @@ modified any more.
   pinned head are dropped with a warning, as `first_frame` anchors are.
 - Other packs may patch the layout without this one standing down, since
   it no longer competes for that code. If it finds the constructor
-  wrapped it says who by and checks the behaviour anyway.
+  wrapped it says who by and checks the behavior anyway.
 - Anchor and audio window coordinates are identical to 0.3.1, verified
   against the real upstream layout on both shapes.
 
@@ -211,7 +335,7 @@ ComfyUI registry.
   `custom_nodes` now changes nothing until a Motion Context node
   actually runs.
 - **Coexistence detection.** A second copy of the patch, vendored into
-  another pack, recognises the first and stands down instead of
+  another pack, recognizes the first and stands down instead of
   wrapping it.
 - The payload patch is gated on this pack's own markers, so unrelated H3
   graphs stay bit-identical to stock.

@@ -4,7 +4,7 @@ A's tail, or unrelated noise?
 Usage:
     python seam_probe.py clip_A.flac clip_B_UNTRIMMED.flac [--frames 22] [--fps 24]
 
-clip_B_UNTRIMMED must be B's audio BEFORE the trim node -- branch the audio
+clip_B_UNTRIMMED must be B's audio BEFORE the trim node: branch the audio
 VAE decode output to a Save Audio node in parallel with the trim. clip_A is
 the previous clip as delivered (tail-matched is fine; match_tail only
 removes ~8ms and the probe aligns on content, not file length).
@@ -24,7 +24,7 @@ B's head over the corresponding region of A's tail and reports, per window:
 Reading the result:
     corr high (>0.6) and lag ~0 throughout        clean continuation; the
                                                   blip is something else
-    corr high, lag grows/shifts toward the seam   PHASE DRIFT -- crossfade
+    corr high, lag grows/shifts toward the seam   PHASE DRIFT: crossfade
                                                   at the join is the fix,
                                                   shorter video window
                                                   should shrink it
@@ -109,7 +109,7 @@ def norm_xcorr(win, ref):
 def tracked_peak(ncc, expect_idx):
     """Pick this window's alignment with period-ambiguity handling.
 
-    Music is periodic -- a 100 Hz bassline repeats every 10 ms -- so the
+    Music is periodic (a 100 Hz bassline repeats every 10 ms), so the
     global NCC argmax can hop a whole cycle between windows and fake a
     drift. Instead: take every local maximum within 10% of the global
     peak, and follow the one CLOSEST to the alignment predicted by the
@@ -151,7 +151,7 @@ def main():
     span_s = args.frames / args.fps
     span = int(round(span_s * sr))
     if len(b) < span:
-        sys.exit("clip B shorter than the pinned span -- is this the "
+        sys.exit("clip B shorter than the pinned span. Is this the "
                  "UNTRIMMED audio?")
     if len(a) < span:
         sys.exit("clip A shorter than the pinned span")
@@ -249,7 +249,7 @@ def main():
         else:
             print("  -> PARTIAL RESEMBLANCE: B resembles A's tail but does "
                   "not phase-lock to it (mean corr %.2f, lag rms %.1fms). "
-                  "Imitation, not continuation -- idea 4 territory."
+                  "Imitation, not continuation, idea 4 territory."
                   % (corrs.mean(), rms))
     else:
         print("  -> LOW/INCOHERENT CORRELATION: the regenerated head does "

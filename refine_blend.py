@@ -229,43 +229,35 @@ class MiniMaxH3RefineBlend:
         return {
             "required": {
                 "original": ("LATENT", {
-                    "tooltip": "Straight from the sampler, untouched. Its "
-                               "head is what matches the previous clip."}),
+                    "tooltip": "The clip straight from the main "
+                               "sampler."}),
                 "hold_frames": ("INT", {
                     "default": 22, "min": 0, "max": 512, "step": 1,
-                    "tooltip": "Kept exactly as sampled: the frames the "
-                               "pin established. Match the Motion Context "
-                               "context_length, or drive it from the trim "
-                               "so the two cannot drift apart. Has to be a "
-                               "whole number of latent steps (5, 22, 39, "
-                               "56)."}),
+                    "tooltip": "Frames kept untouched at the start. Wire "
+                               "from Motion Context's trim_frames."}),
                 "blend_frames": ("INT", {
                     "default": 22, "min": 0, "max": 512, "step": 1,
-                    "tooltip": "Frames to ramp from held to refined after "
-                               "the hold. 0 is a hard cut, which will show "
-                               "as a pop."}),
+                    "tooltip": "Frames to fade from the original into the "
+                               "refined clip after the hold. 0 switches at "
+                               "once, which can pop."}),
                 "audio": (("original", "refined"), {
                     "default": "original",
-                    "tooltip": "Leave on original. The audio pin returns at "
-                               "0.88 at best and stamps transients forward "
-                               "on material without dialogue, so refining "
-                               "it is a separate experiment."}),
+                    "tooltip": "Leave on original. Refined sound tends to "
+                               "repeat sounds from the join through the rest "
+                               "of the clip."}),
                 "use_refine": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "Off ignores the refined input and passes "
-                               "the original through, so you can A/B the "
-                               "refine without unwiring the second "
-                               "sampler."}),
+                    "tooltip": "Off: passes the original through and skips "
+                               "the refine sampler entirely. Handy for "
+                               "comparing."}),
                 # Last on purpose. ComfyUI stores widget values by
                 # position, so inserting one in the middle shifts every
                 # value after it in saved graphs. New widgets go here.
                 "clip_index": ("INT", {
                     "default": 1, "min": 0, "max": 9999, "step": 1,
-                    "tooltip": "Driven by the Chain node, the same way "
-                               "Load and Save are, as long as this node "
-                               "sits in their canvas group. 0 is the first "
-                               "clip: nothing pinned, so the whole thing "
-                               "gets refined and the hold is skipped."}),
+                    "tooltip": "Set by the Chain node when this node is in "
+                               "the same group. 0 is the first clip, which "
+                               "has no join, so all of it is refined."}),
             },
             "optional": {
                 "refined": ("LATENT", {
@@ -276,10 +268,7 @@ class MiniMaxH3RefineBlend:
                     # refine pass still costs its full render time for
                     # nothing.
                     "lazy": True,
-                    "tooltip": "The same latent after a second sampler: one "
-                               "step from the main schedule's last level. "
-                               "With use_refine off, whatever feeds this "
-                               "is not executed at all."}),
+                    "tooltip": "The same clip after the refine sampler."}),
             },
         }
 
@@ -298,9 +287,9 @@ class MiniMaxH3RefineBlend:
     RETURN_NAMES = ("latent",)
     FUNCTION = "apply"
     CATEGORY = "latent/minimax"
-    DESCRIPTION = ("Experimental. Holds the pinned frames from the original "
-                   "clip and ramps into a refined version over the frames "
-                   "after them. Audio passes through unrefined by default.")
+    DESCRIPTION = ("Keeps the carried-over frames exactly as sampled and "
+                   "fades into a refined version of the clip after them, so "
+                   "a refine pass does not reopen the join.")
 
     def apply(self, original, hold_frames, blend_frames, audio,
               use_refine, clip_index=1, refined=None):

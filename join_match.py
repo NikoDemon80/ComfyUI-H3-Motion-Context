@@ -240,74 +240,60 @@ class MiniMaxH3JoinMatch:
         return {
             "required": {
                 "samples": ("LATENT", {
-                    "tooltip": "The clip the sampler just made."}),
+                    "tooltip": "The latent the sampler just made."}),
                 "strength": ("FLOAT", {
                     "default": 1.0, "min": 0.0, "max": 1.5, "step": 0.05,
                     "round": False,
-                    "tooltip": "How much of the measured step to remove. "
-                               "1.0 removes all of it, 0.0 turns it off."}),
+                    "tooltip": "How much of the jump to remove. 1 removes "
+                               "all of it, 0 turns the node off."}),
                 # An INT rather than a dropdown so Motion Context's
                 # trim_frames output can drive it. Same position as the
                 # dropdown it replaced, so saved graphs keep their values.
                 "context_length": ("INT", {
                     "default": 22, "min": 0, "max": 4096, "step": 1,
-                    "tooltip": "Frames pinned by Motion Context. Wire "
-                               "Motion Context's trim_frames here so the "
-                               "two always agree. 0 passes the clip "
-                               "through. Has to be a whole number of "
-                               "latent steps (5, 22, 39, 56)."}),
+                    "tooltip": "Wire from Motion Context's trim_frames. 0 "
+                               "passes the clip through."}),
                 "min_excess": ("FLOAT", {
                     "default": 1.5, "min": 1.0, "max": 5.0, "step": 0.1,
                     "round": False,
-                    "tooltip": "Manual tuning only. Averages: only correct "
-                               "when the join moves more than this many "
-                               "times what the picture normally moves over "
-                               "the same stretch inside the clip. Guards "
-                               "against treating motion as a step."}),
+                    "tooltip": "Manual tuning only. How big the brightness "
+                               "jump must be, compared with normal movement "
+                               "in the clip, before it is fixed. Higher "
+                               "leaves more alone. 1.5 is safe for any "
+                               "shot."}),
                 "match_spread": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "Also match how far each channel swings "
-                               "around its average, which is where contrast "
-                               "and fine texture live. Off matches the "
-                               "averages only."}),
+                    "tooltip": "Also even out contrast at the join."}),
                 "min_excess_spread": ("FLOAT", {
                     "default": 1.5, "min": 1.0, "max": 5.0, "step": 0.1,
                     "round": False,
-                    "tooltip": "Manual tuning only. Spread: only correct "
-                               "when it changes more than this many times "
-                               "its normal change inside the clip. 1.5 is "
-                               "the safe default for any shot. On a "
-                               "locked-off shot, 1.0 lets it correct at "
-                               "every join. The correction is capped at "
-                               "10% either way."}),
+                    "tooltip": "Manual tuning only. Same as min_excess, "
+                               "for contrast. 1.5 is safe; 1.0 suits "
+                               "locked-off shots."}),
                 "match_detail": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "Also match the fine, pixel-to-pixel part of "
-                               "each channel, where grain, skin texture and "
-                               "wrinkles live. It builds up at every join "
-                               "even when the averages and spread hold."}),
+                    "tooltip": "Also even out fine detail like grain and "
+                               "skin texture, which otherwise builds up at "
+                               "every join."}),
                 "min_excess_detail": ("FLOAT", {
                     "default": 1.5, "min": 1.0, "max": 5.0, "step": 0.1,
                     "round": False,
-                    "tooltip": "Manual tuning only. Fine detail: only "
-                               "correct when it changes more than this many "
-                               "times its normal change inside the clip. "
-                               "1.5 is the safe default; 1.0 suits a "
-                               "locked-off shot. Capped at 10% either "
-                               "way."}),
+                    "tooltip": "Manual tuning only. Same as min_excess, "
+                               "for fine detail. 1.5 is safe; 1.0 suits "
+                               "locked-off shots."}),
                 # Last on purpose. ComfyUI stores widget values by
                 # position, so new widgets go at the end.
                 "tuning": (("auto", "manual"), {
                     "default": "auto",
-                    "tooltip": "Auto reads the shot from this clip (still "
-                               "camera or moving) and sets the three "
-                               "min_excess guards itself. Manual uses them "
+                    "tooltip": "auto: works out whether the camera is "
+                               "still or moving and sets the three "
+                               "min_excess values itself. manual: uses them "
                                "as set."}),
             },
             "optional": {
                 "context_latent": ("LATENT", {
-                    "tooltip": "The previous clip, the same latent loaded for "
-                               "Motion Context. Leave it unwired on the "
+                    "tooltip": "The previous clip's latent, the same one "
+                               "wired into Motion Context. Empty on the "
                                "first clip."}),
             },
         }
@@ -316,10 +302,9 @@ class MiniMaxH3JoinMatch:
     RETURN_NAMES = ("samples",)
     FUNCTION = "apply"
     CATEGORY = "latent/minimax"
-    DESCRIPTION = ("Experimental. After sampling, measures the step between "
-                   "the previous clip's last frames and this clip's first new "
-                   "frames, and moves this clip so it starts where the last "
-                   "one ended.")
+    DESCRIPTION = ("Pinned hold only. After sampling, evens out the small "
+                   "jump in brightness, contrast and detail where the new "
+                   "clip starts. Best on locked-off shots.")
 
     def apply(self, samples, strength, context_length, min_excess,
               match_spread=True, min_excess_spread=1.5,

@@ -1,14 +1,14 @@
 [project]
 name = "comfyui-h3-motion-context"
-description = "Clip chaining for MiniMax H3 in ComfyUI: pin the tail of the previous clip, picture and sound, so the next clip genuinely continues it. The picture is sliced out of the previous latent with no VAE round trip, and the pinned audio window ends at the join and reaches backwards, so the soundtrack continues rather than restarts. ComfyUI is not modified. Node ids MiniMaxH3MotionContext, MiniMaxH3MotionContextTrim, MiniMaxH3MotionContextSaveLatent, MiniMaxH3MotionContextLoadLatent, MiniMaxH3MotionContextChain, MiniMaxH3MotionContextSeamProbe, MiniMaxH3RefineBlend, MiniMaxH3JoinMatch, MiniMaxH3SigmasTail."
-version = "0.7.1"
+description = "Clip chaining for MiniMax H3 in ComfyUI: picture and sound continue across every join, with no VAE round trip. Includes a tiled upscale pass for finished chains that keeps the joins closed and decodes straight to disk."
+version = "0.8.0"
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
     { name = "NikoDemon80", email = "262659861+NikoDemon80@users.noreply.github.com" },
 ]
-keywords = ["comfyui", "minimax-h3", "video-generation", "audio", "clip-chaining", "video-continuation"]
+keywords = ["comfyui", "minimax-h3", "video-generation", "audio", "clip-chaining", "video-continuation", "upscale"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: End Users/Desktop",

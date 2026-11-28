@@ -37,6 +37,29 @@ function graphNodes(graph) {
   return graph?._nodes || graph?.nodes || [];
 }
 
+// Every graph in the workflow: the main canvas and each subgraph, found
+// through the subgraph nodes that hold them. ComfyUI flattens subgraphs
+// when it queues, so a node in any of them runs the same.
+function allGraphs() {
+  const root = app.rootGraph || app.graph;
+  const seen = new Set();
+  const out = [];
+  const visit = (g) => {
+    if (!g || seen.has(g)) return;
+    seen.add(g);
+    out.push(g);
+    for (const n of graphNodes(g)) if (n?.subgraph) visit(n.subgraph);
+    const subs = g.subgraphs;
+    if (subs) for (const sg of (subs.values ? subs.values() : Object.values(subs))) visit(sg);
+  };
+  visit(root);
+  return out;
+}
+
+function allNodes() {
+  return allGraphs().flatMap((g) => graphNodes(g));
+}
+
 function groupList(graph) {
   return graph?._groups || graph?.groups || [];
 }
@@ -80,15 +103,24 @@ function findPair(ctrl) {
   if (loads.length === 1 && saves.length === 1) {
     return { load: loads[0], save: saves[0], refines: nodes.filter((n) => n.comfyClass === REFINE) };
   }
+  // no group in this graph holds the pair: look in every graph, main
+  // canvas and subgraphs alike, for exactly one Load and one Save
+  const every = allNodes();
+  const allLoads = every.filter((n) => n.comfyClass === LOAD);
+  const allSaves = every.filter((n) => n.comfyClass === SAVE);
+  if (allLoads.length === 1 && allSaves.length === 1) {
+    return { load: allLoads[0], save: allSaves[0],
+             refines: every.filter((n) => n.comfyClass === REFINE) };
+  }
   return null;
 }
 
 // Refine Blend needs to know when it is on the first clip, because there
 // is no previous clip to hold its head against and the whole thing should
-// be refined instead. It has no wire to take it from: Load's clip_index
-// is a widget this file writes, not an output. So mirror Load's index
-// into any Refine Blend sharing the group, the same way Load and Save are
-// driven.
+// be refined instead. Load does output its clip_index now, but Refine
+// Blend predates that and saved graphs have no wire for it, so keep
+// mirroring Load's index into any Refine Blend sharing the group, the same
+// way Load and Save are driven.
 function syncRefines(pair) {
   if (!pair || !Array.isArray(pair.refines)) return;
   const index = readClip(pair.load);
@@ -187,7 +219,8 @@ function paint(ctrl) {
   if (!meta) return;
   const pair = findPair(ctrl);
   if (!pair) {
-    meta.textContent = "Load, Save, and Chain must share one canvas group.";
+    meta.textContent = "Load, Save, and Chain must share one canvas group, "
+      + "or the workflow must hold just one Load and one Save.";
     return;
   }
   const a = readClip(pair.load);
@@ -320,19 +353,19 @@ app.registerExtension({
       row3.className = "h3mc-chain-row";
       const approve = document.createElement("button");
       approve.textContent = "Approve";
-      approve.title = "Advance Load/Save, then run the next clip.";
+      approve.title = "Keep this clip and make the next one.";
       const reroll = document.createElement("button");
       reroll.textContent = "Run/Re-roll";
-      reroll.title = "Queue at the current Load/Save indices. Use this instead of ComfyUI's Run button.";
+      reroll.title = "Make the current clip again. Use this instead of ComfyUI's Run button.";
       const chainBtn = document.createElement("button");
       chainBtn.textContent = "Chain";
-      chainBtn.title = "Approve on a loop. segments > 0 stops after that many clips; 0 runs until Stop.";
+      chainBtn.title = "Keep making clips one after another, until segments is reached or you click Stop.";
       const resetBtn = document.createElement("button");
       resetBtn.textContent = "Reset";
-      resetBtn.title = "Set Load 0 / Save 1. Does not queue or delete files.";
+      resetBtn.title = "Go back to the first clip. Nothing is deleted or run.";
       const clearBtn = document.createElement("button");
       clearBtn.textContent = "Clear latents";
-      clearBtn.title = "Delete numbered chain slots (clip_00001.safetensors and so on). Custom filenames are left alone. Does not change indices or queue.";
+      clearBtn.title = "Delete this chain's saved clip files. Files you named yourself are kept.";
       row.append(approve, reroll);
       row2.append(chainBtn, resetBtn);
       row3.append(clearBtn);

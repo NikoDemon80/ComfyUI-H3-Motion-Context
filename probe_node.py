@@ -157,54 +157,52 @@ class MiniMaxH3MotionContextSeamProbe:
         return {
             "required": {
                 "clip_b_untrimmed": ("AUDIO", {
-                    "tooltip": "This clip's audio straight off the VAE "
-                               "decode, BEFORE the trim node. It still "
-                               "carries the pinned head, which is what "
-                               "gets compared."}),
+                    "tooltip": "This clip's sound straight off the decode, "
+                               "before Trim."}),
                 "trim_frames": ("INT", {
                     "default": 0, "min": 0, "max": 4096,
-                    "tooltip": "Wire this from the Motion Context node's "
-                               "trim output, the same value the trim node "
-                               "gets. It is the pinned span."}),
+                    "tooltip": "Wire from Motion Context's "
+                               "trim_frames."}),
             },
             "optional": {
                 "clip_a_latent": ("LATENT", {
-                    "tooltip": "The PREVIOUS clip's AV latent: the same "
-                               "one wired into Motion Context's "
-                               "context_latent. The node decodes and "
-                               "tail-matches it itself. Without it only "
-                               "clip B is described, nothing is "
-                               "measured."}),
+                    "tooltip": "The previous clip's latent, the same one "
+                               "wired into Motion Context. Without it "
+                               "nothing is measured."}),
                 "audio_vae": ("VAE", {
-                    "tooltip": "The H3 audio VAE, needed to decode clip "
-                               "A's audio out of its latent."}),
+                    "tooltip": "The H3 audio VAE, to decode the previous "
+                               "clip's sound."}),
                 "fps": ("FLOAT", {
                     "default": 24.0, "min": 1.0, "max": 240.0,
                     "step": 0.001,
-                    "tooltip": "Must match what you feed Create Video."}),
+                    "tooltip": "Must match Create Video."}),
                 "window_ms": ("FLOAT", {
                     "default": 50.0, "min": 5.0, "max": 500.0,
                     "step": 1.0,
-                    "tooltip": "Correlation analysis window."}),
+                    "tooltip": "Length of each window of sound compared. "
+                               "The default suits most clips."}),
                 "search_ms": ("FLOAT", {
                     "default": 40.0, "min": 5.0, "max": 500.0,
                     "step": 1.0,
-                    "tooltip": "Maximum lag searched either side."}),
+                    "tooltip": "How far either way to look for a timing "
+                               "offset. Raise it if the report says a window "
+                               "is pegged at the search limit."}),
             },
         }
 
     RETURN_TYPES = ("AUDIO", "STRING")
     RETURN_NAMES = ("audio", "report")
     OUTPUT_TOOLTIPS = (
-        "clip_b_untrimmed, unchanged. Wire it on to the trim node.",
-        "The measurement report, for a Preview Text node.",
+        "The sound, unchanged. Wire it on to Trim.",
+        "The measurements, for a Preview Text node.",
     )
     FUNCTION = "probe"
     CATEGORY = "conditioning/minimax"
     OUTPUT_NODE = True
-    DESCRIPTION = ("Measure a chain join in the graph: does clip B "
-                   "continue clip A's audio, and does the level step at "
-                   "the cut.")
+    DESCRIPTION = ("Measures a join: does the new clip's sound carry on "
+                   "from the previous one, and does the volume jump at the "
+                   "cut. The report goes to a text preview. The sound "
+                   "passes through unchanged.")
 
     def probe(self, clip_b_untrimmed, trim_frames, clip_a_latent=None,
               audio_vae=None, fps=24.0, window_ms=50.0, search_ms=40.0):

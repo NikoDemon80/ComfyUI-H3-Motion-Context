@@ -216,7 +216,7 @@ def main():
         captured.clear()
         captured.update(got[0][0][1])
         return got
-    out, trim = run(
+    out, trim, *_ = run(
         conditioning=[["c", {}]], vae=VAE(), latent=target,
         context_frames=context, context_length="22",
         audio_context_length=22, context_latent=prev)
@@ -305,7 +305,7 @@ def main():
     # returns zeros so the blocks must now be zero rather than sliced.
     # No audio either, so node_helpers is never called: read the
     # conditioning the node returns rather than the capture hook
-    res, _ = run(
+    res, *_ = run(
         conditioning=[["c", {}]], vae=VAE(), latent=target,
         context_frames=context, context_length="22",
         audio_context_length=22)
@@ -337,7 +337,7 @@ def main():
     # nothing wired: first clip of a chain. Pass the conditioning
     # through and report trim_frames 0 so Trim is a no-op.
     cond = [["c", {"untouched": True}]]
-    res, trim = run(
+    res, trim, *_ = run(
         conditioning=cond, vae=VAE(), latent=target,
         context_length="22", audio_context_length=22)
     assert trim == 0, trim
@@ -487,7 +487,7 @@ def main():
         _, out = trimmer.trim(
             images=imgs, trim_frames=22,
             audio={"waveform": wav, "sample_rate": sr}, fps=24.0,
-            match_tail=True)
+            match_tail=True, level_first_frame=False)
         got = int(out["waveform"].shape[-1])
         assert got == want, (f, direction, got, want)
         # and the drift the node reports must be under half a sample
@@ -508,7 +508,7 @@ def main():
         {"kind": "audio", "ref_audio_t": 9},
     ]
     r2v_cond = [["c", {"minimax_refs": [dict(r) for r in existing]}]]
-    out_cond, _ = run(
+    out_cond, *_ = run(
         conditioning=r2v_cond, vae=VAE(), latent=target,
         context_frames=context, context_length="22",
         audio_context_length=22, context_latent=prev)
@@ -594,7 +594,7 @@ def main():
     ])}
     (p2,) = _save(prev2, "h3_context/clip")
     assert p1 != p2
-    (loaded,) = loader.load(p2, clip_index=1)  # specific file
+    loaded = loader.load(p2, clip_index=1)[0]  # specific file
     parts = loaded["samples"]
     assert isinstance(parts, list) and len(parts) == 2
     captured.clear()
@@ -612,7 +612,7 @@ def main():
     assert isinstance(ic1, str) and ic1.endswith(":owned"), ic1
     assert _same_file(ic1.rsplit(":", 2)[0], p2), (ic1, p2)
     assert loader.IS_CHANGED("h3_context", clip_index=0) == "disabled"
-    (empty,) = loader.load("h3_context", clip_index=0)
+    empty = loader.load("h3_context", clip_index=0)[0]
     assert empty is None
     print("save/load roundtrip: file loaded, pinned, end_frame %.4f, "
           "index 0 is first-clip/no-context" % audio_end())
@@ -636,11 +636,11 @@ def main():
     (pb2,) = _save(prevB2, "h3_context/clip", clip_index=3)  # re-roll
     assert pb1 == pb2 and pa != pb1  # re-roll overwrote its own slot
     # generating clip 3, continuing FROM clip 2: loader index is 2, literally
-    (l3,) = loader.load("h3_context", clip_index=2)
+    l3 = loader.load("h3_context", clip_index=2)[0]
     got = float(l3["samples"][1].a[0, 0, 0, 0])
     assert got == 7.0, got  # clip 2's latent, NOT the rejected attempt (8/9)
     # index 0 is first-clip/no-context: it must not pick up the reject
-    (lnew,) = loader.load("h3_context", clip_index=0)
+    lnew = loader.load("h3_context", clip_index=0)[0]
     assert lnew is None
     # asking for a slot that was never saved says so plainly
     try:
@@ -705,15 +705,15 @@ def main():
     # it is a faithful "upload".)
     up = os.path.join(indir, "calliope_p7_c3.safetensors")
     shutil.copy(ps, up)
-    (li,) = loader.load("calliope_p7_c3.safetensors", clip_index=1,
-                        folder="input")
+    li = loader.load("calliope_p7_c3.safetensors", clip_index=1,
+                     folder="input")[0]
     assert float(li["samples"][1].a[0, 0, 0, 0]) == 7.0
     ici = loader.IS_CHANGED("calliope_p7_c3.safetensors", clip_index=1,
                             folder="input")
     assert _same_file(ici.rsplit(":", 2)[0], up), ici
     # index 0 still loads nothing, even when the file exists
-    (none_in,) = loader.load("calliope_p7_c3.safetensors", clip_index=0,
-                             folder="input")
+    none_in = loader.load("calliope_p7_c3.safetensors", clip_index=0,
+                          folder="input")[0]
     assert none_in is None
     assert loader.IS_CHANGED("calliope_p7_c3.safetensors", clip_index=0,
                              folder="input") == "disabled"
