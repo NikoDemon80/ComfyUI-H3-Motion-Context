@@ -1,8 +1,8 @@
 {
   "id": "d9c07561-5c6c-43ba-b76f-cdbd92ea7984",
   "revision": 0,
-  "last_node_id": 964,
-  "last_link_id": 2114,
+  "last_node_id": 965,
+  "last_link_id": 2120,
   "nodes": [
     {
       "id": 675,
@@ -1179,7 +1179,7 @@
           "widget": {
             "name": "geiru_drop"
           },
-          "link": 2053
+          "link": 2115
         }
       ],
       "outputs": [
@@ -1222,14 +1222,14 @@
         "22",
         18,
         "masked",
-        "17",
+        true,
         20
       ],
       "widgets_values_named": {
         "context_length": "22",
         "audio_context_length": 18,
         "hold": "masked",
-        "geiru_drop": "17",
+        "geiru_drop": true,
         "sound_release": 20
       },
       "color": "#1f1f48",
@@ -1476,6 +1476,8 @@
         256,
         "smooth",
         "17",
+        "",
+        "rife_v4.26_heavy.safetensors",
         ""
       ],
       "widgets_values_named": {
@@ -1505,6 +1507,8 @@
         "min_tile_size": 256,
         "blend_curve": "smooth",
         "geiru_drop_last": "17",
+        "frame_rate": "",
+        "smooth_model": "rife_v4.26_heavy.safetensors",
         "h3cu_panel": ""
       },
       "color": "#1f1f48",
@@ -1655,7 +1659,7 @@
           "name": "BOOLEAN",
           "type": "BOOLEAN",
           "links": [
-            2053
+            2115
           ]
         }
       ],
@@ -2174,14 +2178,6 @@
       "INT"
     ],
     [
-      2053,
-      932,
-      0,
-      873,
-      7,
-      "BOOLEAN"
-    ],
-    [
       2070,
       923,
       0,
@@ -2308,6 +2304,14 @@
       852,
       2,
       "INT"
+    ],
+    [
+      2115,
+      932,
+      0,
+      873,
+      7,
+      "BOOLEAN"
     ],
     [
       1926,
@@ -2471,8 +2475,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 40,
-          "lastNodeId": 964,
-          "lastLinkId": 2114,
+          "lastNodeId": 965,
+          "lastLinkId": 2120,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -2923,8 +2927,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 40,
-          "lastNodeId": 964,
-          "lastLinkId": 2114,
+          "lastNodeId": 965,
+          "lastLinkId": 2120,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -3006,8 +3010,7 @@
             "name": "boolean",
             "type": "BOOLEAN",
             "linkIds": [
-              2046,
-              2047
+              2120
             ],
             "label": "Toggle LoRA",
             "pos": [
@@ -3048,7 +3051,7 @@
             "name": "MODEL",
             "type": "MODEL",
             "linkIds": [
-              2045
+              2119
             ],
             "localized_name": "MODEL",
             "label": "Model",
@@ -3142,7 +3145,8 @@
                 "name": "MODEL",
                 "type": "MODEL",
                 "links": [
-                  2041
+                  2116,
+                  2118
                 ]
               }
             ],
@@ -3354,7 +3358,7 @@
             "id": 900,
             "type": "LoraLoaderModelOnly",
             "pos": [
-              -150,
+              -350,
               4620
             ],
             "size": [
@@ -3369,7 +3373,7 @@
                 "localized_name": "model",
                 "name": "model",
                 "type": "MODEL",
-                "link": 2042
+                "link": 2116
               },
               {
                 "localized_name": "lora_name",
@@ -3396,7 +3400,7 @@
                 "name": "MODEL",
                 "type": "MODEL",
                 "links": [
-                  2044
+                  2117
                 ]
               }
             ],
@@ -3415,11 +3419,11 @@
             }
           },
           {
-            "id": 930,
-            "type": "Switch from any [Crystools]",
+            "id": 965,
+            "type": "ComfySwitchNode",
             "pos": [
-              -380,
-              4620
+              -10,
+              4730
             ],
             "size": [
               210,
@@ -3430,108 +3434,49 @@
             "mode": 0,
             "inputs": [
               {
-                "localized_name": "any",
-                "name": "any",
-                "type": "*",
-                "link": 2041
+                "localized_name": "on_false",
+                "name": "on_false",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 2118
               },
               {
-                "localized_name": "boolean",
-                "name": "boolean",
+                "localized_name": "on_true",
+                "name": "on_true",
+                "shape": 7,
+                "type": "MODEL",
+                "link": 2117
+              },
+              {
+                "localized_name": "switch",
+                "name": "switch",
                 "type": "BOOLEAN",
                 "widget": {
-                  "name": "boolean"
+                  "name": "switch"
                 },
-                "link": 2046
+                "link": 2120
               }
             ],
             "outputs": [
               {
-                "localized_name": "on_true",
-                "name": "on_true",
-                "type": "*",
+                "localized_name": "output",
+                "name": "output",
+                "type": "MODEL",
                 "links": [
-                  2042
-                ]
-              },
-              {
-                "localized_name": "on_false",
-                "name": "on_false",
-                "type": "*",
-                "links": [
-                  2043
+                  2119
                 ]
               }
             ],
             "properties": {
-              "cnr_id": "comfyui-crystools",
-              "ver": "1.27.4",
-              "Node name for S&R": "Switch from any [Crystools]"
+              "cnr_id": "comfy-core",
+              "ver": "0.46.4",
+              "Node name for S&R": "ComfySwitchNode"
             },
             "widgets_values": [
-              true
+              false
             ],
             "widgets_values_named": {
-              "boolean": true
-            }
-          },
-          {
-            "id": 931,
-            "type": "Switch any [Crystools]",
-            "pos": [
-              80,
-              4620
-            ],
-            "size": [
-              210,
-              80
-            ],
-            "flags": {},
-            "order": 6,
-            "mode": 0,
-            "inputs": [
-              {
-                "localized_name": "on_true",
-                "name": "on_true",
-                "type": "*",
-                "link": 2044
-              },
-              {
-                "localized_name": "on_false",
-                "name": "on_false",
-                "type": "*",
-                "link": 2043
-              },
-              {
-                "localized_name": "boolean",
-                "name": "boolean",
-                "type": "BOOLEAN",
-                "widget": {
-                  "name": "boolean"
-                },
-                "link": 2047
-              }
-            ],
-            "outputs": [
-              {
-                "localized_name": "*",
-                "name": "*",
-                "type": "*",
-                "links": [
-                  2045
-                ]
-              }
-            ],
-            "properties": {
-              "cnr_id": "comfyui-crystools",
-              "ver": "1.27.4",
-              "Node name for S&R": "Switch any [Crystools]"
-            },
-            "widgets_values": [
-              true
-            ],
-            "widgets_values_named": {
-              "boolean": true
+              "switch": false
             }
           }
         ],
@@ -3594,62 +3539,6 @@
             "type": "VAE"
           },
           {
-            "id": 2041,
-            "origin_id": 703,
-            "origin_slot": 0,
-            "target_id": 930,
-            "target_slot": 0,
-            "type": "MODEL"
-          },
-          {
-            "id": 2042,
-            "origin_id": 930,
-            "origin_slot": 0,
-            "target_id": 900,
-            "target_slot": 0,
-            "type": "MODEL"
-          },
-          {
-            "id": 2043,
-            "origin_id": 930,
-            "origin_slot": 1,
-            "target_id": 931,
-            "target_slot": 1,
-            "type": "*"
-          },
-          {
-            "id": 2044,
-            "origin_id": 900,
-            "origin_slot": 0,
-            "target_id": 931,
-            "target_slot": 0,
-            "type": "MODEL"
-          },
-          {
-            "id": 2045,
-            "origin_id": 931,
-            "origin_slot": 0,
-            "target_id": -20,
-            "target_slot": 0,
-            "type": "*"
-          },
-          {
-            "id": 2046,
-            "origin_id": -10,
-            "origin_slot": 4,
-            "target_id": 930,
-            "target_slot": 1,
-            "type": "BOOLEAN"
-          },
-          {
-            "id": 2047,
-            "origin_id": -10,
-            "origin_slot": 4,
-            "target_id": 931,
-            "target_slot": 2,
-            "type": "BOOLEAN"
-          },
-          {
             "id": 2048,
             "origin_id": -10,
             "origin_slot": 5,
@@ -3664,6 +3553,46 @@
             "target_id": 900,
             "target_slot": 2,
             "type": "FLOAT"
+          },
+          {
+            "id": 2116,
+            "origin_id": 703,
+            "origin_slot": 0,
+            "target_id": 900,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 2117,
+            "origin_id": 900,
+            "origin_slot": 0,
+            "target_id": 965,
+            "target_slot": 1,
+            "type": "MODEL"
+          },
+          {
+            "id": 2118,
+            "origin_id": 703,
+            "origin_slot": 0,
+            "target_id": 965,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 2119,
+            "origin_id": 965,
+            "origin_slot": 0,
+            "target_id": -20,
+            "target_slot": 0,
+            "type": "MODEL"
+          },
+          {
+            "id": 2120,
+            "origin_id": -10,
+            "origin_slot": 4,
+            "target_id": 965,
+            "target_slot": 2,
+            "type": "BOOLEAN"
           }
         ],
         "extra": {}
@@ -3673,8 +3602,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 40,
-          "lastNodeId": 964,
-          "lastLinkId": 2114,
+          "lastNodeId": 965,
+          "lastLinkId": 2120,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -4191,10 +4120,10 @@
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.3797498335832423,
+      "scale": 0.5559917313492245,
       "offset": [
-        2369.4862147082185,
-        -4410.296501768185
+        1791.310700989961,
+        -4165.184066005661
       ]
     },
     "frontendVersion": "1.59.6"
