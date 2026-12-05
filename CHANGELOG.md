@@ -8,6 +8,14 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 0.9.1 - 2026-12-05
+
+Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
+
+- README: how to turn on another pack's upscale protection. Put that
+  pack's node in the upscale workflow and set it to protect the upscale.
+  For the Geiru adapter, that is MC and Upscale or Upscale Only.
+
 ## 0.9.0 - 2026-12-05
 
 Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
