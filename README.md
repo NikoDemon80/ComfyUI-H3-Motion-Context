@@ -609,29 +609,9 @@ the conditioning and LoRAs the first pass carried into its upscales.
 
 Another node pack can protect the refine of each clip's carried frames,
 for example Roycho's Geiru Motion Context Adapter (Geiru Context Suite),
-which works against drift down a long chain. This pack only gives it a
-place to plug in. Nothing is wired into Chain Upscale for it:
-
-- **The node in the upscale workflow decides.** Put it in the upscale
-  workflow, wired or not. It counts whether the run comes from the panel,
-  a whole-workflow run or the API. Its settings there are the ones used,
-  so changing them at upscale time changes the upscale, with no low-res
-  clip made again. Switched off, bypassed, muted or not there: nothing is
-  protected.
-- **Each clip's saved settings go along with it.** When the same node was
-  used in the low-res pass, it put its settings for the clip on the
-  latent, and Save Latent wrote them into the clip's file. Chain Upscale
-  hands them back to the node with the clip, and the node decides what
-  to keep from them. The Geiru adapter keeps the clip's source clip, so a
-  scene change still works in one upscale run, and leaves a clip that was
-  fully off (usually a cut) unprotected.
-- A chain can mix protected and unprotected clips, and the joins are the
-  same either way, because the real carried frames always go back into
-  the clip.
-
-The Chain card says when the selected clip saved protection settings, and
-each finished clip says when it was refined with protection. Changing the
-protection remakes the clips it changes.
+which works against drift down a long chain. To get it, put that pack's
+node in the upscale workflow (wired or not) and set it to protect the
+upscale; for the Geiru adapter that is MC and Upscale or Upscale Only.
 
 For pack authors: the hand-off is marked `H3MC-HOOK` in the code. In
 short, a node class with a classmethod
