@@ -51,6 +51,16 @@ class T:
     def contiguous(self):
         return T(np.ascontiguousarray(self.a))
 
+    @property
+    def dtype(self):
+        return self.a.dtype
+
+    def detach(self):
+        return self
+
+    def numpy(self):
+        return self.a
+
 
 class Nested:
     def __init__(self, parts):
@@ -212,6 +222,8 @@ def main():
         now builds the conditioning itself and touches no reference list,
         so read what it actually hands the sampler.
         """
+        # these checks are of the pinned hold; masked is the default
+        kw.setdefault("hold", "pinned")
         got = node.apply(**kw)
         captured.clear()
         captured.update(got[0][0][1])
@@ -273,6 +285,23 @@ def main():
     for k, blk in enumerate(kf_blocks):
         assert tuple(blk.shape) == (1, 16, 1, h, w), blk.shape
         assert np.array_equal(blk.a[0, :, 0], src[0, :, start + k]), k
+    # masked hold voices: a 141-frame previous clip, 22 frames held with
+    # Geiru drop (frames 102..140 held, so the held sound starts at audio
+    # step 170). audio_context_length counts back from the clip's end.
+    vw = nodes._voice_window
+    assert vw(141, 170, 18) is None, "18 is inside the held sound"
+    assert vw(141, 170, 39) is None, "exactly the held sound: nothing extra"
+    assert vw(141, 170, 0) is None
+    assert vw(141, 170, 120) == (35, 170), vw(141, 170, 120)
+    assert vw(141, 170, 240) == (0, 170), "never before the clip's start"
+    vfirst, vend = vw(141, 170, 120)
+    # pinned so it ends exactly at this clip's audio step 0
+    vidx = -(vend - vfirst) / nodes.FRAME_RESCALE
+    assert abs(nodes.FRAME_RESCALE * vidx + (vend - vfirst)) < 1e-9
+    print("masked hold voices: 120 frames gives audio steps %d..%d "
+          "(%.2fs) as a reference" % (vfirst, vend - 1,
+                                      (vend - vfirst) / nodes.AUDIO_HZ))
+
     assert nodes._steps_for_frames(22) == 7
     assert nodes._steps_for_frames(5) == 2
     assert nodes._steps_for_frames(39) == 12
@@ -758,6 +787,57 @@ def main():
     assert it["optional"]["folder"][1]["default"] == "output"
     print("input folder: uploaded file loads, index 0 loads nothing, "
           "escapes and outside paths refused")
+
+    # Save Latent records the conditioning and the LoRAs for Chain Upscale
+    written = {}
+    real_write = nodes._write_safetensors
+
+    def watching(path, tensors, metadata=None):
+        written[path] = (sorted(tensors), dict(metadata or {}))
+        return real_write(path, tensors, metadata)
+    nodes._write_safetensors = watching
+    sys.modules["folder_paths"].get_full_path = lambda kind, name: None
+    cond = [[T(np.arange(12, dtype=np.float32).reshape(1, 3, 4)),
+             {"minimax_keyframes": [], "size": (64, 96)}]]
+    graph = {
+        "1": {"class_type": "UNETLoader", "inputs": {}},
+        "2": {"class_type": "LoraLoaderModelOnly",
+              "inputs": {"model": ["1", 0], "lora_name": "a.safetensors",
+                         "strength_model": 0.8}},
+        "3": {"class_type": "KSampler",
+              "inputs": {"model": ["2", 0], "positive": ["4", 0]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "x"}},
+        "9": {"class_type": "MiniMaxH3MotionContextSaveLatent",
+              "inputs": {"latent": ["3", 0]}},
+    }
+    (pr,) = saver.save(prevA, "rec/clip", clip_index=1, conditioning=cond,
+                       graph=graph, unique_id="9")["result"]
+    keys, labels = written[pr]
+    assert keys == ["audio", "cond.0", "video"], keys
+    assert "conditioning" in labels and \
+        labels["loras_text"] == "a 0.80", labels
+    # an unreadable LoRA loader does not stop the save; it is recorded
+    graph["2"]["inputs"]["strength_model"] = ["5", 0]
+    (pr,) = saver.save(prevA, "rec/clip", clip_index=2, graph=graph,
+                       unique_id="9")["result"]
+    keys, labels = written[pr]
+    assert keys == ["audio", "video"] and "loras" not in labels and \
+        "could not be read" in labels["loras_problem"], labels
+    # something that cannot be stored stops the save before writing
+    try:
+        saver.save(prevA, "rec/clip", clip_index=3,
+                   conditioning=[[T(np.zeros(2)), {"x": object()}]])
+    except ValueError as e:
+        assert "['x']" in str(e), str(e)
+    else:
+        raise AssertionError("an unstorable conditioning was saved")
+    assert not any("_00003" in p for p in written)
+    it = nodes.MiniMaxH3MotionContextSaveLatent.INPUT_TYPES()
+    assert list(it["optional"])[-1] == "conditioning" and \
+        it["hidden"] == {"graph": "PROMPT", "unique_id": "UNIQUE_ID"}
+    nodes._write_safetensors = real_write
+    print("record: Save Latent stores the conditioning and the LoRAs, "
+          "notes LoRAs it cannot read, and refuses what it cannot store")
 
     print("smoke test passed")
 

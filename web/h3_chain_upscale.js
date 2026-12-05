@@ -113,6 +113,9 @@ const CSS = `
 .h3cu-adv{opacity:.8;cursor:pointer;user-select:none;font-size:11px;}
 .h3cu-err{color:#e0a08f;opacity:1;}
 .h3cu-warn{color:#e3c27a;opacity:1;}
+.h3cu-offer{display:flex;gap:8px;align-items:center;border:1px solid #6b5a33;background:#2b2618;border-radius:4px;padding:6px 8px;font-size:11px;color:#e3c27a;}
+.h3cu-offer span{flex:1;}
+.h3cu-offer button{white-space:nowrap;}
 .h3cu-screen{position:relative;width:100%;aspect-ratio:1/1;background:#000;border-radius:4px;overflow:hidden;flex:none;}
 .h3cu-screen video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:block;border-radius:0;}
 .h3cu-transport{display:flex;align-items:center;gap:6px;}
@@ -323,6 +326,8 @@ function setClip(node, index) {
 // The Geiru drop in use, in frames: what the chain records when it records
 // one (Save Latent's geiru_drop), otherwise the panel's setting.
 function geiruDrop(node) {
+  // separate clips are never joined, so they have no drop
+  if (separate(node)) return 0;
   const recorded = node._h3cu?.status?.geiru_drop;
   if (recorded != null) return Number(recorded) || 0;
   const v = value(node, "geiru_drop_last");
@@ -346,7 +351,25 @@ function mp4Key(node) {
   key.gpu_encode = !!value(node, "gpu_encode");
   const drop = geiruDrop(node);
   if (drop) key.geiru_drop_last = String(drop);
+  // 48 fps videos record the rate and the model that made the in-between
+  // frames; 24 fps ones record nothing, as before there was a choice
+  if (at48(node)) {
+    key.frame_rate = "48";
+    key.smooth_model = String(value(node, "smooth_model") ?? "");
+  }
   return key;
+}
+
+function separate(node) {
+  return value(node, "joins") === "separate";
+}
+
+function sameSize(node) {
+  return value(node, "scale") === "1x";
+}
+
+function at48(node) {
+  return value(node, "frame_rate") === "48";
 }
 
 function videoOn(node) {
@@ -453,6 +476,12 @@ function describe(was, now) {
   if (now && wasDrop !== nowDrop) {
     text += wasDrop ? `, Geiru drop ${wasDrop}` : ", Geiru drop off";
   }
+  const wasRate = was.frame_rate === "48" ? 48 : 24;
+  const nowRate = now?.frame_rate === "48" ? 48 : 24;
+  if (now && wasRate !== nowRate) text += `, ${wasRate} fps`;
+  else if (now && wasRate === 48 && was.smooth_model !== now.smooth_model) {
+    text += `, smoothed with ${was.smooth_model}`;
+  }
   return text;
 }
 
@@ -496,6 +525,10 @@ function clipLine(node, index) {
     line = `Clip ${index}: stopped partway. Upscaling it picks it up.`;
   } else if (s.why === "lowres") {
     line = `Clip ${index}: out of date, its source clip was remade.`;
+  } else if (s.why === "joins") {
+    line = separate(node)
+      ? `Clip ${index}: out of date, it was upscaled joined to clip ${index - 1}. Upscale it again on its own.`
+      : `Clip ${index}: out of date, it was upscaled as a separate clip. Upscale it again joined to clip ${index - 1}.`;
   } else if (s.why === "unpinned") {
     line = `Clip ${index}: out of date, refined with an older join method. Upscale it again for a clean join.`;
   } else if (s.why === "unblended") {
@@ -506,10 +539,15 @@ function clipLine(node, index) {
   // a clip that only needs re-encoding has a current upscale, so the
   // clip after it can be faded into it as it is
   const ready = (x) => x && (x.state === "done" || x.state === "encode");
-  const before = index > 1 ? stateOf(st, index - 1) : null;
+  const before = index > 1 && !separate(node) ? stateOf(st, index - 1)
+                                              : null;
   if (before && !ready(before) && !ready(s)) {
     line += ` Clip ${index - 1} is not done, so this clip will need`
       + ` redoing after it.`;
+  }
+  // refined with another pack's upscale protection
+  if (s && s.protected && (s.state === "done" || s.state === "encode")) {
+    line += " Refined with upscale protection.";
   }
   return line;
 }
@@ -573,9 +611,11 @@ function movieButton(node) {
     ? ` Slow this time: ${st.movie_copy_problem}, so the clips are decoded `
       + "again for it."
     : " Quick: the clip videos are copied into it, nothing is decoded.";
+  const cuts = separate(node)
+    ? " Separate clips: each one whole, end to end, with hard cuts." : "";
   return { text, ready: true,
            title: "Join every clip into one movie, with the Video settings. "
-             + "Nothing is upscaled." + how };
+             + "Nothing is upscaled." + cuts + how };
 }
 
 // What the main button does next: {kind, text, title, enabled}.
@@ -687,10 +727,43 @@ function tilingLine(node) {
 // card summaries: what a card holds, in one line, for its header
 // ---------------------------------------------------------------------
 
+// What the selected clip carries for the refine, in one line: its own
+// conditioning, and its LoRAs.
+function recordLine(node) {
+  const r = node._h3cu.status?.record;
+  if (!r) return "";
+  const cond = r.conditioning
+    ? "carries its conditioning"
+    : "carries no conditioning, so the wired one is used";
+  let loras;
+  if (r.problem) loras = `its LoRAs could not be recorded (${r.problem})`;
+  else if (r.loras == null) loras = "no LoRA record, so the wired model is used";
+  else if (!r.loras) loras = "made without LoRAs";
+  else loras = `LoRAs: ${r.loras}`;
+  if (value(node, "lora_source") === "from the wire" && r.loras != null) {
+    loras += ", but LoRAs are set to come from the wire";
+  }
+  return `Clip ${r.clip} ${cond}; ${loras}.${protectionText(r)}`;
+}
+
+// The selected clip's saved upscale protection settings, from another
+// pack's node, as a short sentence (empty when it saved none). The node in
+// the upscale workflow decides what is done with them.
+function protectionText(r) {
+  const p = r.protection;
+  if (!p) return "";
+  if (p.problem) {
+    return ` Its saved upscale protection settings cannot be read: ${p.problem}.`;
+  }
+  return ` Saved upscale protection settings (${p.by}), used when that node`
+    + ` is in this workflow.`;
+}
+
 function chainSummary(node) {
   const st = node._h3cu.status;
   const out = st?.output || value(node, "output_folder") || "default folder";
-  const pin = st?.pin ? ` · pin ${st.pin}` : "";
+  const pin = separate(node) ? " · separate clips"
+    : st?.pin ? ` · pin ${st.pin}` : "";
   const follow = !upstream(node, "latent_path") ? ""
     : value(node, "follow_save_latent") === false ? " · not following"
     : " · following";
@@ -701,6 +774,7 @@ function upscaleSummary(node) {
   const p = node._h3cu.status?.preview;
   const size = p ? ` · ${p.to[0]}x${p.to[1]}` : "";
   const drop = geiruDrop(node);
+  if (separate(node)) return `${scaleLabel(node)}${size}`;
   return `${scaleLabel(node)}${size} · Geiru ${drop ? drop : "off"}`;
 }
 
@@ -728,7 +802,8 @@ function videoSummary(node) {
   const enc = proRes(node) ? ""
     : ` · CRF ${value(node, "crf")} · ${value(node, "encoder_speed")} · ` +
       `${value(node, "audio_kbps")}k`;
-  return `${codec}${enc} · ${value(node, "sound")}`;
+  const rate = at48(node) ? " · 48 fps" : "";
+  return `${codec}${enc}${rate} · ${value(node, "sound")}`;
 }
 
 // ---------------------------------------------------------------------
@@ -1005,7 +1080,7 @@ function playing(node) {
     + `&type=output&v=${encodeURIComponent(pick.v)}`;
   return { url: api.apiURL ? api.apiURL(q) : q, which,
            codec: pick.codec || null, encoder: pick.encoder || null,
-           size: pick.size || null,
+           size: pick.size || null, fps: pick.fps || null,
            joins: which === "movie" ? (pick.joins || null) : null };
 }
 
@@ -1248,8 +1323,9 @@ function closeBig(node) {
   fit(node);
 }
 
+// the frame rate of what the player shows: 24, or 48 for a smoothed video
 function fps(node) {
-  return node._h3cu.status?.videos?.fps || 24;
+  return playing(node)?.fps || node._h3cu.status?.videos?.fps || 24;
 }
 
 function frameNow(node) {
@@ -1476,6 +1552,16 @@ function paintPlayer(node) {
     ? `Looping the join at frame ${ui.joinLoop.join + 1}. Click to stop.`
     : noJoins ? "Join buttons work on the movie, which marks its joins."
     : "Play a second either side of the nearest join, over and over.";
+  const pickNow = now?.which === "movie" ? st?.videos?.movie
+    : now ? st?.videos?.clips?.[now.which] : null;
+  const savedAs = pickNow?.saved || null;
+  ui.saveBtn.disabled = !now;
+  ui.saveBtn.classList.toggle("on", !!savedAs);
+  ui.saveBtn.textContent = savedAs ? "Saved" : "Save";
+  ui.saveBtn.title = savedAs
+    ? `This version is saved in output as ${savedAs}. A new version can be saved again.`
+    : "Save a copy of this video to output/video, with a numbered name, "
+      + "so later runs never overwrite it.";
   ui.loopBtn.classList.toggle("on", !!ui.video.loop);
   ui.speedBtn.textContent = SPEED_LABEL[ui.speed] || "1x";
   ui.speedBtn.classList.toggle("on", ui.speed !== 1);
@@ -1560,18 +1646,43 @@ function paint(node) {
   // settings: Chain
   const st = ui.status;
   const pinError = st?.pin_error;
+  // clips made on their own can't be joined: offer to upscale them apart
+  const alone = st && !st.error && !separate(node) ? (st.unchained || [])
+                                                    : [];
+  ui.offer.classList.toggle("h3cu-hide", !alone.length);
+  if (alone.length) {
+    const named = clipList(alone);
+    ui.offerText.textContent = named[0].toUpperCase() + named.slice(1)
+      + ` ${alone.length === 1 ? "was" : "were"} made on `
+      + `${alone.length === 1 ? "its" : "their"} own, not carried on from `
+      + "the clip before, so this folder can't be joined as a chain. "
+      + "Upscale every clip on its own instead?";
+  }
+  ui.offerBtn.disabled = busy;
+  ui.joinsNote.textContent = separate(node)
+    ? "Separate: each clip is upscaled on its own. The movie puts them end "
+      + "to end with hard cuts."
+    : "Chained: each clip's start is joined to the end of the clip before.";
   ui.chainNote.textContent = pinError ? `Can't upscale: ${pinError}`
                                       : chainLine(node);
   ui.chainNote.classList.toggle("h3cu-err", !!(st?.error || pinError));
-  const needPin = !st || !!st.error
-    || (st.pin == null && !pinError && (st.clips | 0) > 1);
-  dim(ui.pinRow, !needPin, st?.pin
+  const needPin = !separate(node) && (!st || !!st.error
+    || (st.pin == null && !pinError && (st.clips | 0) > 1));
+  dim(ui.pinRow, !needPin, separate(node)
+    ? "Not used: separate clips are not joined."
+    : st?.pin
     ? `The chain records a ${st.pin} frame pin, so it is used.`
     : "Not needed: the chain has one clip, so it has no join.");
   ui.pinNote.textContent = needPin
     ? "Pin not recorded in this chain, set it here. Wire Motion Context "
       + "trim_frames into Save Latent pin_frames and new chains record it."
     : st?.pin ? `Pin ${st.pin}, recorded in the chain.` : "";
+
+  // what the selected clip carries for the refine
+  ui.recordNote.textContent = recordLine(node);
+  ui.recordNote.classList.toggle("h3cu-warn",
+    !!(st?.record?.problem && value(node, "lora_source") === "from the clip")
+    || !!st?.record?.protection?.problem);
 
   // the Follow switch only matters with Save Latent wired in and running
   dim(ui.followRow, !upstream(node, "latent_path"),
@@ -1580,18 +1691,43 @@ function paint(node) {
   // settings: Upscale, Refine, Video
   dim(ui.customRow, value(node, "scale") !== "Custom",
       "Only used when Scale is Custom.");
+  dim(ui.modelRow, sameSize(node),
+      "Not used at 1x: the clip keeps its size, so only the refine and "
+      + "the frame rate are applied.");
   ui.sizeNote.textContent = sizeLine(node);
   // the join fade only runs with the refine off; with it on the previous
   // clip's frames are held in the head instead
-  dim(ui.blendRow, value(node, "refine") !== false,
-      "Only used with Refine off. With Refine on, the previous clip's "
-      + "frames are held, not faded.");
-  // the Geiru drop the chain records wins over this setting, like the pin
+  dim(ui.blendRow, value(node, "refine") !== false || separate(node),
+      separate(node) ? "Not used: separate clips are not joined."
+      : "Only used with Refine off. With Refine on, the previous clip's "
+        + "frames are held, not faded.");
+  // the Geiru drop the chain records wins over this setting, like the
+  // pin. Following a Save Latent that has geiru_drop wired, every clip
+  // will record it, so the setting is not used then either.
   const recordedDrop = st && !st.error ? st.geiru_drop : null;
-  dim(ui.geiruRow, recordedDrop != null, recordedDrop != null
-    ? `The chain records Geiru drop ${recordedDrop ? recordedDrop : "off"}, `
-      + "so that is used."
-    : "");
+  const saveRecords = !!(follow?.from?.comfyClass === SAVE_NODE
+                         && upstream(follow.from, "geiru_drop"));
+  let geiruTip = "";
+  if (separate(node)) {
+    geiruTip = "Not used: separate clips are not joined.";
+  } else if (recordedDrop != null) {
+    geiruTip = `The chain records Geiru drop ${recordedDrop ? recordedDrop
+      : "off"}, so that is used.`;
+  } else if (saveRecords) {
+    geiruTip = "Save Latent records Geiru drop from Motion Context with "
+      + "every clip, so this setting is not used.";
+  }
+  dim(ui.geiruRow, !!geiruTip, geiruTip);
+  if (separate(node)) {
+    // the tip above stands
+  } else if (!geiruTip && follow) {
+    ui.geiruRow.title = "Save Latent's geiru_drop input is not wired, so the "
+      + "chain will not record it and this setting is used. Wire Motion "
+      + "Context's geiru_drop into Save Latent to have every clip record it.";
+  } else if (!geiruTip && st && !st.error && (st.clips | 0) < 2) {
+    ui.geiruRow.title = "Not used yet: a single clip has no join. Set it to "
+      + "match the Motion Context Geiru drop the chain is made with.";
+  }
   // the refine's schedule: from Start noise down to clean
   ui.stepsNote.textContent =
     `Starts at ${Math.round(value(node, "start_noise"))}% noise, ` +
@@ -1606,6 +1742,8 @@ function paint(node) {
   dim(ui.gpuRow, !gpu.length || proRes(node), proRes(node)
     ? "ProRes is always encoded on the CPU."
     : "No working NVIDIA encoder found, so videos are encoded on the CPU.");
+  dim(ui.smoothRow, !at48(node),
+      "Only used at 48 fps. At 24, the video is H3's own frames.");
 
   paintTabs(node);
   paintStrip(node);
@@ -1678,6 +1816,7 @@ async function refresh(node) {
     ui.status = await post("/h3_motion_context/upscale_status",
                            { ...folders(node), mp4: mp4Key(node),
                              video: videoOn(node),
+                             joins: value(node, "joins") || "chained",
                              preview: previewBody(node) });
   } finally {
     ui.fetching = false;
@@ -1759,6 +1898,8 @@ async function queue(node) {
       if (id === key) {
         delete spec.inputs.latent_path;
         spec.inputs.make_movie = movie;
+        // the panel's own run: the node upscales only when asked
+        spec.inputs.run_upscale = true;
       }
       keep[id] = spec;
       for (const v of Object.values(spec.inputs)) {
@@ -1767,6 +1908,20 @@ async function queue(node) {
         }
       }
     }
+    // a node offering upscale protection that does not feed this node is
+    // left out above; hand its settings over (read, never run), so clips
+    // that recorded none can still use it
+    const guards = new Set(ui.status?.guards || []);
+    const handed = [];
+    for (const [id, spec] of Object.entries(out)) {
+      if (keep[id] || !guards.has(spec?.class_type)) continue;
+      const inputs = {};
+      for (const [k, v] of Object.entries(spec.inputs || {})) {
+        if (!(Array.isArray(v) && v.length === 2)) inputs[k] = v;
+      }
+      handed.push({ id, class_type: spec.class_type, inputs });
+    }
+    if (handed.length) keep[key].inputs.h3mc_guards = JSON.stringify(handed);
     await api.queuePrompt(0, { output: keep, workflow: p.workflow });
   } catch (e) {
     stop(node, `Could not queue: ${e?.message || e}`);
@@ -1907,6 +2062,21 @@ async function clearFrames(node) {
     ? res.error
     : (res.removed ? `Cleared frames from ${res.removed} clip${res.removed === 1 ? "" : "s"}.`
                    : "No frames to clear.");
+  refresh(node);
+}
+
+// Save to output: a copy of the video on screen in output/video, with a
+// numbered name later runs never overwrite
+async function saveCopy(node) {
+  const ui = node._h3cu;
+  const now = playing(node);
+  if (!now) return;
+  const res = await post("/h3_motion_context/upscale_save_copy",
+                         { ...folders(node), which: now.which });
+  const what = now.which === "movie" ? "The movie" : `Clip ${now.which}`;
+  ui.stage = res.error ? `Couldn't save: ${res.error}`
+    : res.fresh ? `${what} saved to output as ${res.saved}.`
+    : `${what} is already saved as ${res.saved}.`;
   refresh(node);
 }
 
@@ -2159,11 +2329,13 @@ function buildPlayer(node) {
     e.dataTransfer.setData("DownloadURL", `image/png:${f.name}:${f.url}`);
     e.dataTransfer.effectAllowed = "copy";
   });
+  ui.saveBtn = icon("Save", "", () => saveCopy(node));
   const bigBtn = icon("⤢", "Fill the page with the player. Scroll to zoom, drag to move around, double-click to reset, Esc to close.",
                       () => openBig(node));
   ui.readout = el("span", "h3cu-readout");
   ui.icons.append(back, fwd, ui.joinPrev, ui.joinNext, ui.joinLoopBtn,
-                  ui.loopBtn, ui.speedBtn, dragEl, bigBtn, ui.readout);
+                  ui.loopBtn, ui.speedBtn, dragEl, ui.saveBtn, bigBtn,
+                  ui.readout);
 
   ui.info = el("div", "h3cu-note");
   ui.staleNote = el("div", "h3cu-note h3cu-warn h3cu-hide");
@@ -2187,11 +2359,16 @@ function buildSettings(node) {
   ui.pinRow = row("Pin", segmented(node, "pin_length"));
   ui.pinNote = el("div", "h3cu-note");
   ui.followRow = row("Follow", toggle(node, "follow_save_latent"));
+  ui.recordNote = el("div", "h3cu-note");
+  ui.joinsNote = el("div", "h3cu-note");
   chain.body.append(
+    row("Joins", segmented(node, "joins")),
+    ui.joinsNote,
     ui.followRow,
     row("Output", textBox(node, "output_folder",
                           "h3_chain_upscale/<chain folder>")),
     ui.chainNote,
+    ui.recordNote,
     ui.pinRow,
     ui.pinNote,
   );
@@ -2202,8 +2379,9 @@ function buildSettings(node) {
   ui.sizeNote = el("div", "h3cu-note");
   ui.blendRow = row("Join fade", segmented(node, "blend_curve"));
   ui.geiruRow = row("Geiru drop", segmented(node, "geiru_drop_last"));
+  ui.modelRow = row("Model", dropdown(node, "upscale_model"));
   up.body.append(
-    row("Model", dropdown(node, "upscale_model")),
+    ui.modelRow,
     row("Scale", segmented(node, "scale")),
     ui.customRow,
     ui.sizeNote,
@@ -2215,7 +2393,10 @@ function buildSettings(node) {
   const refine = section(node, "refine", "Refine", "refine", refineSummary);
   ui.tileNote = el("div", "h3cu-note");
   ui.stepsNote = el("div", "h3cu-note");
-  refine.body.append(row("Sampler", dropdown(node, "sampler_name")),
+  refine.body.append(row("LoRAs", segmented(node, "lora_source",
+                        { "from the clip": "from the clip",
+                          "from the wire": "from the wire" })),
+                     row("Sampler", dropdown(node, "sampler_name")),
                      row("Start noise", numberBox(node, "start_noise")),
                      row("Upscale steps", numberBox(node, "upscale_steps")),
                      ui.stepsNote, ui.tileNote);
@@ -2231,12 +2412,17 @@ function buildSettings(node) {
                    row("Audio", segmented(node, "audio_kbps",
                      { 128: "128k", 192: "192k", 256: "256k", 320: "320k" }))];
   ui.gpuRow = row("GPU", toggle(node, "gpu_encode"));
+  ui.smoothRow = row("Smoothing", dropdown(node, "smooth_model"));
   video.body.append(
     row("Sound", segmented(node, "sound")),
     row("Codec", segmented(node, "codec")),
+    row("Frame rate", segmented(node, "frame_rate",
+                                { 24: "24 fps", 48: "48 fps" })),
+    ui.smoothRow,
     ...ui.encodeRows,
     ui.gpuRow,
     row("Frames", toggle(node, "keep_frames", ["keep", "delete"])),
+    row("Save copies", toggle(node, "save_copies")),
   );
 
   pane.append(chain.sec, up.sec, refine.sec, video.sec);
@@ -2294,6 +2480,16 @@ function build(node) {
 
   ui.followNote = el("div", "h3cu-note h3cu-hide");
 
+  // offered when the folder holds clips made on their own
+  ui.offer = el("div", "h3cu-offer h3cu-hide");
+  ui.offerText = el("span");
+  ui.offerBtn = el("button", null, "Upscale separately");
+  ui.offerBtn.title = "Set Joins to separate: each clip is upscaled on its "
+    + "own, and the movie puts them end to end with hard cuts. Switch back "
+    + "in Settings, Chain.";
+  ui.offerBtn.onclick = () => { setValue(node, "joins", "separate"); changed(node); };
+  ui.offer.append(ui.offerText, ui.offerBtn);
+
   // tabs, with the player's Movie / Clip choice on the right
   const tabs = el("div", "h3cu-tabs");
   ui.tabPlayer = el("button", "h3cu-tab", "Player");
@@ -2324,7 +2520,8 @@ function build(node) {
   ui.playerPane = buildPlayer(node);
   ui.settingsPane = buildSettings(node);
 
-  root.append(chainRow, ui.strip, ui.statusEl, actions, ui.followNote, tabs,
+  root.append(chainRow, ui.strip, ui.statusEl, ui.offer, actions,
+              ui.followNote, tabs,
               ui.playerPane, ui.settingsPane);
   swallow(root);
   // the wheel scrolls the panel, never zooms the canvas under it
@@ -2379,6 +2576,7 @@ app.registerExtension({
       const r = onConfigure?.apply(this, arguments);
       hideWidgets(this);
       if (value(this, "make_movie")) setValue(this, "make_movie", false);
+      if (value(this, "run_upscale")) setValue(this, "run_upscale", false);
       setTimeout(() => { paint(this); refresh(this); }, 300);
       return r;
     };

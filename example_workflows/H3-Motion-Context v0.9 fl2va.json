@@ -1,15 +1,15 @@
 {
-  "id": "d9c07561-5c6c-43ba-b76f-cdbd92ea7984",
+  "id": "0ecd299b-2bc9-4c51-a5e6-d2312e96d75c",
   "revision": 0,
-  "last_node_id": 965,
-  "last_link_id": 2120,
+  "last_node_id": 1019,
+  "last_link_id": 2205,
   "nodes": [
     {
       "id": 675,
       "type": "MiniMaxH3MotionContextLoadLatent",
       "pos": [
         -470,
-        5130
+        5110
       ],
       "size": [
         250,
@@ -68,13 +68,13 @@
         90
       ],
       "flags": {},
-      "order": 15,
+      "order": 17,
       "mode": 0,
       "inputs": [
         {
           "name": "model",
           "type": "MODEL",
-          "link": 1526
+          "link": 2125
         }
       ],
       "outputs": [
@@ -112,7 +112,7 @@
         60
       ],
       "flags": {},
-      "order": 17,
+      "order": 19,
       "mode": 0,
       "inputs": [
         {
@@ -126,7 +126,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            1926
+            2139
           ]
         }
       ],
@@ -151,12 +151,12 @@
       ],
       "size": [
         290,
-        150
+        170
       ],
       "flags": {
         "collapsed": false
       },
-      "order": 26,
+      "order": 28,
       "mode": 0,
       "inputs": [
         {
@@ -181,6 +181,12 @@
           "shape": 7,
           "type": "INT",
           "link": 2052
+        },
+        {
+          "name": "conditioning",
+          "shape": 7,
+          "type": "CONDITIONING",
+          "link": 2205
         }
       ],
       "outputs": [
@@ -188,7 +194,7 @@
           "name": "latent_path",
           "type": "STRING",
           "links": [
-            2024
+            2134
           ]
         }
       ],
@@ -218,26 +224,20 @@
         190
       ],
       "flags": {},
-      "order": 23,
+      "order": 25,
       "mode": 0,
       "inputs": [
         {
           "label": "Model",
           "name": "model",
           "type": "MODEL",
-          "link": 1933
+          "link": 2190
         },
         {
           "label": "Conditioning",
           "name": "conditioning",
           "type": "CONDITIONING",
-          "link": 2113
-        },
-        {
-          "label": "Sigmas",
-          "name": "sigmas",
-          "type": "SIGMAS",
-          "link": 1787
+          "link": 2133
         },
         {
           "label": "Sampler",
@@ -284,11 +284,6 @@
           "links": [
             2033
           ]
-        },
-        {
-          "name": "sigmas",
-          "type": "SIGMAS",
-          "links": []
         }
       ],
       "properties": {
@@ -298,11 +293,11 @@
       },
       "widgets_values": [
         1,
-        62.6363525390625
+        63
       ],
       "widgets_values_named": {
         "step": 1,
-        "start_noise": 62.6363525390625
+        "start_noise": 63
       }
     },
     {
@@ -325,11 +320,11 @@
         "Node name for S&R": "MiniMaxH3MotionContextChain"
       },
       "widgets_values": [
-        3,
+        2,
         ""
       ],
       "widgets_values_named": {
-        "segments": 3,
+        "segments": 2,
         "h3mc_chain": ""
       },
       "color": "#1f1f48",
@@ -395,7 +390,7 @@
           "type": "STRING",
           "links": [
             1694,
-            2109
+            2198
           ]
         }
       ],
@@ -406,10 +401,10 @@
         "Node name for S&R": "PrimitiveStringMultiline"
       },
       "widgets_values": [
-        "Your prompt here\n\nReplace the Video Oasis Viewer node below with a stock Save Video node if you do not want to install my Image Oasis node pack. Video Oasis Viewer is the superior way of managing and joining your low-res clips."
+        "Your prompt here"
       ],
       "widgets_values_named": {
-        "value": "Your prompt here\n\nReplace the Video Oasis Viewer node below with a stock Save Video node if you do not want to install my Image Oasis node pack. Video Oasis Viewer is the superior way of managing and joining your low-res clips."
+        "value": "Your prompt here"
       },
       "color": "#346434",
       "bgcolor": "rgba(24,24,27,.9)"
@@ -434,7 +429,7 @@
           "name": "int",
           "type": "INT",
           "links": [
-            2108
+            2201
           ]
         }
       ],
@@ -501,7 +496,7 @@
       ],
       "size": [
         500,
-        490
+        700
       ],
       "flags": {},
       "order": 6,
@@ -512,7 +507,7 @@
           "name": "IMAGE",
           "type": "IMAGE",
           "links": [
-            2104
+            2197
           ]
         },
         {
@@ -534,7 +529,9 @@
       "widgets_values_named": {
         "image": "DarthVader.png",
         "upload": "image"
-      }
+      },
+      "color": "#346434",
+      "bgcolor": "rgba(24,24,27,.9)"
     },
     {
       "id": 717,
@@ -621,7 +618,7 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            1526
+            2125
           ]
         },
         {
@@ -629,7 +626,7 @@
           "name": "CLIP",
           "type": "CLIP",
           "links": [
-            2102
+            2195
           ]
         },
         {
@@ -638,9 +635,9 @@
           "type": "VAE",
           "links": [
             1839,
-            2022,
             2098,
-            2103
+            2131,
+            2196
           ]
         },
         {
@@ -649,8 +646,8 @@
           "type": "VAE",
           "links": [
             1840,
-            2023,
-            2099
+            2099,
+            2132
           ]
         }
       ],
@@ -660,22 +657,22 @@
         "previewExposures": []
       },
       "widgets_values": [
-        "MiniMax_H3_fl2va_pruned_int8_convrot.safetensors",
-        "Qwen3vl-32b-minimax-h3_int8_convrot.safetensors",
+        "MiniMax_H3_ref2va_pruned_int8_convrot.safetensors",
+        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
         "minimax_h3_video_vae_int8_convrot.safetensors",
         "minimax_h3_audio_vae_fp32.safetensors",
-        false,
-        "MiniMax H3\\Cinematic.safetensors",
-        1
+        true,
+        "MiniMax H3\\minimax_h3_lms_v1.0_r64.safetensors",
+        0.3
       ],
       "widgets_values_named": {
-        "unet_name": "MiniMax_H3_fl2va_pruned_int8_convrot.safetensors",
-        "clip_name": "Qwen3vl-32b-minimax-h3_int8_convrot.safetensors",
+        "unet_name": "MiniMax_H3_ref2va_pruned_int8_convrot.safetensors",
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
         "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors",
         "vae_name_1": "minimax_h3_audio_vae_fp32.safetensors",
-        "boolean": false,
-        "lora_name": "MiniMax H3\\Cinematic.safetensors",
-        "strength_model": 1
+        "boolean": true,
+        "lora_name": "MiniMax H3\\minimax_h3_lms_v1.0_r64.safetensors",
+        "strength_model": 0.3
       }
     },
     {
@@ -699,7 +696,7 @@
         "cnr_id": "crt-nodes",
         "ver": "9b3e964a6c8ee73e4d96828d9e612f2a7ed5857b",
         "Node name for S&R": "FancyTimerNode",
-        "elapsed_time_str": "04:15:539"
+        "elapsed_time_str": "03:45:706"
       },
       "widgets_values": [
         ""
@@ -714,22 +711,22 @@
       "id": 739,
       "type": "f81eb41a-4ff4-4227-b894-f0f8396f973f",
       "pos": [
-        -1350,
+        -1360,
         5550
       ],
       "size": [
-        260,
+        280,
         170
       ],
       "flags": {},
-      "order": 21,
+      "order": 23,
       "mode": 0,
       "inputs": [
         {
           "label": "Model",
           "name": "model",
           "type": "MODEL",
-          "link": 1928
+          "link": 2189
         },
         {
           "label": "Conditioning",
@@ -741,7 +738,7 @@
           "label": "Latent",
           "name": "latent_image",
           "type": "LATENT",
-          "link": 1920
+          "link": 2191
         },
         {
           "label": "Steps",
@@ -778,14 +775,6 @@
         }
       ],
       "outputs": [
-        {
-          "label": "Sigmas",
-          "name": "SIGMAS",
-          "type": "SIGMAS",
-          "links": [
-            1787
-          ]
-        },
         {
           "label": "Sampler",
           "name": "SAMPLER",
@@ -867,7 +856,7 @@
       "type": "VAEDecode",
       "pos": [
         -380,
-        6010
+        6030
       ],
       "size": [
         250,
@@ -876,7 +865,7 @@
       "flags": {
         "collapsed": false
       },
-      "order": 27,
+      "order": 29,
       "mode": 0,
       "inputs": [
         {
@@ -910,7 +899,7 @@
       "type": "VAEDecodeAudio",
       "pos": [
         -380,
-        6110
+        6130
       ],
       "size": [
         250,
@@ -919,7 +908,7 @@
       "flags": {
         "collapsed": false
       },
-      "order": 28,
+      "order": 30,
       "mode": 0,
       "inputs": [
         {
@@ -960,7 +949,7 @@
         180
       ],
       "flags": {},
-      "order": 31,
+      "order": 33,
       "mode": 0,
       "inputs": [
         {
@@ -993,14 +982,14 @@
         24,
         8,
         "sRGB",
-        "444",
+        "auto",
         "none"
       ],
       "widgets_values_named": {
         "fps": 24,
         "bit_depth": 8,
         "color_space": "sRGB",
-        "chroma_subsampling": "444",
+        "chroma_subsampling": "auto",
         "codec": "none"
       }
     },
@@ -1016,7 +1005,7 @@
         1060
       ],
       "flags": {},
-      "order": 32,
+      "order": 34,
       "mode": 0,
       "inputs": [
         {
@@ -1036,10 +1025,10 @@
         "Node name for S&R": "VideoOasisPreview"
       },
       "widgets_values": [
-        "{\"version\":1,\"io_id\":\"021b05ad-2d02-479e-94cc-2a3fbb325219\",\"exec\":{\"format\":\"mp4\",\"codec\":\"h264\",\"quality\":\"custom\",\"crf\":23,\"gpu_encode\":true,\"save_prefix\":\"video/VideoOasis\"},\"uiState\":{\"open\":{\"encode\":false},\"playMode\":\"loop\",\"muted\":false,\"speed\":0.5,\"movieAudio\":true},\"preview\":{\"history\":[],\"activeIdx\":-1}}"
+        "{\"version\":1,\"io_id\":\"021b05ad-2d02-479e-94cc-2a3fbb325219\",\"exec\":{\"format\":\"mp4\",\"codec\":\"h264\",\"quality\":\"custom\",\"crf\":16,\"gpu_encode\":true,\"save_prefix\":\"video/VideoOasis\"},\"uiState\":{\"open\":{\"encode\":false},\"playMode\":\"cycle\",\"muted\":false,\"speed\":1,\"movieAudio\":true},\"preview\":{\"history\":[],\"activeIdx\":-1}}"
       ],
       "widgets_values_named": {
-        "video_oasis_ui": "{\"version\":1,\"io_id\":\"021b05ad-2d02-479e-94cc-2a3fbb325219\",\"exec\":{\"format\":\"mp4\",\"codec\":\"h264\",\"quality\":\"custom\",\"crf\":23,\"gpu_encode\":true,\"save_prefix\":\"video/VideoOasis\"},\"uiState\":{\"open\":{\"encode\":false},\"playMode\":\"loop\",\"muted\":false,\"speed\":0.5,\"movieAudio\":true},\"preview\":{\"history\":[],\"activeIdx\":-1}}"
+        "video_oasis_ui": "{\"version\":1,\"io_id\":\"021b05ad-2d02-479e-94cc-2a3fbb325219\",\"exec\":{\"format\":\"mp4\",\"codec\":\"h264\",\"quality\":\"custom\",\"crf\":16,\"gpu_encode\":true,\"save_prefix\":\"video/VideoOasis\"},\"uiState\":{\"open\":{\"encode\":false},\"playMode\":\"cycle\",\"muted\":false,\"speed\":1,\"movieAudio\":true},\"preview\":{\"history\":[],\"activeIdx\":-1}}"
       },
       "color": "rgba(0,0,0,.8)",
       "bgcolor": "rgba(24,24,27,.9)"
@@ -1053,10 +1042,10 @@
       ],
       "size": [
         250,
-        180
+        200
       ],
       "flags": {},
-      "order": 30,
+      "order": 32,
       "mode": 0,
       "inputs": [
         {
@@ -1074,7 +1063,7 @@
           "name": "geiru_drop",
           "shape": 7,
           "type": "INT",
-          "link": 2114
+          "link": 2100
         },
         {
           "name": "trim_frames",
@@ -1108,13 +1097,15 @@
         22,
         24,
         false,
-        true
+        true,
+        false
       ],
       "widgets_values_named": {
         "trim_frames": 22,
         "fps": 24,
         "level_first_frame": false,
-        "match_tail": true
+        "match_tail": true,
+        "last_clip": false
       },
       "color": "#1f1f48",
       "bgcolor": "rgba(24,24,27,.9)"
@@ -1131,13 +1122,13 @@
         280
       ],
       "flags": {},
-      "order": 18,
+      "order": 20,
       "mode": 0,
       "inputs": [
         {
           "name": "conditioning",
           "type": "CONDITIONING",
-          "link": 2112
+          "link": 2203
         },
         {
           "name": "vae",
@@ -1147,7 +1138,7 @@
         {
           "name": "latent",
           "type": "LATENT",
-          "link": 2110
+          "link": 2202
         },
         {
           "name": "context_frames",
@@ -1179,7 +1170,7 @@
           "widget": {
             "name": "geiru_drop"
           },
-          "link": 2115
+          "link": 2120
         }
       ],
       "outputs": [
@@ -1187,7 +1178,8 @@
           "name": "conditioning",
           "type": "CONDITIONING",
           "links": [
-            1919
+            1919,
+            2133
           ]
         },
         {
@@ -1203,7 +1195,7 @@
           "name": "latent",
           "type": "LATENT",
           "links": [
-            1920
+            2191
           ]
         },
         {
@@ -1211,7 +1203,7 @@
           "type": "INT",
           "links": [
             2052,
-            2114
+            2100
           ]
         }
       ],
@@ -1246,14 +1238,16 @@
         260,
         250
       ],
-      "flags": {},
-      "order": 19,
+      "flags": {
+        "collapsed": false
+      },
+      "order": 21,
       "mode": 0,
       "inputs": [
         {
           "name": "model",
           "type": "MODEL",
-          "link": 1926
+          "link": 2139
         }
       ],
       "outputs": [
@@ -1261,7 +1255,8 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            1932
+            2140,
+            2141
           ]
         }
       ],
@@ -1307,13 +1302,13 @@
       "flags": {
         "collapsed": false
       },
-      "order": 20,
+      "order": 22,
       "mode": 0,
       "inputs": [
         {
           "name": "model",
           "type": "MODEL",
-          "link": 1932
+          "link": 2140
         },
         {
           "name": "hold_frames",
@@ -1329,9 +1324,8 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            1928,
-            1933,
-            2020
+            2189,
+            2190
           ]
         }
       ],
@@ -1353,12 +1347,12 @@
       "id": 881,
       "type": "MiniMaxH3MotionContextBadge",
       "pos": [
-        -1350,
-        5770
+        -1910,
+        5530
       ],
       "size": [
-        260,
-        268
+        500,
+        508
       ],
       "flags": {},
       "order": 10,
@@ -1378,143 +1372,6 @@
       "bgcolor": "rgba(24,24,27,.9)"
     },
     {
-      "id": 921,
-      "type": "MiniMaxH3ChainUpscale",
-      "pos": [
-        820,
-        4780
-      ],
-      "size": [
-        880,
-        1300
-      ],
-      "flags": {},
-      "order": 29,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "model",
-          "type": "MODEL",
-          "link": 2020
-        },
-        {
-          "name": "conditioning",
-          "type": "CONDITIONING",
-          "link": 2111
-        },
-        {
-          "name": "vae",
-          "type": "VAE",
-          "link": 2022
-        },
-        {
-          "name": "audio_vae",
-          "shape": 7,
-          "type": "VAE",
-          "link": 2023
-        },
-        {
-          "name": "soundtrack",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
-          "name": "latent_path",
-          "shape": 7,
-          "type": "STRING",
-          "link": 2024
-        }
-      ],
-      "outputs": [
-        {
-          "name": "video_path",
-          "type": "STRING",
-          "links": null
-        },
-        {
-          "name": "video",
-          "type": "VIDEO",
-          "links": null
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "MiniMaxH3ChainUpscale",
-        "h3cu_tab": "player",
-        "h3cu_folded": {
-          "chain": false,
-          "upscale": false,
-          "refine": false,
-          "video": false,
-          "advanced": false
-        }
-      },
-      "widgets_values": [
-        "h3_context",
-        "",
-        1,
-        false,
-        "22",
-        "Minimax_h3_NEXORA_LatentUpscaler_FP16_Steps6056.safetensors",
-        "2x",
-        1.25,
-        true,
-        "euler",
-        63,
-        4,
-        true,
-        "chain audio",
-        "H.264",
-        16,
-        "slow",
-        "192",
-        false,
-        true,
-        false,
-        52224,
-        64,
-        256,
-        "smooth",
-        "17",
-        "",
-        "rife_v4.26_heavy.safetensors",
-        ""
-      ],
-      "widgets_values_named": {
-        "chain_folder": "h3_context",
-        "output_folder": "",
-        "clip_index": 1,
-        "follow_save_latent": false,
-        "pin_length": "22",
-        "upscale_model": "Minimax_h3_NEXORA_LatentUpscaler_FP16_Steps6056.safetensors",
-        "scale": "2x",
-        "custom_scale": 1.25,
-        "refine": true,
-        "sampler_name": "euler",
-        "start_noise": 63,
-        "upscale_steps": 4,
-        "make_video": true,
-        "sound": "chain audio",
-        "codec": "H.264",
-        "crf": 16,
-        "encoder_speed": "slow",
-        "audio_kbps": "192",
-        "keep_frames": false,
-        "gpu_encode": true,
-        "make_movie": false,
-        "token_budget": 52224,
-        "tile_overlap": 64,
-        "min_tile_size": 256,
-        "blend_curve": "smooth",
-        "geiru_drop_last": "17",
-        "frame_rate": "",
-        "smooth_model": "rife_v4.26_heavy.safetensors",
-        "h3cu_panel": ""
-      },
-      "color": "#1f1f48",
-      "bgcolor": "rgba(24,24,27,.9)"
-    },
-    {
       "id": 922,
       "type": "LTXVSeparateAVLatent",
       "pos": [
@@ -1526,7 +1383,7 @@
         50
       ],
       "flags": {},
-      "order": 22,
+      "order": 24,
       "mode": 0,
       "inputs": [
         {
@@ -1567,7 +1424,7 @@
         50
       ],
       "flags": {},
-      "order": 25,
+      "order": 27,
       "mode": 0,
       "inputs": [
         {
@@ -1610,7 +1467,7 @@
         50
       ],
       "flags": {},
-      "order": 24,
+      "order": 26,
       "mode": 0,
       "inputs": [
         {
@@ -1659,7 +1516,7 @@
           "name": "BOOLEAN",
           "type": "BOOLEAN",
           "links": [
-            2115
+            2120
           ]
         }
       ],
@@ -1679,7 +1536,261 @@
       "bgcolor": "rgba(24,24,27,.9)"
     },
     {
+      "id": 956,
+      "type": "MarkdownNote",
+      "pos": [
+        -1370,
+        6100
+      ],
+      "size": [
+        470,
+        520
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "H3 Motion Context v0.9 - Quick Start",
+      "properties": {},
+      "widgets_values": [
+        "# H3 Motion Context v0.9 - Quick Start\n\n## 1. Set up once\n- **Model Loader:** pick your H3 model, text encoder, video VAE and audio VAE.\n- **Character Reference:** load your reference image.\n- **Control Panel:**\n  - **Model Steps:** the step count your model was trained for. Never more.\n  - **Length in Frames:** 192 is the tested length.\n  - **Resolution:** keep the multiple at 32. Never change it mid-chain.\n  - **LowRes Refine Steps:** 1 to 4.\n  - **Geiru Drop (Last 17):** one switch for the whole workflow. Leave it on, and keep it the same for every clip of a chain.\n  - **Seed:** leave it on randomize.\n- **Hold:** Motion Context is on masked by default. Its latent output goes into the sampler; the workflow is already wired for it.\n\n## 2. Make the chain\nUse the **H3 Motion Context Chain** node, not ComfyUI's Run button.\n- **Run/Re-roll:** makes the current clip. Click again to redo it.\n- **Approve:** keeps this clip and makes the next one.\n- **Chain:** keeps going on its own. **segments** is how many clips (0 = until Stop).\n- **Reset:** back to clip 1. Deletes nothing.\n- **Clear latents:** deletes the saved clips. Do this before starting a new chain.\n\nThe first clip is Load 0 / Save 1. Leave Motion Context on for it.\n\n## 3. Write prompts that carry over\nWith 192 frames (8.0s), a 22-frame pin and Geiru drop on:\n- The first clip delivers 175 frames (7.3s)(192 - 17-frame Geiru drop). Each clip after the first delivers 153 frames (6.4s)(192 - 17-frame Geiru drop & 22-frame context frame drop).\n- Time prompted dialogue between **0.92s to 7.3s** in your prompt (0s to 7.3s for first clip in the chain).\n- Anything after 7.3s is cut and never continued.\n- On the last clip, turn on Trim's **last_clip** to keep its final 17 frames in the low-res movie.\n- Open each clip holding the last clip's framing for a moment, with small movement (a breath, a glance), then change the shot.\n- One prompt per clip. Save Latent records it, along with the LoRAs, for the upscale.\n\n## 4. Upscale the chain\nIn the **H3 Chain Upscale** panel:\n1. **Chain:** pick `h3_context`.\n2. **Output:** leave it empty for `h3_chain_upscale/h3_context`, or name a folder.\n3. Press the main button. It upscales every clip that needs it, in order.\n4. When every clip is done, the same button reads **Create movie**. Press it once.\n\n- The pin, prompts, LoRAs and Geiru drop are read from the chained latents. Nothing to set.\n- **LoRAs:** \"from the clip\" refines each clip with the LoRAs and strengths it was made with. \"From the wire\" uses the wired model as it is.\n- **Follow** on: each clip is upscaled right after it is made, in one queue. Off: make the chain first, upscale after. Off is faster and easier on VRAM.\n- **Frame rate:** 24, or 48 for smoother motion (a frame interpolation model draws a frame between each pair). Changing it re-encodes, nothing is upscaled again.\n- **CRF:** 16 to 18 for a final movie, 10 to 14 if you will edit it further, 23 for a quick draft.\n- Click a tile to play that clip. Click a join marker to watch that join.\n\n## 5. If something goes wrong\n- **Amber tile:** that clip is out of date. The main button redoes it.\n- **\"Latent output is not wired\":** wire Motion Context's latent output into the sampler's latent_image, or set hold to pinned. Mostly happens with workflows from before v0.8.\n- **\"The chain mixes Geiru drop on and off\":** remake the clips it names with the same Geiru drop as the rest.\n- **Out of VRAM in the refine:** lower Tokens under Refine, Advanced. Only 12GB and above GPU's can upscale with 70,000 tokens. 8GB GPU's can upscale with about 60,000 tokens."
+      ],
+      "widgets_values_named": {
+        "text": "# H3 Motion Context v0.9 - Quick Start\n\n## 1. Set up once\n- **Model Loader:** pick your H3 model, text encoder, video VAE and audio VAE.\n- **Character Reference:** load your reference image.\n- **Control Panel:**\n  - **Model Steps:** the step count your model was trained for. Never more.\n  - **Length in Frames:** 192 is the tested length.\n  - **Resolution:** keep the multiple at 32. Never change it mid-chain.\n  - **LowRes Refine Steps:** 1 to 4.\n  - **Geiru Drop (Last 17):** one switch for the whole workflow. Leave it on, and keep it the same for every clip of a chain.\n  - **Seed:** leave it on randomize.\n- **Hold:** Motion Context is on masked by default. Its latent output goes into the sampler; the workflow is already wired for it.\n\n## 2. Make the chain\nUse the **H3 Motion Context Chain** node, not ComfyUI's Run button.\n- **Run/Re-roll:** makes the current clip. Click again to redo it.\n- **Approve:** keeps this clip and makes the next one.\n- **Chain:** keeps going on its own. **segments** is how many clips (0 = until Stop).\n- **Reset:** back to clip 1. Deletes nothing.\n- **Clear latents:** deletes the saved clips. Do this before starting a new chain.\n\nThe first clip is Load 0 / Save 1. Leave Motion Context on for it.\n\n## 3. Write prompts that carry over\nWith 192 frames (8.0s), a 22-frame pin and Geiru drop on:\n- The first clip delivers 175 frames (7.3s)(192 - 17-frame Geiru drop). Each clip after the first delivers 153 frames (6.4s)(192 - 17-frame Geiru drop & 22-frame context frame drop).\n- Time prompted dialogue between **0.92s to 7.3s** in your prompt (0s to 7.3s for first clip in the chain).\n- Anything after 7.3s is cut and never continued.\n- On the last clip, turn on Trim's **last_clip** to keep its final 17 frames in the low-res movie.\n- Open each clip holding the last clip's framing for a moment, with small movement (a breath, a glance), then change the shot.\n- One prompt per clip. Save Latent records it, along with the LoRAs, for the upscale.\n\n## 4. Upscale the chain\nIn the **H3 Chain Upscale** panel:\n1. **Chain:** pick `h3_context`.\n2. **Output:** leave it empty for `h3_chain_upscale/h3_context`, or name a folder.\n3. Press the main button. It upscales every clip that needs it, in order.\n4. When every clip is done, the same button reads **Create movie**. Press it once.\n\n- The pin, prompts, LoRAs and Geiru drop are read from the chained latents. Nothing to set.\n- **LoRAs:** \"from the clip\" refines each clip with the LoRAs and strengths it was made with. \"From the wire\" uses the wired model as it is.\n- **Follow** on: each clip is upscaled right after it is made, in one queue. Off: make the chain first, upscale after. Off is faster and easier on VRAM.\n- **Frame rate:** 24, or 48 for smoother motion (a frame interpolation model draws a frame between each pair). Changing it re-encodes, nothing is upscaled again.\n- **CRF:** 16 to 18 for a final movie, 10 to 14 if you will edit it further, 23 for a quick draft.\n- Click a tile to play that clip. Click a join marker to watch that join.\n\n## 5. If something goes wrong\n- **Amber tile:** that clip is out of date. The main button redoes it.\n- **\"Latent output is not wired\":** wire Motion Context's latent output into the sampler's latent_image, or set hold to pinned. Mostly happens with workflows from before v0.8.\n- **\"The chain mixes Geiru drop on and off\":** remake the clips it names with the same Geiru drop as the rest.\n- **Out of VRAM in the refine:** lower Tokens under Refine, Advanced. Only 12GB and above GPU's can upscale with 70,000 tokens. 8GB GPU's can upscale with about 60,000 tokens."
+      },
+      "color": "#422342",
+      "bgcolor": "rgba(24,24,27,.9)"
+    },
+    {
       "id": 961,
+      "type": "MarkdownNote",
+      "pos": [
+        -880,
+        6100
+      ],
+      "size": [
+        470,
+        520
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "H3 Motion Context v0.9 - Tips",
+      "properties": {},
+      "widgets_values": [
+        "# H3 Motion Context v0.9 - Tips\n\n## 1. How to Chain with Options\n- **This workflow can be queued in multiple ways:**\n  - **Low-Res latent only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce no video output, only a latent which can be decoded or upscaled later.\n  - **Low-Res clips only:** Change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce a low-res video and latent, nothing upscaled. Do this to build your chain in low-res first before upscaling.\n  - **Upscale only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to \"ON\". Do this if you do not need to quality check your low-res renders before upscaling, or to directly upscale non-chained single clips (set \"Joins\" on the H3 Chain Upscale node to **separate** for those).\n  - **Low-Res clip & Upscale:** Change the \"Follow\" setting in the H3 Chain Upscale node to **ON**. Do this to produce the low-res clip and upscale it in the same queue.\n- **Upscale Options:**\n  - **Total Freedom:** You can now upscale at 1x if you only want the refine and frame interpolation without the larger size. You can toggle OFF the refine to get only the frame interpolation. Or, you can keep 24fps and only run the refine.\n\n## 2. The Geiru Drop\n- **The Geiru Drop toggle in the control panel group controls the setting for the entire workflow:**\n  - With it off, the last 17 frames will not be trimmed in low-res or upscale. With it on, the last 17 frames of every clip will be trimmed in both places, in addition to the 22 context frames trimmed from the head.\n  - H3's last frames come out a little degraded, and the motion winds down at the end of a clip. Dropping them gives the next clip better frames and better motion to carry on from.\n  - This is the Geiru Context method of chaining, and it is the superior method.\n  - Keep it the same for every clip of a chain, the last one included. Chain Upscale will not upscale a chain that mixes on and off.\n  - On the last clip of a chain, turn on **last_clip** on H3 Motion Context Trim to keep its final 17 frames in the low-res movie.\n  - Pay attention to this setting. If you are generating single, non-chained clips with this setting on, you will lose the last 17 frames of your clip in low-res, unless last_clip is on.\n\n## 3. Start Noise\n- On the Refine Pass subgraph and in the refine settings on the H3 Chain Upscale node you will see \"Start Noise\". This is my solution to getting higher quality from your low-res renders and upscales.\n  - Normally, running a refine pass requires splitting the sigmas and running the last step or steps of the sigma schedule again. The problem with this method is that the sigmas schedule for the \"Simple\" scheduler makes the last step go from 63% noise to clean in 1 step on 8-step models, and from 71% noise to clean in 1 step on 6-step models. Increasing refine steps only makes the refine start from further back in the schedule. This does very little to improve the render quality.\n  - Start Noise takes that last step (63-71% noise) and divides it into however many steps you set with refine steps. So instead of 63% noise to clean in 1 step, you can refine from 63% to clean in however many steps you want. I recommend a max of 4 steps for both the low-res refine and the upscale. Every additional refine step costs only render time.\n  - I recommend using at least 2 refine steps in both the low-res refine and the upscale refine. I do not recommend going above 4 steps due to diminishing returns and excessive render times.\n  - Bypass the Refine Pass group to skip the low-res refine. It is not recommended to turn off the refine setting in the upscale unless you are upscaling at 1x. Otherwise, this will result in an upscaled clip that is very low quality.\n\n## 4. Masked vs Pinned Hold\n- Pinned hold is the original way that Motion Context passed along context frames. Masked hold is the new method, inspired by the Geiru Context suite by Roycho87. Masked is now the default.\n- Pinned hold adds the context frames to the clip as keyframes, and the model redraws them along with the new frames.\n  - The redraw comes out about 5% brighter, so H3 Motion Context Trim's level_first_frame evens out the one bright frame at the join.\n  - The keyframes add extra tokens, so every clip takes longer to render.\n  - audio_context_length sets how far back the carried sound reaches.\n  - It's the only hold that can chain from decoded frames instead of a latent.\n- Masked hold writes the context frames straight into the new clip's latent and locks them with a noise mask of 0. The model treats them as finished, so they come back exactly as they were.\n  - Nothing is redrawn, so there's no brightness flash, and level_first_frame can be off.\n  - The held frames are part of the clip, so there are no extra tokens and no extra render time.\n  - With Geiru drop on, sound_release smooths how the carried sound hands over to the new sound.\n  - Chain Upscale's refine holds each clip's head the same way.\n  - Motion Context's latent output has to be wired into the sampler's latent_image. If it is not, Motion Context stops with an error saying so. Older workflows that load on masked may need this wire added.\n\n## 5. Memory Management\n- This workflow is setup for the Low-VRAM user (8-12GB VRAM). The nodes in the Model Loading & Memory Management group are there to make generating larger and longer clips possible. If you know your systems limitations, change these to suit your needs.\n\n## 6. Controls\n- Use the H3 Motion Context Chain node to queue the workflow like normal. This will also upscale your clips if the \"Follow\" setting is set to **ON**.\n- Use the controls on the H3 Chain Upscale node when upscaling separately from the low-res pass.\n\n## 7. Hover-tips\n- Every header, widget, and socket on H3 Motion Context nodes has a hover-tip. Hover your mouse over any part of the node for an explanation of that setting or socket."
+      ],
+      "widgets_values_named": {
+        "text": "# H3 Motion Context v0.9 - Tips\n\n## 1. How to Chain with Options\n- **This workflow can be queued in multiple ways:**\n  - **Low-Res latent only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce no video output, only a latent which can be decoded or upscaled later.\n  - **Low-Res clips only:** Change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce a low-res video and latent, nothing upscaled. Do this to build your chain in low-res first before upscaling.\n  - **Upscale only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to \"ON\". Do this if you do not need to quality check your low-res renders before upscaling, or to directly upscale non-chained single clips (set \"Joins\" on the H3 Chain Upscale node to **separate** for those).\n  - **Low-Res clip & Upscale:** Change the \"Follow\" setting in the H3 Chain Upscale node to **ON**. Do this to produce the low-res clip and upscale it in the same queue.\n- **Upscale Options:**\n  - **Total Freedom:** You can now upscale at 1x if you only want the refine and frame interpolation without the larger size. You can toggle OFF the refine to get only the frame interpolation. Or, you can keep 24fps and only run the refine.\n\n## 2. The Geiru Drop\n- **The Geiru Drop toggle in the control panel group controls the setting for the entire workflow:**\n  - With it off, the last 17 frames will not be trimmed in low-res or upscale. With it on, the last 17 frames of every clip will be trimmed in both places, in addition to the 22 context frames trimmed from the head.\n  - H3's last frames come out a little degraded, and the motion winds down at the end of a clip. Dropping them gives the next clip better frames and better motion to carry on from.\n  - This is the Geiru Context method of chaining, and it is the superior method.\n  - Keep it the same for every clip of a chain, the last one included. Chain Upscale will not upscale a chain that mixes on and off.\n  - On the last clip of a chain, turn on **last_clip** on H3 Motion Context Trim to keep its final 17 frames in the low-res movie.\n  - Pay attention to this setting. If you are generating single, non-chained clips with this setting on, you will lose the last 17 frames of your clip in low-res, unless last_clip is on.\n\n## 3. Start Noise\n- On the Refine Pass subgraph and in the refine settings on the H3 Chain Upscale node you will see \"Start Noise\". This is my solution to getting higher quality from your low-res renders and upscales.\n  - Normally, running a refine pass requires splitting the sigmas and running the last step or steps of the sigma schedule again. The problem with this method is that the sigmas schedule for the \"Simple\" scheduler makes the last step go from 63% noise to clean in 1 step on 8-step models, and from 71% noise to clean in 1 step on 6-step models. Increasing refine steps only makes the refine start from further back in the schedule. This does very little to improve the render quality.\n  - Start Noise takes that last step (63-71% noise) and divides it into however many steps you set with refine steps. So instead of 63% noise to clean in 1 step, you can refine from 63% to clean in however many steps you want. I recommend a max of 4 steps for both the low-res refine and the upscale. Every additional refine step costs only render time.\n  - I recommend using at least 2 refine steps in both the low-res refine and the upscale refine. I do not recommend going above 4 steps due to diminishing returns and excessive render times.\n  - Bypass the Refine Pass group to skip the low-res refine. It is not recommended to turn off the refine setting in the upscale unless you are upscaling at 1x. Otherwise, this will result in an upscaled clip that is very low quality.\n\n## 4. Masked vs Pinned Hold\n- Pinned hold is the original way that Motion Context passed along context frames. Masked hold is the new method, inspired by the Geiru Context suite by Roycho87. Masked is now the default.\n- Pinned hold adds the context frames to the clip as keyframes, and the model redraws them along with the new frames.\n  - The redraw comes out about 5% brighter, so H3 Motion Context Trim's level_first_frame evens out the one bright frame at the join.\n  - The keyframes add extra tokens, so every clip takes longer to render.\n  - audio_context_length sets how far back the carried sound reaches.\n  - It's the only hold that can chain from decoded frames instead of a latent.\n- Masked hold writes the context frames straight into the new clip's latent and locks them with a noise mask of 0. The model treats them as finished, so they come back exactly as they were.\n  - Nothing is redrawn, so there's no brightness flash, and level_first_frame can be off.\n  - The held frames are part of the clip, so there are no extra tokens and no extra render time.\n  - With Geiru drop on, sound_release smooths how the carried sound hands over to the new sound.\n  - Chain Upscale's refine holds each clip's head the same way.\n  - Motion Context's latent output has to be wired into the sampler's latent_image. If it is not, Motion Context stops with an error saying so. Older workflows that load on masked may need this wire added.\n\n## 5. Memory Management\n- This workflow is setup for the Low-VRAM user (8-12GB VRAM). The nodes in the Model Loading & Memory Management group are there to make generating larger and longer clips possible. If you know your systems limitations, change these to suit your needs.\n\n## 6. Controls\n- Use the H3 Motion Context Chain node to queue the workflow like normal. This will also upscale your clips if the \"Follow\" setting is set to **ON**.\n- Use the controls on the H3 Chain Upscale node when upscaling separately from the low-res pass.\n\n## 7. Hover-tips\n- Every header, widget, and socket on H3 Motion Context nodes has a hover-tip. Hover your mouse over any part of the node for an explanation of that setting or socket."
+      },
+      "color": "#422342",
+      "bgcolor": "rgba(24,24,27,.9)"
+    },
+    {
+      "id": 985,
+      "type": "MiniMaxH3ChainUpscale",
+      "pos": [
+        820,
+        4780
+      ],
+      "size": [
+        880,
+        1410
+      ],
+      "flags": {},
+      "order": 31,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 2141
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 2131
+        },
+        {
+          "name": "conditioning",
+          "shape": 7,
+          "type": "CONDITIONING",
+          "link": 2204
+        },
+        {
+          "name": "audio_vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": 2132
+        },
+        {
+          "name": "soundtrack",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": null
+        },
+        {
+          "name": "latent_path",
+          "shape": 7,
+          "type": "STRING",
+          "link": 2134
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video_path",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3ChainUpscale",
+        "h3cu_tab": "player",
+        "h3cu_folded": {
+          "chain": false,
+          "upscale": false,
+          "refine": false,
+          "video": false,
+          "advanced": false
+        }
+      },
+      "widgets_values": [
+        "h3_context",
+        "",
+        1,
+        false,
+        "22",
+        "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+        "1.5x",
+        2,
+        true,
+        "euler",
+        63,
+        4,
+        true,
+        "chain audio",
+        "H.264",
+        18,
+        "slow",
+        "192",
+        false,
+        true,
+        false,
+        52224,
+        64,
+        256,
+        "smooth",
+        "17",
+        "48",
+        "rife_v4.26_heavy.safetensors",
+        "from the clip",
+        false,
+        "chained",
+        true,
+        ""
+      ],
+      "widgets_values_named": {
+        "chain_folder": "h3_context",
+        "output_folder": "",
+        "clip_index": 1,
+        "follow_save_latent": false,
+        "pin_length": "22",
+        "upscale_model": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+        "scale": "1.5x",
+        "custom_scale": 2,
+        "refine": true,
+        "sampler_name": "euler",
+        "start_noise": 63,
+        "upscale_steps": 4,
+        "make_video": true,
+        "sound": "chain audio",
+        "codec": "H.264",
+        "crf": 18,
+        "encoder_speed": "slow",
+        "audio_kbps": "192",
+        "keep_frames": false,
+        "gpu_encode": true,
+        "make_movie": false,
+        "token_budget": 52224,
+        "tile_overlap": 64,
+        "min_tile_size": 256,
+        "blend_curve": "smooth",
+        "geiru_drop_last": "17",
+        "frame_rate": "48",
+        "smooth_model": "rife_v4.26_heavy.safetensors",
+        "lora_source": "from the clip",
+        "run_upscale": false,
+        "joins": "chained",
+        "save_copies": true,
+        "h3cu_panel": ""
+      },
+      "color": "#1f1f48",
+      "bgcolor": "rgba(24,24,27,.9)"
+    },
+    {
+      "id": 1016,
+      "type": "MarkdownNote",
+      "pos": [
+        -1360,
+        5770
+      ],
+      "size": [
+        280,
+        270
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Geiru Motion Context Adapter",
+      "properties": {},
+      "widgets_values": [
+        "This spot reserved for the Geiru Context Suite's new node:\n\n**Geiru Motion Context Adapter** - from the Geiru Context Suite. This node is Roycho's entire degradation protection pipeline condensed into a single drop-in node. \n\n- Wire the model input socket from the last node in the model chain (H3 Sparse Hold)\n- Wire the latent input socket from H3 Motion Context\n- Model output socket to the main pass and refine pass\n- Latent output socket to the main pass only"
+      ],
+      "widgets_values_named": {
+        "text": "This spot reserved for the Geiru Context Suite's new node:\n\n**Geiru Motion Context Adapter** - from the Geiru Context Suite. This node is Roycho's entire degradation protection pipeline condensed into a single drop-in node. \n\n- Wire the model input socket from the last node in the model chain (H3 Sparse Hold)\n- Wire the latent input socket from H3 Motion Context\n- Model output socket to the main pass and refine pass\n- Latent output socket to the main pass only"
+      },
+      "color": "#c09430",
+      "bgcolor": "rgba(24,24,27,.9)"
+    },
+    {
+      "id": 1017,
+      "type": "MarkdownNote",
+      "pos": [
+        -1910,
+        6100
+      ],
+      "size": [
+        500,
+        520
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "H3 Motion Context v0.9 - Direct Download Links",
+      "properties": {},
+      "widgets_values": [
+        "# H3 Motion Context v0.9 - Direct Download Links\n\n### Latent Upscale Models (Drop in models/latent_upscale_models):\n[LBH-123-AI/Minimax-H3-Latent-Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler/resolve/main/minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors?download=true)\n\n[Asirus/Minimax-H3-Latent-Upscaler](https://huggingface.co/Asirus/Minimax-H3-Latent-Upscaler-BF16-MAXQUALITY/resolve/main/Minimax_h3_NEXORA_LatentUpscaler_FP16_Steps6056.safetensors?download=true)\n\n### Frame Interpolation Model (Drop in models/frame_interpolation):\n[Comfy-Org/Frame-Interpolation on GitHub](https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/main/frame_interpolation/rife_v4.26_heavy.safetensors?download=true)\n\n### Little More Sharpness LoRA by Allisonerdx:\n[Allisonerdx/Minimax-H3-ComfyUI](https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/main/loras/minimax_h3_lms_v1.0_r64.safetensors?download=true) Run this at a low strength setting. It does a very good job of sharpening your low-res renders, but with the strength too high, it can change your reference image faces. I recommend 0.3\n\n# Custom Repo Dependencies\n## Required:\n\n### MMH3 Ultimate Upscale:\n[bbaudio-2025/Comfyui-MMH3-UltmateUpscale](https://github.com/bbaudio-2025/Comfyui-MMH3-UltimateUpscale) Required to upscale your clips\n\n## Not Required:\n\n### Geiru Context Suite:\n[roycho87/geiru_context_suite](https://github.com/roycho87/geiru_context_suite/) For use of the Geiru Motion Context Adapter node\n\n### Image Oasis:\n[NikoDemon80/ComfyUI-Image-Oasis](https://github.com/NikoDemon80/ComfyUI-Image-Oasis) For use of the Video Oasis Viewer node"
+      ],
+      "widgets_values_named": {
+        "text": "# H3 Motion Context v0.9 - Direct Download Links\n\n### Latent Upscale Models (Drop in models/latent_upscale_models):\n[LBH-123-AI/Minimax-H3-Latent-Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler/resolve/main/minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors?download=true)\n\n[Asirus/Minimax-H3-Latent-Upscaler](https://huggingface.co/Asirus/Minimax-H3-Latent-Upscaler-BF16-MAXQUALITY/resolve/main/Minimax_h3_NEXORA_LatentUpscaler_FP16_Steps6056.safetensors?download=true)\n\n### Frame Interpolation Model (Drop in models/frame_interpolation):\n[Comfy-Org/Frame-Interpolation on GitHub](https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/main/frame_interpolation/rife_v4.26_heavy.safetensors?download=true)\n\n### Little More Sharpness LoRA by Allisonerdx:\n[Allisonerdx/Minimax-H3-ComfyUI](https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/main/loras/minimax_h3_lms_v1.0_r64.safetensors?download=true) Run this at a low strength setting. It does a very good job of sharpening your low-res renders, but with the strength too high, it can change your reference image faces. I recommend 0.3\n\n# Custom Repo Dependencies\n## Required:\n\n### MMH3 Ultimate Upscale:\n[bbaudio-2025/Comfyui-MMH3-UltmateUpscale](https://github.com/bbaudio-2025/Comfyui-MMH3-UltimateUpscale) Required to upscale your clips\n\n## Not Required:\n\n### Geiru Context Suite:\n[roycho87/geiru_context_suite](https://github.com/roycho87/geiru_context_suite/) For use of the Geiru Motion Context Adapter node\n\n### Image Oasis:\n[NikoDemon80/ComfyUI-Image-Oasis](https://github.com/NikoDemon80/ComfyUI-Image-Oasis) For use of the Video Oasis Viewer node"
+      },
+      "color": "#422342",
+      "bgcolor": "rgba(24,24,27,.9)"
+    },
+    {
+      "id": 1018,
       "type": "ResolutionSelector",
       "pos": [
         570,
@@ -1690,7 +1801,7 @@
         180
       ],
       "flags": {},
-      "order": 12,
+      "order": 16,
       "mode": 0,
       "inputs": [],
       "outputs": [
@@ -1698,14 +1809,14 @@
           "name": "width",
           "type": "INT",
           "links": [
-            2106
+            2199
           ]
         },
         {
           "name": "height",
           "type": "INT",
           "links": [
-            2107
+            2200
           ]
         }
       ],
@@ -1716,47 +1827,47 @@
       },
       "widgets_values": [
         "1:1 (Square)",
-        0.56,
+        0.39,
         32
       ],
       "widgets_values_named": {
         "aspect_ratio": "1:1 (Square)",
-        "megapixels": 0.56,
+        "megapixels": 0.39,
         "multiple": 32
       },
       "color": "#346434",
       "bgcolor": "rgba(24,24,27,.9)"
     },
     {
-      "id": 962,
+      "id": 1019,
       "type": "MiniMaxH3ImageToVideo",
       "pos": [
         -740,
         4780
       ],
       "size": [
-        230,
-        220
+        250,
+        280
       ],
       "flags": {},
-      "order": 16,
+      "order": 18,
       "mode": 0,
       "inputs": [
         {
           "name": "clip",
           "type": "CLIP",
-          "link": 2102
+          "link": 2195
         },
         {
           "name": "vae",
           "type": "VAE",
-          "link": 2103
+          "link": 2196
         },
         {
           "name": "first_frame",
           "shape": 7,
           "type": "IMAGE",
-          "link": 2104
+          "link": 2197
         },
         {
           "name": "last_frame",
@@ -1770,7 +1881,7 @@
           "widget": {
             "name": "prompt"
           },
-          "link": 2109
+          "link": 2198
         },
         {
           "name": "width",
@@ -1778,7 +1889,7 @@
           "widget": {
             "name": "width"
           },
-          "link": 2106
+          "link": 2199
         },
         {
           "name": "height",
@@ -1786,7 +1897,7 @@
           "widget": {
             "name": "height"
           },
-          "link": 2107
+          "link": 2200
         },
         {
           "name": "length",
@@ -1794,7 +1905,7 @@
           "widget": {
             "name": "length"
           },
-          "link": 2108
+          "link": 2201
         }
       ],
       "outputs": [
@@ -1802,16 +1913,16 @@
           "name": "positive",
           "type": "CONDITIONING",
           "links": [
-            2111,
-            2112,
-            2113
+            2203,
+            2204,
+            2205
           ]
         },
         {
           "name": "LATENT",
           "type": "LATENT",
           "links": [
-            2110
+            2202
           ]
         }
       ],
@@ -1832,60 +1943,6 @@
         "height": 768,
         "length": 124
       }
-    },
-    {
-      "id": 963,
-      "type": "MarkdownNote",
-      "pos": [
-        -1370,
-        6100
-      ],
-      "size": [
-        470,
-        520
-      ],
-      "flags": {},
-      "order": 13,
-      "mode": 0,
-      "inputs": [],
-      "outputs": [],
-      "title": "H3 Motion Context v0.8 - Quick Start",
-      "properties": {},
-      "widgets_values": [
-        "# H3 Motion Context v0.8 - Quick Start\n\n## 1. Set up once\n- **Model Loader:** pick your H3 model, text encoder, video VAE and audio VAE.\n- **Character Reference:** load your reference image.\n- **Control Panel:**\n  - **Model Steps:** the step count your model was trained for. Never more.\n  - **Length in Frames:** 192 is the tested length.\n  - **Resolution:** keep the multiple at 32. Never change it mid-chain.\n  - **LowRes Refine Steps:** 1 to 4.\n  - **Geiru Drop (Last 17):** one switch for the whole workflow. Leave it on.\n  - **Seed:** leave it on randomize.\n\n## 2. Make the chain\nUse the **H3 Motion Context Chain** node, not ComfyUI's Run button.\n- **Run/Re-roll:** makes the current clip. Click again to redo it.\n- **Approve:** keeps this clip and makes the next one.\n- **Chain:** keeps going on its own. **segments** is how many clips (0 = until Stop).\n- **Reset:** back to clip 1. Deletes nothing.\n- **Clear latents:** deletes the saved clips. Do this before starting a new chain.\n\nThe first clip is Load 0 / Save 1. Leave Motion Context on for it.\n\n## 3. Write prompts that carry over\nWith 192 frames (8.0s), a 22-frame pin and Geiru drop on:\n- The first clip delivers 175 frames (7.3s)(192 - 17-frame Geiru drop). Each clip after the first delivers 153 frames (6.4s)(192 - 17-frame Geiru drop & 22-frame context frame drop).\n- Time prompted dialogue between **0.92s to 7.3s** in your prompt (0s to 7.3s for first clip in the chain).\n- Anything after 7.3s is cut and never continued.\n- Open each clip holding the last clip's framing for a moment, with small movement (a breath, a glance), then change the shot.\n- One prompt per clip. Save Latent records it for the upscale.\n\n## 4. Upscale the chain\nIn the **H3 Chain Upscale** panel:\n1. **Chain:** pick `h3_context`.\n2. **Output:** leave it empty for `h3_chain_upscale/h3_context`, or name a folder.\n3. Press the main button. It upscales every clip that needs it, in order.\n4. When every clip is done, the same button reads **Create movie**. Press it once.\n\n- The pin, prompts and Geiru drop are read from the chained latents. Nothing to set.\n- **Follow** on: each clip is upscaled right after it is made, in one queue. Off: make the chain first, upscale after. Off is faster and easier on VRAM.\n- **CRF:** 16 to 18 for a final movie, 10 to 14 if you will edit it further, 23 is default for sharing.\n- Click a tile to play that clip. Click a join marker to watch that join.\n\n## 5. If something goes wrong\n- **Amber tile:** that clip is out of date. The main button redoes it.\n- **Out of VRAM in the refine:** lower Tokens under Refine, Advanced. Only 12GB and above GPU's can upscale with 70,000 tokens. 8GB GPU's can upscale with about 60,000 tokens."
-      ],
-      "widgets_values_named": {
-        "text": "# H3 Motion Context v0.8 - Quick Start\n\n## 1. Set up once\n- **Model Loader:** pick your H3 model, text encoder, video VAE and audio VAE.\n- **Character Reference:** load your reference image.\n- **Control Panel:**\n  - **Model Steps:** the step count your model was trained for. Never more.\n  - **Length in Frames:** 192 is the tested length.\n  - **Resolution:** keep the multiple at 32. Never change it mid-chain.\n  - **LowRes Refine Steps:** 1 to 4.\n  - **Geiru Drop (Last 17):** one switch for the whole workflow. Leave it on.\n  - **Seed:** leave it on randomize.\n\n## 2. Make the chain\nUse the **H3 Motion Context Chain** node, not ComfyUI's Run button.\n- **Run/Re-roll:** makes the current clip. Click again to redo it.\n- **Approve:** keeps this clip and makes the next one.\n- **Chain:** keeps going on its own. **segments** is how many clips (0 = until Stop).\n- **Reset:** back to clip 1. Deletes nothing.\n- **Clear latents:** deletes the saved clips. Do this before starting a new chain.\n\nThe first clip is Load 0 / Save 1. Leave Motion Context on for it.\n\n## 3. Write prompts that carry over\nWith 192 frames (8.0s), a 22-frame pin and Geiru drop on:\n- The first clip delivers 175 frames (7.3s)(192 - 17-frame Geiru drop). Each clip after the first delivers 153 frames (6.4s)(192 - 17-frame Geiru drop & 22-frame context frame drop).\n- Time prompted dialogue between **0.92s to 7.3s** in your prompt (0s to 7.3s for first clip in the chain).\n- Anything after 7.3s is cut and never continued.\n- Open each clip holding the last clip's framing for a moment, with small movement (a breath, a glance), then change the shot.\n- One prompt per clip. Save Latent records it for the upscale.\n\n## 4. Upscale the chain\nIn the **H3 Chain Upscale** panel:\n1. **Chain:** pick `h3_context`.\n2. **Output:** leave it empty for `h3_chain_upscale/h3_context`, or name a folder.\n3. Press the main button. It upscales every clip that needs it, in order.\n4. When every clip is done, the same button reads **Create movie**. Press it once.\n\n- The pin, prompts and Geiru drop are read from the chained latents. Nothing to set.\n- **Follow** on: each clip is upscaled right after it is made, in one queue. Off: make the chain first, upscale after. Off is faster and easier on VRAM.\n- **CRF:** 16 to 18 for a final movie, 10 to 14 if you will edit it further, 23 is default for sharing.\n- Click a tile to play that clip. Click a join marker to watch that join.\n\n## 5. If something goes wrong\n- **Amber tile:** that clip is out of date. The main button redoes it.\n- **Out of VRAM in the refine:** lower Tokens under Refine, Advanced. Only 12GB and above GPU's can upscale with 70,000 tokens. 8GB GPU's can upscale with about 60,000 tokens."
-      },
-      "color": "#422342",
-      "bgcolor": "rgba(24,24,27,.9)"
-    },
-    {
-      "id": 964,
-      "type": "MarkdownNote",
-      "pos": [
-        -880,
-        6100
-      ],
-      "size": [
-        470,
-        520
-      ],
-      "flags": {},
-      "order": 14,
-      "mode": 0,
-      "inputs": [],
-      "outputs": [],
-      "title": "H3 Motion Context v0.8 - Tips",
-      "properties": {},
-      "widgets_values": [
-        "# H3 Motion Context v0.8 - Tips\n\n## 1. How to Chain with Options\n- **This workflow can be queued in multiple ways:**\n  - **Low-Res latent only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce no video output, only a latent which can be decoded or upscaled later.\n  - **Low-Res clips only:** Change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce a low-res video and latent, nothing upscaled. Do this to build your chain in low-res first before upscaling.\n  - **Upscale only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to \"ON\". Do this if you do not need to quality check your low-res renders before upscaling, or to directly upscale non-chained single clips.\n  - **Low-Res clip & Upscale:** Change the \"Follow\" setting in the H3 Chain Upscale node to **ON**. Do this to produce the low-res clip and upscale it in the same queue.\n\n## 2. The Geiru Drop\n- **The Geiru Drop toggle in the control panel group controls the setting for the entire workflow:**\n  - With it off, the last 17 frames will not be trimmed in low-res or upscale. With it on, the last 17 frames of every clip will be trimmed in both places, in addition to the 22 context frames trimmed from the head.\n  - This is the Geiru Context method of chaining, and it is the superior method.\n  - Pay attention to this setting. If you are generating single, non-chained clips with this setting on, you will lose the last 17 frames of your clip.\n\n## 3. Start Noise\n- On the Refine Pass subgraph and in the refine settings on the H3 Chain Upscale node you will see \"Start Noise\". This is my solution to getting higher quality from your low-res renders and upscales.\n  - Normally, running a refine pass requires splitting the sigmas and running the last step or steps of the sigma schedule again. The problem with this method is that the sigmas schedule for the \"Simple\" scheduler makes the last step go from 63% noise to clean in 1 step on 8-step models, and from 71% noise to clean in 1 step on 6-step models. Increasing refine steps only makes the refine start from further back in the schedule. This does very little to improve the render quality.\n  - Start Noise takes that last step (63-71% noise) and divides it into however many steps you set with refine steps. So instead of 63% noise to clean in 1 step, you can refine from 63% to clean in however many steps you want. I recommend a max of 4 steps for both the low-res refine and the upscale. Every additional refine step costs only render time.\n  - I recommend using at least 2 refine steps in both the low-res refine and the upscale refine. I do not recommend going above 4 steps due to diminishing returns and excessive render times.\n  - Bypass the Refine Pass group to skip the low-res refine. It is not recommended to turn off the refine setting in the upscale.  This will result in an upscaled clip that is very low quality.\n\n## 4. Masked vs Pinned Hold\n- Pinned hold is the original way that Motion Context passed along context frames. Masked hold is the new method, inspired by the Geiru Context suite by Roycho87.\n- Pinned hold adds the context frames to the clip as keyframes, and the model redraws them along with the new frames.\n  - The redraw comes out about 5% brighter, so H3 Motion Context Trim's level_first_frame evens out the one bright frame at the join.\n  - The keyframes add extra tokens, so every clip takes longer to render.\n  - audio_context_length sets how far back the carried sound reaches.\n  - It's the only hold that can chain from decoded frames instead of a latent.\n- Masked hold writes the context frames straight into the new clip's latent and locks them with a noise mask of 0. The model treats them as finished, so they come back exactly as they were.\n  - Nothing is redrawn, so there's no brightness flash, and level_first_frame can be off.\n  - The held frames are part of the clip, so there are no extra tokens and no extra render time.\n  - With Geiru drop on, sound_release smooths how the carried sound hands over to the new sound.\n  - Chain Upscale's refine holds each clip's head the same way.\n\n## 5. Memory Management\n- This workflow is setup for the Low-VRAM user (8-12GB VRAM). The nodes in the Model Loading & Memory Management group are there to make generating larger and longer clips possible. If you know your systems limitations, change these to suit your needs.\n\n## 6. Controls\n- Use the H3 Motion Context Chain node to queue the workflow like normal. This will also upscale your clips if the \"Follow\" setting is set to **ON**.\n- Use the controls on the H3 Chain Upscale node when upscaling separately from the low-res pass.\n\n## 7. Hover-tips\n- Every header, widget, and socket on H3 Motion Context nodes has a hover-tip. Hover your mouse over any part of the node for an explanation of that setting or socket."
-      ],
-      "widgets_values_named": {
-        "text": "# H3 Motion Context v0.8 - Tips\n\n## 1. How to Chain with Options\n- **This workflow can be queued in multiple ways:**\n  - **Low-Res latent only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce no video output, only a latent which can be decoded or upscaled later.\n  - **Low-Res clips only:** Change the \"Follow\" setting on the H3 Chain Upscale node to **OFF**. This will produce a low-res video and latent, nothing upscaled. Do this to build your chain in low-res first before upscaling.\n  - **Upscale only:** Bypass the \"Low-Res Decode & Trim\" group (green group), and change the \"Follow\" setting on the H3 Chain Upscale node to \"ON\". Do this if you do not need to quality check your low-res renders before upscaling, or to directly upscale non-chained single clips.\n  - **Low-Res clip & Upscale:** Change the \"Follow\" setting in the H3 Chain Upscale node to **ON**. Do this to produce the low-res clip and upscale it in the same queue.\n\n## 2. The Geiru Drop\n- **The Geiru Drop toggle in the control panel group controls the setting for the entire workflow:**\n  - With it off, the last 17 frames will not be trimmed in low-res or upscale. With it on, the last 17 frames of every clip will be trimmed in both places, in addition to the 22 context frames trimmed from the head.\n  - This is the Geiru Context method of chaining, and it is the superior method.\n  - Pay attention to this setting. If you are generating single, non-chained clips with this setting on, you will lose the last 17 frames of your clip.\n\n## 3. Start Noise\n- On the Refine Pass subgraph and in the refine settings on the H3 Chain Upscale node you will see \"Start Noise\". This is my solution to getting higher quality from your low-res renders and upscales.\n  - Normally, running a refine pass requires splitting the sigmas and running the last step or steps of the sigma schedule again. The problem with this method is that the sigmas schedule for the \"Simple\" scheduler makes the last step go from 63% noise to clean in 1 step on 8-step models, and from 71% noise to clean in 1 step on 6-step models. Increasing refine steps only makes the refine start from further back in the schedule. This does very little to improve the render quality.\n  - Start Noise takes that last step (63-71% noise) and divides it into however many steps you set with refine steps. So instead of 63% noise to clean in 1 step, you can refine from 63% to clean in however many steps you want. I recommend a max of 4 steps for both the low-res refine and the upscale. Every additional refine step costs only render time.\n  - I recommend using at least 2 refine steps in both the low-res refine and the upscale refine. I do not recommend going above 4 steps due to diminishing returns and excessive render times.\n  - Bypass the Refine Pass group to skip the low-res refine. It is not recommended to turn off the refine setting in the upscale.  This will result in an upscaled clip that is very low quality.\n\n## 4. Masked vs Pinned Hold\n- Pinned hold is the original way that Motion Context passed along context frames. Masked hold is the new method, inspired by the Geiru Context suite by Roycho87.\n- Pinned hold adds the context frames to the clip as keyframes, and the model redraws them along with the new frames.\n  - The redraw comes out about 5% brighter, so H3 Motion Context Trim's level_first_frame evens out the one bright frame at the join.\n  - The keyframes add extra tokens, so every clip takes longer to render.\n  - audio_context_length sets how far back the carried sound reaches.\n  - It's the only hold that can chain from decoded frames instead of a latent.\n- Masked hold writes the context frames straight into the new clip's latent and locks them with a noise mask of 0. The model treats them as finished, so they come back exactly as they were.\n  - Nothing is redrawn, so there's no brightness flash, and level_first_frame can be off.\n  - The held frames are part of the clip, so there are no extra tokens and no extra render time.\n  - With Geiru drop on, sound_release smooths how the carried sound hands over to the new sound.\n  - Chain Upscale's refine holds each clip's head the same way.\n\n## 5. Memory Management\n- This workflow is setup for the Low-VRAM user (8-12GB VRAM). The nodes in the Model Loading & Memory Management group are there to make generating larger and longer clips possible. If you know your systems limitations, change these to suit your needs.\n\n## 6. Controls\n- Use the H3 Motion Context Chain node to queue the workflow like normal. This will also upscale your clips if the \"Follow\" setting is set to **ON**.\n- Use the controls on the H3 Chain Upscale node when upscaling separately from the low-res pass.\n\n## 7. Hover-tips\n- Every header, widget, and socket on H3 Motion Context nodes has a hover-tip. Hover your mouse over any part of the node for an explanation of that setting or socket."
-      },
-      "color": "#422342",
-      "bgcolor": "rgba(24,24,27,.9)"
     }
   ],
   "links": [
@@ -1894,14 +1951,6 @@
       677,
       0,
       681,
-      0,
-      "MODEL"
-    ],
-    [
-      1526,
-      717,
-      0,
-      677,
       0,
       "MODEL"
     ],
@@ -1978,36 +2027,12 @@
       "INT"
     ],
     [
-      1932,
-      877,
-      0,
-      878,
-      0,
-      "MODEL"
-    ],
-    [
-      1928,
-      878,
-      0,
-      739,
-      0,
-      "MODEL"
-    ],
-    [
       1919,
       873,
       0,
       739,
       1,
       "CONDITIONING"
-    ],
-    [
-      1920,
-      873,
-      2,
-      739,
-      2,
-      "LATENT"
     ],
     [
       1559,
@@ -2042,86 +2067,6 @@
       "AUDIO"
     ],
     [
-      1933,
-      878,
-      0,
-      693,
-      0,
-      "MODEL"
-    ],
-    [
-      1787,
-      739,
-      0,
-      693,
-      2,
-      "SIGMAS"
-    ],
-    [
-      1788,
-      739,
-      1,
-      693,
-      3,
-      "SAMPLER"
-    ],
-    [
-      2012,
-      743,
-      0,
-      693,
-      7,
-      "NOISE"
-    ],
-    [
-      2013,
-      701,
-      0,
-      693,
-      5,
-      "INT"
-    ],
-    [
-      2020,
-      878,
-      0,
-      921,
-      0,
-      "MODEL"
-    ],
-    [
-      2022,
-      717,
-      2,
-      921,
-      2,
-      "VAE"
-    ],
-    [
-      2023,
-      717,
-      3,
-      921,
-      3,
-      "VAE"
-    ],
-    [
-      2024,
-      684,
-      0,
-      921,
-      5,
-      "STRING"
-    ],
-    [
-      2025,
-      739,
-      2,
-      922,
-      0,
-      "LATENT"
-    ],
-    [
       2027,
       922,
       1,
@@ -2135,14 +2080,6 @@
       0,
       684,
       0,
-      "LATENT"
-    ],
-    [
-      2032,
-      739,
-      2,
-      693,
-      4,
       "LATENT"
     ],
     [
@@ -2210,95 +2147,7 @@
       "VAE"
     ],
     [
-      2102,
-      717,
-      1,
-      962,
-      0,
-      "CLIP"
-    ],
-    [
-      2103,
-      717,
-      2,
-      962,
-      1,
-      "VAE"
-    ],
-    [
-      2104,
-      702,
-      0,
-      962,
-      2,
-      "IMAGE"
-    ],
-    [
-      2106,
-      961,
-      0,
-      962,
-      5,
-      "INT"
-    ],
-    [
-      2107,
-      961,
-      1,
-      962,
-      6,
-      "INT"
-    ],
-    [
-      2108,
-      700,
-      0,
-      962,
-      7,
-      "INT"
-    ],
-    [
-      2109,
-      698,
-      0,
-      962,
-      4,
-      "STRING"
-    ],
-    [
-      2110,
-      962,
-      1,
-      873,
-      2,
-      "LATENT"
-    ],
-    [
-      2111,
-      962,
-      0,
-      921,
-      1,
-      "CONDITIONING"
-    ],
-    [
-      2112,
-      962,
-      0,
-      873,
-      0,
-      "CONDITIONING"
-    ],
-    [
-      2113,
-      962,
-      0,
-      693,
-      1,
-      "CONDITIONING"
-    ],
-    [
-      2114,
+      2100,
       873,
       3,
       852,
@@ -2306,7 +2155,23 @@
       "INT"
     ],
     [
-      2115,
+      2013,
+      701,
+      0,
+      693,
+      4,
+      "INT"
+    ],
+    [
+      2012,
+      743,
+      0,
+      693,
+      6,
+      "NOISE"
+    ],
+    [
+      2120,
       932,
       0,
       873,
@@ -2314,7 +2179,199 @@
       "BOOLEAN"
     ],
     [
-      1926,
+      1788,
+      739,
+      0,
+      693,
+      2,
+      "SAMPLER"
+    ],
+    [
+      2025,
+      739,
+      1,
+      922,
+      0,
+      "LATENT"
+    ],
+    [
+      2032,
+      739,
+      1,
+      693,
+      3,
+      "LATENT"
+    ],
+    [
+      2125,
+      717,
+      0,
+      677,
+      0,
+      "MODEL"
+    ],
+    [
+      2131,
+      717,
+      2,
+      985,
+      1,
+      "VAE"
+    ],
+    [
+      2132,
+      717,
+      3,
+      985,
+      3,
+      "VAE"
+    ],
+    [
+      2133,
+      873,
+      0,
+      693,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      2134,
+      684,
+      0,
+      985,
+      5,
+      "STRING"
+    ],
+    [
+      2140,
+      877,
+      0,
+      878,
+      0,
+      "MODEL"
+    ],
+    [
+      2141,
+      877,
+      0,
+      985,
+      0,
+      "MODEL"
+    ],
+    [
+      2189,
+      878,
+      0,
+      739,
+      0,
+      "MODEL"
+    ],
+    [
+      2190,
+      878,
+      0,
+      693,
+      0,
+      "MODEL"
+    ],
+    [
+      2191,
+      873,
+      2,
+      739,
+      2,
+      "LATENT"
+    ],
+    [
+      2195,
+      717,
+      1,
+      1019,
+      0,
+      "CLIP"
+    ],
+    [
+      2196,
+      717,
+      2,
+      1019,
+      1,
+      "VAE"
+    ],
+    [
+      2197,
+      702,
+      0,
+      1019,
+      2,
+      "IMAGE"
+    ],
+    [
+      2198,
+      698,
+      0,
+      1019,
+      4,
+      "STRING"
+    ],
+    [
+      2199,
+      1018,
+      0,
+      1019,
+      5,
+      "INT"
+    ],
+    [
+      2200,
+      1018,
+      1,
+      1019,
+      6,
+      "INT"
+    ],
+    [
+      2201,
+      700,
+      0,
+      1019,
+      7,
+      "INT"
+    ],
+    [
+      2202,
+      1019,
+      1,
+      873,
+      2,
+      "LATENT"
+    ],
+    [
+      2203,
+      1019,
+      0,
+      873,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      2204,
+      1019,
+      0,
+      985,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      2205,
+      1019,
+      0,
+      684,
+      4,
+      "CONDITIONING"
+    ],
+    [
+      2139,
       681,
       0,
       877,
@@ -2325,7 +2382,7 @@
   "groups": [
     {
       "id": 37,
-      "title": "H3 Motion Context v0.8",
+      "title": "H3 Motion Context v0.9 fl2va",
       "bounding": [
         -1930,
         4670,
@@ -2385,12 +2442,12 @@
     },
     {
       "id": 31,
-      "title": "Upscale Pass + Decode to Disk + Build Movie",
+      "title": "Upscale Pass + Decode to Disk + Frame Interpolation + Build Movie",
       "bounding": [
         810,
         4710,
         900,
-        1380
+        1490
       ],
       "color": "#3f789e",
       "flags": {}
@@ -2421,7 +2478,7 @@
     },
     {
       "id": 35,
-      "title": "Low-Res Decode & Trim",
+      "title": "Low-Res Decode & Trim + Build Low-Res Movie",
       "bounding": [
         -390,
         5470,
@@ -2474,9 +2531,9 @@
         "id": "9dbb4817-f248-471c-95ef-8e8b25466aa6",
         "version": 1,
         "state": {
-          "lastGroupId": 40,
-          "lastNodeId": 965,
-          "lastLinkId": 2120,
+          "lastGroupId": 44,
+          "lastNodeId": 1019,
+          "lastLinkId": 2205,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -2488,7 +2545,7 @@
             -2800,
             5610,
             130.435546875,
-            208
+            188
           ]
         },
         "outputNode": {
@@ -2497,7 +2554,7 @@
             -1600,
             5640,
             130.04296875,
-            88
+            68
           ]
         },
         "inputs": [
@@ -2531,18 +2588,6 @@
             ]
           },
           {
-            "id": "1646b435-6d89-48ff-be51-a1d151940c2c",
-            "name": "sigmas",
-            "type": "SIGMAS",
-            "linkIds": [],
-            "localized_name": "sigmas",
-            "label": "Sigmas",
-            "pos": [
-              -2693.564453125,
-              5674
-            ]
-          },
-          {
             "id": "62a15d37-38ed-43e6-ad56-96e4045171ae",
             "name": "sampler",
             "type": "SAMPLER",
@@ -2553,7 +2598,7 @@
             "label": "Sampler",
             "pos": [
               -2693.564453125,
-              5694
+              5674
             ]
           },
           {
@@ -2567,7 +2612,7 @@
             "label": "Latent Original",
             "pos": [
               -2693.564453125,
-              5714
+              5694
             ]
           },
           {
@@ -2580,7 +2625,7 @@
             "label": "Refine Steps",
             "pos": [
               -2693.564453125,
-              5734
+              5714
             ]
           },
           {
@@ -2593,7 +2638,7 @@
             "label": "Start Noise",
             "pos": [
               -2693.564453125,
-              5754
+              5734
             ]
           },
           {
@@ -2606,7 +2651,7 @@
             "label": "Noise",
             "pos": [
               -2693.564453125,
-              5774
+              5754
             ]
           }
         ],
@@ -2623,18 +2668,6 @@
             "pos": [
               -1576,
               5664
-            ]
-          },
-          {
-            "id": "38c6b9c1-3aa9-4dbb-adb8-485577d711dc",
-            "name": "sigmas",
-            "type": "SIGMAS",
-            "linkIds": [
-              2037
-            ],
-            "pos": [
-              -1576,
-              5684
             ]
           }
         ],
@@ -2801,8 +2834,7 @@
                 "name": "sigmas",
                 "type": "SIGMAS",
                 "links": [
-                  2008,
-                  2037
+                  2008
                 ]
               }
             ],
@@ -2848,22 +2880,6 @@
             "type": "CONDITIONING"
           },
           {
-            "id": 1061,
-            "origin_id": -10,
-            "origin_slot": 3,
-            "target_id": 525,
-            "target_slot": 2,
-            "type": "SAMPLER"
-          },
-          {
-            "id": 1063,
-            "origin_id": -10,
-            "origin_slot": 4,
-            "target_id": 525,
-            "target_slot": 4,
-            "type": "LATENT"
-          },
-          {
             "id": 1020,
             "origin_id": 525,
             "origin_slot": 0,
@@ -2888,9 +2904,25 @@
             "type": "SIGMAS"
           },
           {
+            "id": 1061,
+            "origin_id": -10,
+            "origin_slot": 2,
+            "target_id": 525,
+            "target_slot": 2,
+            "type": "SAMPLER"
+          },
+          {
+            "id": 1063,
+            "origin_id": -10,
+            "origin_slot": 3,
+            "target_id": 525,
+            "target_slot": 4,
+            "type": "LATENT"
+          },
+          {
             "id": 2009,
             "origin_id": -10,
-            "origin_slot": 5,
+            "origin_slot": 4,
             "target_id": 904,
             "target_slot": 2,
             "type": "INT"
@@ -2898,7 +2930,7 @@
           {
             "id": 2010,
             "origin_id": -10,
-            "origin_slot": 6,
+            "origin_slot": 5,
             "target_id": 904,
             "target_slot": 1,
             "type": "FLOAT"
@@ -2906,18 +2938,10 @@
           {
             "id": 2011,
             "origin_id": -10,
-            "origin_slot": 7,
+            "origin_slot": 6,
             "target_id": 525,
             "target_slot": 0,
             "type": "NOISE"
-          },
-          {
-            "id": 2037,
-            "origin_id": 904,
-            "origin_slot": 0,
-            "target_id": -20,
-            "target_slot": 1,
-            "type": "SIGMAS"
           }
         ],
         "extra": {}
@@ -2926,9 +2950,9 @@
         "id": "6f557070-0372-4a96-ba46-52d69a1a2b07",
         "version": 1,
         "state": {
-          "lastGroupId": 40,
-          "lastNodeId": 965,
-          "lastLinkId": 2120,
+          "lastGroupId": 44,
+          "lastNodeId": 1019,
+          "lastLinkId": 2205,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -3010,7 +3034,7 @@
             "name": "boolean",
             "type": "BOOLEAN",
             "linkIds": [
-              2120
+              2116
             ],
             "label": "Toggle LoRA",
             "pos": [
@@ -3145,7 +3169,7 @@
                 "name": "MODEL",
                 "type": "MODEL",
                 "links": [
-                  2116,
+                  2115,
                   2118
                 ]
               }
@@ -3358,7 +3382,7 @@
             "id": 900,
             "type": "LoraLoaderModelOnly",
             "pos": [
-              -350,
+              -320,
               4620
             ],
             "size": [
@@ -3373,7 +3397,7 @@
                 "localized_name": "model",
                 "name": "model",
                 "type": "MODEL",
-                "link": 2116
+                "link": 2115
               },
               {
                 "localized_name": "lora_name",
@@ -3419,14 +3443,14 @@
             }
           },
           {
-            "id": 965,
+            "id": 971,
             "type": "ComfySwitchNode",
             "pos": [
-              -10,
-              4730
+              -30,
+              4690
             ],
             "size": [
-              210,
+              270,
               80
             ],
             "flags": {},
@@ -3454,7 +3478,7 @@
                 "widget": {
                   "name": "switch"
                 },
-                "link": 2120
+                "link": 2116
               }
             ],
             "outputs": [
@@ -3555,7 +3579,7 @@
             "type": "FLOAT"
           },
           {
-            "id": 2116,
+            "id": 2115,
             "origin_id": 703,
             "origin_slot": 0,
             "target_id": 900,
@@ -3563,10 +3587,18 @@
             "type": "MODEL"
           },
           {
+            "id": 2116,
+            "origin_id": -10,
+            "origin_slot": 4,
+            "target_id": 971,
+            "target_slot": 2,
+            "type": "BOOLEAN"
+          },
+          {
             "id": 2117,
             "origin_id": 900,
             "origin_slot": 0,
-            "target_id": 965,
+            "target_id": 971,
             "target_slot": 1,
             "type": "MODEL"
           },
@@ -3574,25 +3606,17 @@
             "id": 2118,
             "origin_id": 703,
             "origin_slot": 0,
-            "target_id": 965,
+            "target_id": 971,
             "target_slot": 0,
             "type": "MODEL"
           },
           {
             "id": 2119,
-            "origin_id": 965,
+            "origin_id": 971,
             "origin_slot": 0,
             "target_id": -20,
             "target_slot": 0,
             "type": "MODEL"
-          },
-          {
-            "id": 2120,
-            "origin_id": -10,
-            "origin_slot": 4,
-            "target_id": 965,
-            "target_slot": 2,
-            "type": "BOOLEAN"
           }
         ],
         "extra": {}
@@ -3601,9 +3625,9 @@
         "id": "f81eb41a-4ff4-4227-b894-f0f8396f973f",
         "version": 1,
         "state": {
-          "lastGroupId": 40,
-          "lastNodeId": 965,
-          "lastLinkId": 2120,
+          "lastGroupId": 44,
+          "lastNodeId": 1019,
+          "lastLinkId": 2205,
           "lastRerouteId": 0
         },
         "revision": 0,
@@ -3624,7 +3648,7 @@
             -2140,
             5740,
             130.435546875,
-            108
+            88
           ]
         },
         "inputs": [
@@ -3726,19 +3750,6 @@
         ],
         "outputs": [
           {
-            "id": "96ba442b-7a04-4004-a5b9-4d72fbbc0ffc",
-            "name": "SIGMAS",
-            "type": "SIGMAS",
-            "linkIds": [
-              1784
-            ],
-            "label": "Sigmas",
-            "pos": [
-              -2116,
-              5764
-            ]
-          },
-          {
             "id": "2a1404f4-0cb2-4581-9e7f-551bdecbad86",
             "name": "SAMPLER",
             "type": "SAMPLER",
@@ -3748,7 +3759,7 @@
             "label": "Sampler",
             "pos": [
               -2116,
-              5784
+              5764
             ]
           },
           {
@@ -3761,7 +3772,7 @@
             "label": "Latent Original",
             "pos": [
               -2116,
-              5804
+              5784
             ]
           }
         ],
@@ -3813,7 +3824,6 @@
                 "name": "SIGMAS",
                 "type": "SIGMAS",
                 "links": [
-                  1784,
                   1935
                 ]
               }
@@ -4081,11 +4091,11 @@
             "type": "NOISE"
           },
           {
-            "id": 1784,
+            "id": 1935,
             "origin_id": 515,
             "origin_slot": 0,
-            "target_id": -20,
-            "target_slot": 0,
+            "target_id": 509,
+            "target_slot": 3,
             "type": "SIGMAS"
           },
           {
@@ -4093,7 +4103,7 @@
             "origin_id": 514,
             "origin_slot": 0,
             "target_id": -20,
-            "target_slot": 1,
+            "target_slot": 0,
             "type": "SAMPLER"
           },
           {
@@ -4101,16 +4111,8 @@
             "origin_id": 509,
             "origin_slot": 0,
             "target_id": -20,
-            "target_slot": 2,
+            "target_slot": 1,
             "type": "LATENT"
-          },
-          {
-            "id": 1935,
-            "origin_id": 515,
-            "origin_slot": 0,
-            "target_id": 509,
-            "target_slot": 3,
-            "type": "SIGMAS"
           }
         ],
         "extra": {}
@@ -4120,16 +4122,13 @@
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.5559917313492245,
+      "scale": 0.38000000000000045,
       "offset": [
-        1791.310700989961,
-        -4165.184066005661
+        2383.0644822520753,
+        -4412.899298218048
       ]
     },
     "frontendVersion": "1.59.6"
   },
-  "version": 0.4,
-  "seed_widgets": {
-    "743": 0
-  }
+  "version": 0.4
 }

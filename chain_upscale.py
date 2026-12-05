@@ -229,7 +229,7 @@ def keyframe_steps(cond):
 def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
                  chain_seed, clip_index, timeline_start, overlap_steps,
                  token_budget, tile_overlap, min_tile_size, negative=None,
-                 cfg=1.0, held=None):
+                 cfg=1.0, held=None, protection=None):
     """Re-sample an upscaled clip in jointly stepped tiles. Returns video.
 
     video is [1,C,T,H,W], audio [1,32,2,T]. The audio rides along frozen
@@ -244,6 +244,13 @@ def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
     frames to the model 99.9% clean at its condition timestep, the same as
     a pinned keyframe, but inside the clip, so they cost no extra tokens.
     They are written back clean after every step, so they come out exact.
+
+    protection, when given with held, is another pack's guard for the held
+    steps (see UPSCALE_BADGE in upscale_pass.py). It is asked two things and
+    does the rest itself: start(model, held) returns the model to sample with
+    and the held steps to show the model while sampling; tile(model, mask,
+    step, r0, c0, tr, tc) returns the model and the video noise mask for
+    one tile's step. The real held steps always go back into the output.
     """
     prefix = "h3_motion_context: chain upscale"
     if video.shape[0] != 1:
@@ -314,10 +321,20 @@ def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
                   "upscale with a noise mask of 0, no extra tokens", prefix,
                   k_held - 1)
 
+    # H3MC-HOOK: another pack's upscale protection (upscale_pass.py,
+    # UPSCALE_BADGE). start() runs before the held steps are written into x,
+    # and `shown` (not `held`) is what goes into x while sampling.
+    guard = protection if k_held else None
+    shown = held
+    if guard is not None:
+        # what the model sees in the held steps while sampling; the output
+        # gets the real ones back below
+        model, shown = guard.start(model, held)
+        shown = shown.to(device=video.device, dtype=video.dtype)
     x = video
     if k_held:
         x = video.clone()
-        x[:, :, :k_held] = held
+        x[:, :, :k_held] = shown
     frozen = torch.zeros((1, 32, 2, int(audio.shape[-1])),
                          device=audio.device, dtype=audio.dtype)
     zero = _NoNoise(chain.seed)
@@ -336,6 +353,12 @@ def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
             else:
                 mv = torch.ones((1, 1, 1, tr, tc), device=dev,
                                 dtype=torch.float32)
+            # H3MC-HOOK: tile() runs before `piece` is built, so the mask it
+            # returns is the one the sampler gets, and tile_model is what
+            # _sample uses.
+            tile_model = model
+            if guard is not None:
+                tile_model, mv = guard.tile(model, mv, step, r0, c0, tr, tc)
             piece = {
                 "samples": comfy.nested_tensor.NestedTensor((xt, audio)),
                 "noise_mask": comfy.nested_tensor.NestedTensor((mv, frozen)),
@@ -346,7 +369,7 @@ def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
                     (nv, na_full)))
             else:
                 n = zero
-            out = _sample(piece, td["cond"], model, n, sampler, pair,
+            out = _sample(piece, td["cond"], tile_model, n, sampler, pair,
                           negative, cfg)
             ot = out.tensors[0].to(device=dev, dtype=torch.float32)
             acc[:, :, :, r0:r0 + tr, c0:c0 + tc] += ot * td["mask"]
@@ -355,8 +378,12 @@ def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
         if k_held:
             # back to clean, so the next step and the output see the real
             # frames, not whatever noise the step left on them
-            x[:, :, :k_held] = held
+            x[:, :, :k_held] = shown
 
+    # H3MC-HOOK: the real held steps go back into the output, so nothing
+    # the protection showed the model is left in the saved clip.
+    if guard is not None:
+        x[:, :, :k_held] = held      # the real held steps, exact
     if hasattr(model, "clone_base_uuid"):
         comfy.model_management.unload_model_and_clones(
             model, unload_additional_models=False)

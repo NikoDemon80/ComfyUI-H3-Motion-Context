@@ -40,8 +40,17 @@ FADE_MS = 20.0
 SLOT = re.compile(r"_(\d{5})\.safetensors$")
 CLIP_DIR = re.compile(r"^clip_(\d{5})$")
 
-SCALES = ("1.5x", "2x", "3x", "4x", "Custom")
+SCALES = ("1x", "1.5x", "2x", "3x", "4x", "Custom")
 CUSTOM = "Custom"
+# 1x skips the upscaler: the clip keeps its size and is only refined
+# and, at 48 fps, smoothed
+SAME_SIZE = 1.0
+# how the clips of a folder fit together. chained: each clip carries on
+# from the one before it, and its start is joined to that clip's end.
+# separate: clips made on their own, each upscaled alone, and the movie
+# puts them end to end with hard cuts.
+CHAINED, SEPARATE = "chained", "separate"
+JOINS = (CHAINED, SEPARATE)
 # the upscaler goes up to 4x in one pass
 CUSTOM_MIN, CUSTOM_MAX = 1.1, 4.0
 PIN_LENGTHS = ("22", "5", "39", "56")
@@ -179,9 +188,11 @@ def _upscale_clips(folder):
         manifest = read_json(os.path.join(folder, name, "manifest.json"))
         if not manifest.get("latent_done") or stamp(latent) is None:
             continue
-        if index > 1 and (not manifest.get("blended")
-                          or manifest.get("previous")
-                          != stamp(clip_latent(folder, index - 1))):
+        separate = (manifest.get("settings") or {}).get("joins") == SEPARATE
+        if index > 1 and not separate and (
+                not manifest.get("blended")
+                or manifest.get("previous")
+                != stamp(clip_latent(folder, index - 1))):
             continue
         found[index] = latent
     return found
@@ -362,7 +373,8 @@ GEIRU_DROPS_INT = (0, 17)
 
 # Labels a clip's file carries that an upscale copies into its own latent,
 # so a second pass reads them too.
-CARRIED_LABELS = ("pin_frames", "prompt", "geiru_drop")
+CARRIED_LABELS = ("pin_frames", "prompt", "geiru_drop", "conditioning",
+                  "loras", "loras_text", "loras_problem", "upscale_guard")
 
 
 def latent_labels(path):
@@ -441,19 +453,50 @@ def chain_pin(kind, found, n):
     return None, None
 
 
+def unchained_clips(kind, found, n):
+    """Clips from 2 on that record a pin of 0: made on their own, not
+    carried on from the clip before them. Such a folder can only be
+    upscaled with Joins set to separate."""
+    if kind != "lowres":
+        return []
+    out = []
+    for index in range(2, n + 1):
+        try:
+            value = latent_pin(found[index])
+        except (OSError, ValueError):
+            value = None
+        if value is not None and int(value) == 0:
+            out.append(index)
+    return out
+
+
 def chain_drop(found, n):
     """(Geiru drop frames, problem) for a chain, read from the chain itself.
 
     Each clip from 2 on records the drop of the join into it, in its file
     (Save Latent's geiru_drop input; an upscale carries it into its own
     latents, so a second pass reads it the same way). Clip 1 has no join,
-    so it is not read. Clips saved without it are skipped, the way pins
-    are. (None, None) when no clip records it, so the panel's Geiru drop
-    setting decides; (None, problem) when recorded values disagree or are
-    not 0 or 17. A chain of one clip has no join and needs no drop.
+    so it is not read once there is a clip 2. Clips saved without it are
+    skipped, the way pins are. (None, None) when no clip records it, so
+    the panel's Geiru drop setting decides; (None, problem) when recorded
+    values disagree or are not 0 or 17.
+
+    A chain of one clip has no join yet, but its clip records the switch
+    all the same, and every clip of a chain uses the same one. So it is
+    read from clip 1: that places clip 1's movie cut where clip 2 will
+    need it, while the chain is still being made.
     """
-    if n < 2:
+    if n < 1:
         return None, None
+    if n == 1:
+        try:
+            value = latent_drop(found[1])
+        except (OSError, ValueError):
+            value = None
+        if value is not None and int(value) not in GEIRU_DROPS_INT:
+            return None, ("clip 1 records a Geiru drop of %d frames; it can "
+                          "only be off or 17." % int(value))
+        return (None if value is None else int(value)), None
     values = []
     for index in range(2, n + 1):
         try:
@@ -462,14 +505,31 @@ def chain_drop(found, n):
             values.append(None)
     known = sorted({int(v) for v in values if v is not None})
     if len(known) > 1:
-        return None, ("the chain mixes Geiru drop on and off. Every join of "
-                      "a chain needs the same Motion Context Geiru drop.")
+        on = [i for i, v in enumerate(values, start=2) if v]
+        off = [i for i, v in enumerate(values, start=2)
+               if v is not None and not v]
+        return None, (
+            "the chain mixes Geiru drop on and off: %s made with it on, %s "
+            "with it off. Each clip's setting decides where it carries on "
+            "from the clip before, so the joins would not line up. Keep "
+            "Geiru drop on for every clip of a chain, the last one "
+            "included; the upscaled movie keeps the last clip's ending "
+            "anyway. Remake %s with it on."
+            % (_clip_list(on), _clip_list(off), _clip_list(off)))
     if known and known[0] not in GEIRU_DROPS_INT:
         return None, ("the chain records a Geiru drop of %d frames; it can "
                       "only be off or 17." % known[0])
     if known:
         return known[0], None
     return None, None
+
+
+def _clip_list(numbers):
+    """"clip 3", "clips 2 and 4", "clips 2, 3 and 5"."""
+    numbers = [str(n) for n in numbers]
+    if len(numbers) == 1:
+        return "clip " + numbers[0]
+    return "clips %s and %s" % (", ".join(numbers[:-1]), numbers[-1])
 
 
 def timeline_start(earlier_steps, overlap_steps, drop_steps=0):
@@ -589,10 +649,12 @@ def mp4_valid(manifest, mp4_key, mp4_path):
                 and os.path.isfile(mp4_path))
 
 
-def join_problems(manifests, stamps):
+def join_problems(manifests, stamps, separate=False):
     """Why the chain cannot be joined yet, as clip numbers per reason.
 
     manifests[k] and stamps[k] are clip k+1's manifest and latent stamp.
+    Separate clips are not joined to each other, so only the missing ones
+    count.
     """
     missing, unblended = [], []
     for k, m in enumerate(manifests):
@@ -600,7 +662,7 @@ def join_problems(manifests, stamps):
         if not m.get("latent_done") or not m.get("mp4_done") \
                 or stamps[k] is None:
             missing.append(index)
-        elif index > 1 and (not m.get("blended")
+        elif index > 1 and not separate and (not m.get("blended")
                             or m.get("previous") != stamps[k - 1]):
             unblended.append(index)
     return missing, unblended
@@ -682,6 +744,20 @@ def chain_soundtrack(waves, frame_counts, overlap, rate, fade_ms=FADE_MS,
                                                  drop))
     return fit_length(np.concatenate(pieces, axis=1),
                       samples_for(total, rate))
+
+
+def separate_soundtrack(waves, frame_counts, rate):
+    """One soundtrack for separate clips put end to end: each clip's own
+    sound, cut or padded to its picture, with no fade between them."""
+    if len(waves) != len(frame_counts) or not waves:
+        raise ValueError("one sound per clip")
+    pieces, done = [], 0
+    for wave, frames in zip(waves, frame_counts):
+        end = samples_for(done + int(frames), rate)
+        pieces.append(fit_length(np.asarray(wave, dtype=np.float32),
+                                 end - samples_for(done, rate)))
+        done += int(frames)
+    return np.concatenate(pieces, axis=1)
 
 
 def stereo(wave):

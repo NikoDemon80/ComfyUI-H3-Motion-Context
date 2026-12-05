@@ -76,7 +76,7 @@ def test_names_and_scales():
     assert plan.upscale_folder_name("shots\\ep1/take 2") == "shots_ep1_take_2"
     assert plan.upscale_folder_name("") == "chain"
     assert [plan.parse_scale(s, 2.5) for s in plan.SCALES] == \
-        [1.5, 2.0, 3.0, 4.0, 2.5]
+        [1.0, 1.5, 2.0, 3.0, 4.0, 2.5]
     assert plan.parse_scale("Custom", "2.333") == 2.33
     assert plan.scale_key(plan.parse_scale("Custom", 2.0)) == \
         plan.scale_key(plan.parse_scale("2x")) == "2x", \
@@ -356,6 +356,59 @@ def test_fingerprint():
     assert plan.fingerprint(big, head=10) == \
         plan.fingerprint(tail_changed, head=10)
     assert plan.fingerprint(big) != plan.fingerprint(tail_changed)
+
+
+def test_separate_clips():
+    # clips made on their own record a pin of 0, and are found
+    with tempfile.TemporaryDirectory() as d:
+        meta = {"format": "h3_motion_context_av_v1"}
+        for i, pin in ((1, "0"), (2, "22"), (3, "0"), (4, None)):
+            m = dict(meta)
+            if pin is not None:
+                m["pin_frames"] = pin
+            write_header(os.path.join(d, "clip_%05d.safetensors" % i),
+                         {"video": {"shape": [1, 24, 37, 4, 6]},
+                          "__metadata__": m})
+        kind, found = plan.chain_kind(d)
+        assert plan.unchained_clips(kind, found, 4) == [3]
+        assert plan.unchained_clips("upscale", found, 4) == []
+        assert plan.chain_pin(kind, found, 4)[1], "chained refuses clip 3"
+    # an upscale of separate clips is read by a second pass, unblended
+    with tempfile.TemporaryDirectory() as d:
+        for i in (1, 2):
+            folder = plan.clip_dir(d, i)
+            os.makedirs(folder)
+            touch(folder, "latent.safetensors")
+            plan.write_json(os.path.join(folder, "manifest.json"), {
+                "latent_done": True, "blended": False, "previous": None,
+                "settings": {"joins": plan.SEPARATE} if i > 1 else {}})
+        assert sorted(plan.chain_clips(d)) == [1, 2]
+    # nothing to blend: only missing clips stop the movie
+    s = ["s1", "s2"]
+    ms = [{"latent_done": True, "mp4_done": True},
+          {"latent_done": True, "mp4_done": True, "blended": False}]
+    assert plan.join_problems(ms, s) == ([], [2])
+    assert plan.join_problems(ms, s, separate=True) == ([], [])
+    # the soundtrack: each clip's own sound end to end, as long as the
+    # picture, cut exactly at each clip's first frame
+    counts = (73, 124, 49)
+    waves = [np.full((2, plan.samples_for(f, RATE) + extra), k + 1.0,
+                     np.float32)
+             for k, (f, extra) in enumerate(zip(counts, (0, 50, -30)))]
+    out = plan.separate_soundtrack(waves, counts, RATE)
+    assert out.shape == (2, plan.samples_for(sum(counts), RATE))
+    at = 0
+    for k, f in enumerate(counts):
+        end = plan.samples_for(at + f, RATE)
+        part = out[:, plan.samples_for(at, RATE):end]
+        if k == 2:
+            # clip 3's sound was 30 samples short: padded with silence
+            assert (part[:, :-30] == 3).all() and (part[:, -30:] == 0).all()
+        else:
+            assert (part == k + 1).all(), k
+        at += f
+    assert plan.parse_scale("1x") == plan.SAME_SIZE == 1.0
+    assert plan.scale_key(1.0) == "1x"
 
 
 if __name__ == "__main__":

@@ -52,6 +52,11 @@ hold_frames is the held head in frames: wire Motion Context's trim_frames
 into it, so the first clip (trim 0) runs plain sparse. dense_after is how
 far past the join the frames stay dense: 24 frames is a second.
 
+H3 Chain Upscale can take this node's model too. It ignores hold_frames
+and sets the join itself for each clip it refines, from that clip's own
+held frames (the pin plus any Geiru drop; none for clip 1), keeping
+dense_after.
+
 HOW IT HOOKS IN
 
 The sparse node keeps its settings on one object that every H3 block
@@ -72,6 +77,9 @@ from .nodes import FRAME_PER_TOKEN, _steps_for_frames
 _LOG = logging.getLogger("h3_motion_context")
 PREFIX = "h3_motion_context: sparse hold"
 OPTION_KEY = "h3_motion_context_dense_join_steps"
+# dense_after, kept on the model so H3 Chain Upscale can set the join for
+# each clip it refines from that clip's own held frames
+AFTER_KEY = "h3_motion_context_dense_after"
 WRAPPED = "_h3_motion_context_original_sinks"
 DEFAULT_BLOCK = 64
 
@@ -225,7 +233,9 @@ class MiniMaxH3SparseHold:
         for p in patches:
             wrap_sinks(p)
         m = model.clone()
-        m.model_options.setdefault("transformer_options", {})[OPTION_KEY] = steps
+        options = m.model_options.setdefault("transformer_options", {})
+        options[OPTION_KEY] = steps
+        options[AFTER_KEY] = max(0, int(dense_after))
         if steps:
             _LOG.info("%s: the first %d latent steps (the %d held frames and "
                       "%d after them) run dense; the rest stays sparse",

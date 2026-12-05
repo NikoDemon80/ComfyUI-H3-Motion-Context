@@ -208,6 +208,82 @@ def bframe_join(d):
           "the cuts")
 
 
+def moving_arrays(count, seed):
+    """count frames handed over as arrays, not PNGs, the way 48 fps frames
+    reach the writer. The top bar's shade is the frame number."""
+    rng = np.random.default_rng(seed)
+    base = rng.integers(0, 255, (H, W * 2, 3), dtype=np.uint8)
+    for i in range(count):
+        img = np.ascontiguousarray(base[:, i % W:i % W + W])
+        img[:8, :] = i % 256
+        yield img
+
+
+def rate_48(d, wave):
+    """48 fps: frames handed over as arrays, the movie cut twice as far in,
+    copied frame-exact, the same length as at 24, sound in sync."""
+    count, cut = 62, 62 - 22 - 17          # 24 fps clip, Geiru drop on
+    clips = []
+    for k in range(3):
+        clip = os.path.join(d, "r48_%d.mp4" % k)
+        got = vo.write_video(lambda k=k: moving_arrays(count * 2, k), wave,
+                             RATE, clip, "libx264", 18, "veryfast",
+                             keyframes=[cut * 2] if k < 2 else [], fps=48)
+        assert got == count * 2, got
+        clips.append(clip)
+    with av.open(clips[0]) as c:
+        v = next(s for s in c.streams if s.type == "video")
+        assert int(round(float(v.average_rate))) == 48, v.average_rate
+        secs = float(c.duration) / av.time_base
+    assert abs(secs - count / 24.0) < 0.1, secs
+    assert reordered_at(clips[0], 48), "no B-frames at 48 fps"
+    movie = os.path.join(d, "r48_movie.mp4")
+    parts = [(clips[0], 0, cut * 2), (clips[1], 0, cut * 2),
+             (clips[2], 0, None)]
+    got = vo.join_copies(parts, None, 0, movie, fps=48)
+    assert got == (cut * 2) * 2 + count * 2, got
+    want = bars(clips[0])[:cut * 2] + bars(clips[1])[:cut * 2] + \
+        bars(clips[2])
+    have = bars(movie)
+    assert len(have) == len(want) and max(
+        abs(x - y) for x, y in zip(want, have)) <= 1
+    with av.open(movie) as c:
+        secs = float(c.duration) / av.time_base
+    assert abs(secs - (cut * 2 + count) / 24.0) < 0.1, secs
+    # 48 fps clips are not joined as if they were 24
+    try:
+        vo.join_copies(parts, None, 0, os.path.join(d, "r48_bad.mp4"))
+    except vo.CopyRefused as e:
+        assert "24 fps grid" in str(e), str(e)
+    else:
+        raise AssertionError("48 fps clips joined on a 24 fps grid")
+    try:
+        vo.write_video([np.zeros((H, W, 3), np.uint8)], None, 0,
+                       os.path.join(d, "r30.mp4"), "libx264", 18,
+                       "veryfast", fps=30)
+    except ValueError as e:
+        assert "24, 48" in str(e), str(e)
+    else:
+        raise AssertionError("30 fps accepted")
+    try:
+        vo.write_video([np.zeros((H, W), np.uint8)], None, 0,
+                       os.path.join(d, "rgray.mp4"), "libx264", 18,
+                       "veryfast")
+    except ValueError as e:
+        assert "RGB uint8" in str(e), str(e)
+    else:
+        raise AssertionError("a gray frame accepted")
+    print("48 fps: frames as arrays, %d frame clips at 48, a 3-clip movie "
+          "copied frame-exact at twice the cut, same length as 24, other "
+          "rates refused" % (count * 2))
+
+
+def reordered_at(p, fps):
+    _, _, _, frames = vo._scan(p, fps)
+    shown = [f[0] for f in sorted(frames, key=lambda f: f[1])]
+    return shown != sorted(shown)
+
+
 def main():
     wave = (np.sin(np.arange(int(N / 24.0 * RATE)) / 20.0)[None]
             .repeat(2, 0) * 0.3).astype(np.float32)
@@ -318,6 +394,8 @@ def main():
 
         copy_join(d, wave)
         bframe_join(d)
+        rate_48(d, np.concatenate([wave] * 3, axis=1)[
+            :, :int(62 / 24.0 * RATE)])
 
     print("video out test passed")
 

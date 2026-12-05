@@ -4,9 +4,11 @@ Used by H3 Chain Upscale and H3 Disk Decode, and by the Chain Upscale
 panel's player. Torch-free on purpose, so all of it can be tested on its
 own (tests/_video_out_test.py).
 
-    write_video     PNG frames plus sound into an MP4 (H.264, H.265) or a
-                    MOV (ProRes 422 HQ), on the GPU when asked and able,
-                    on the CPU otherwise, or when the GPU encoder fails
+    write_video     PNG frames (or frames handed over as arrays) plus
+                    sound into an MP4 (H.264, H.265) or a MOV (ProRes
+                    422 HQ), at 24 or 48 fps, on the GPU when asked and
+                    able, on the CPU otherwise, or when the GPU encoder
+                    fails
     gpu_encoders    which NVIDIA encoders actually work on this machine
     make_preview    a small H.264 copy a browser can always play, for
                     files it cannot (H.265 on some setups, ProRes)
@@ -31,6 +33,9 @@ _LOG = logging.getLogger("h3_motion_context")
 
 PREFIX = "h3_motion_context: video"
 FPS = 24
+# the frame rates a video can be written at: H3's own 24, or 48 with a
+# made-up frame between each pair (frame_smooth.py)
+RATES = (24, 48)
 COLOR_PARAMS = "colorprim=bt709:transfer=bt709:colormatrix=bt709"
 # The same BT.709 tags for the GPU encoders, which do not take x264's
 # params: set on the encoder itself, they go into the file the same way,
@@ -132,12 +137,13 @@ def gpu_for(cpu_encoder):
 
 def write_video(frames, waveform, sample_rate, path, codec="libx264",
                 crf=16, preset="slow", pixel_format="yuv420p",
-                audio_bitrate=192, gpu=False, info=None, keyframes=()):
-    """Encode PNG files, in order, into a video at 24 fps.
+                audio_bitrate=192, gpu=False, info=None, keyframes=(),
+                fps=FPS):
+    """Encode frames, in order, into a video at fps (24 or 48).
 
-    frames is either an iterable of PNG paths, or a function returning a
-    fresh one; only the second can be retried, so only then is the GPU
-    used. codec is the CPU encoder: libx264, libx265 or prores_ks (ProRes
+    frames is either an iterable, or a function returning a fresh one;
+    only the second can be retried, so only then is the GPU used. Each
+    frame is a PNG path or an RGB uint8 array [H, W, 3]. codec is the CPU encoder: libx264, libx265 or prores_ks (ProRes
     422 HQ into a .mov, with PCM sound, quality settings not used).
     waveform is a float32 (2, samples) array or None for silent video.
 
@@ -155,7 +161,7 @@ def write_video(frames, waveform, sample_rate, path, codec="libx264",
         try:
             written = _write(fresh(), waveform, sample_rate, path, codec,
                              crf, preset, pixel_format, audio_bitrate,
-                             gpu_name, keyframes)
+                             gpu_name, keyframes, fps)
             if info is not None:
                 info["encoder"] = gpu_name
             _LOG.info("%s: %s encoded on %s, %s", PREFIX,
@@ -169,7 +175,7 @@ def write_video(frames, waveform, sample_rate, path, codec="libx264",
                          "the CPU", PREFIX, error)
     written = _write(fresh() if fresh else frames, waveform, sample_rate,
                      path, codec, crf, preset, pixel_format, audio_bitrate,
-                     None, keyframes)
+                     None, keyframes, fps)
     if info is not None:
         info["encoder"] = codec
     _LOG.info("%s: %s encoded on %s, %s", PREFIX, os.path.basename(path),
@@ -193,9 +199,30 @@ def _quality_text(codec, crf, preset):
 write_mp4 = write_video
 
 
+def _rate(fps):
+    fps = int(fps)
+    if fps not in RATES:
+        raise ValueError("%s: frame rate must be one of %s, got %d."
+                         % (PREFIX, ", ".join(str(r) for r in RATES), fps))
+    return fps
+
+
+def _rgb(frame):
+    """A frame as an RGB uint8 array: a PNG path is read from disk."""
+    if isinstance(frame, (str, bytes, os.PathLike)):
+        with Image.open(frame) as image:
+            return np.asarray(image.convert("RGB"))
+    array = np.asarray(frame)
+    if array.ndim != 3 or array.shape[2] != 3 or array.dtype != np.uint8:
+        raise ValueError("%s: a frame must be RGB uint8 [H, W, 3], got %s "
+                         "%s." % (PREFIX, array.dtype, tuple(array.shape)))
+    return array
+
+
 def _write(frame_paths, waveform, sample_rate, path, codec, crf, preset,
-           pixel_format, audio_bitrate, gpu_name, keyframes=()):
+           pixel_format, audio_bitrate, gpu_name, keyframes=(), fps=FPS):
     av, Colorspace = _av()
+    fps = _rate(fps)
     keyframes = {int(k) for k in keyframes or ()}
     picture_i = _picture_i(av)
     interrupted = _interrupt_check()
@@ -204,18 +231,17 @@ def _write(frame_paths, waveform, sample_rate, path, codec, crf, preset,
         pixel_format = "yuv422p10le"
     paths = iter(frame_paths)
     try:
-        first_path = next(paths)
+        first_frame = _rgb(next(paths))
     except StopIteration:
         raise ValueError("%s: no frames to encode." % PREFIX)
-    with Image.open(first_path) as first:
-        width, height = first.size
+    height, width = int(first_frame.shape[0]), int(first_frame.shape[1])
 
     ext = os.path.splitext(path)[1].lstrip(".").lower() or "mp4"
     temp_path = path + ".partial"
     container = av.open(temp_path, mode="w", format=ext)
     written = 0
     try:
-        stream = container.add_stream(gpu_name or codec, rate=Fraction(FPS, 1))
+        stream = container.add_stream(gpu_name or codec, rate=Fraction(fps, 1))
         stream.width = width
         stream.height = height
         stream.pix_fmt = pixel_format
@@ -263,28 +289,27 @@ def _write(frame_paths, waveform, sample_rate, path, codec, crf, preset,
             audio_stream = _add_sound_stream(container, sample_rate,
                                              audio_bitrate, prores)
 
-        def encode(frame_path):
-            with Image.open(frame_path) as image:
-                if image.size != (width, height):
-                    raise ValueError(
-                        "%s: %s is %dx%d, the first frame is %dx%d."
-                        % (PREFIX, frame_path, image.size[0],
-                           image.size[1], width, height))
-                array = np.asarray(image.convert("RGB"))
+        def encode(array):
+            if array.shape[:2] != (height, width):
+                raise ValueError(
+                    "%s: frame %d is %dx%d, the first frame is %dx%d."
+                    % (PREFIX, written + 1, array.shape[1], array.shape[0],
+                       width, height))
             frame = av.VideoFrame.from_ndarray(array, format="rgb24")
             frame = frame.reformat(format=pixel_format,
                                    dst_colorspace=Colorspace.ITU709)
             frame.pts = written
-            frame.time_base = Fraction(1, FPS)
+            frame.time_base = Fraction(1, fps)
             if written in keyframes and not prores:
                 frame.pict_type = picture_i    # every ProRes frame is one
             container.mux(stream.encode(frame))
 
-        encode(first_path)
+        encode(first_frame)
+        del first_frame
         written = 1
-        for frame_path in paths:
+        for item in paths:
             interrupted()
-            encode(frame_path)
+            encode(_rgb(item))
             written += 1
         container.mux(stream.encode(None))
 
@@ -353,10 +378,11 @@ class CopyRefused(ValueError):
     The caller makes the movie the slow way instead."""
 
 
-def _scan(path):
+def _scan(path, fps=FPS):
     """What a clip's video is and where its frames sit, without decoding:
     (description, ticks per frame, first timestamp,
-    [(display frame, decode order, is keyframe)])."""
+    [(display frame, decode order, is keyframe)]). The video has to be on
+    the fps grid."""
     av, _ = _av()
     name = os.path.basename(path)
     with av.open(path) as container:
@@ -366,9 +392,9 @@ def _scan(path):
         v = streams[0]
         cc = v.codec_context
         tb = v.time_base
-        step = 1 / (tb * FPS)
+        step = 1 / (tb * fps)
         if step != int(step):
-            raise CopyRefused("%s is not on a 24 fps grid" % name)
+            raise CopyRefused("%s is not on a %d fps grid" % (name, fps))
         step = int(step)
         rows = [(p.pts, p.is_keyframe) for p in container.demux(v)
                 if p.size and p.pts is not None]
@@ -382,28 +408,30 @@ def _scan(path):
     for order, (pts, key) in enumerate(rows):
         shift = pts - first
         if shift % step:
-            raise CopyRefused("%s has a frame off the 24 fps grid" % name)
+            raise CopyRefused("%s has a frame off the %d fps grid"
+                              % (name, fps))
         frames.append((shift // step, order, key))
     return about, step, first, frames
 
 
 def join_copies(parts, waveform, sample_rate, path, audio_bitrate=192,
-                pcm=False):
+                pcm=False, fps=FPS):
     """Join clip videos into one movie by copying their compressed video,
     with new sound. parts is [(clip video, first, end)]: the frames from
     first up to end are kept, end None meaning to the last frame. A clip
     is cut at keyframes write_video forced, so nothing is decoded or
-    compressed again.
+    compressed again. Every clip has to be at fps, and the movie is too.
 
     Raises CopyRefused, before anything is written, when the clips do not
     allow it: different codecs, sizes or encoder settings, or no keyframe
     where a clip has to be cut. Returns the number of frames in the movie.
     """
     av, _ = _av()
+    fps = _rate(fps)
     scans = []
     for part in parts:
         clip, first, end = part
-        about, step, zero, frames = _scan(clip)
+        about, step, zero, frames = _scan(clip, fps)
         name = os.path.basename(clip)
         if scans and about != scans[0][1]:
             raise CopyRefused("%s was encoded differently from %s"

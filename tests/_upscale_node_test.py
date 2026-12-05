@@ -27,6 +27,9 @@ RATE = 32000
 CALLS = []
 COPIES = []
 SIGMAS = []
+FPS_SEEN = []
+SMOOTHED = []
+LABELS = []
 
 try:
     from PIL import Image as PIL_IMAGE
@@ -237,10 +240,13 @@ def install(outdir):
             frame_paths = frame_paths()
         count = 0
         for p in frame_paths:
-            assert os.path.isfile(p), "frame missing when encoded: " + p
+            if isinstance(p, str):
+                assert os.path.isfile(p), "frame missing when encoded: " + p
             count += 1
         CALLS.append(("mp4", os.path.basename(path), count,
                       None if wave is None else wave.shape, codec))
+        FPS_SEEN.append((os.path.basename(path), k.get("fps", 24),
+                         list(k.get("keyframes") or [])))
         if k.get("info") is not None:
             k["info"]["encoder"] = codec
         with open(path, "wb") as f:
@@ -264,6 +270,7 @@ def install(outdir):
             have = os.path.getsize(clip)
             count += (have if end is None else end) - first
         COPIES.append([(os.path.basename(c), f, e) for c, f, e in parts])
+        FPS_SEEN.append((os.path.basename(path), k.get("fps", 24), "copy"))
         CALLS.append(("mp4", os.path.basename(path), count,
                       None if wave is None else wave.shape, "copy"))
         with open(path, "wb") as f:
@@ -285,6 +292,33 @@ def install(outdir):
          _frame_path=frame_path, _saved_frames=saved_frames,
          write_mp4=write_mp4)
     stub("chain_upscale", refine_tiled=refine_tiled, TOKEN_CEILING=74898)
+
+    def smoothed(frames, name, label="clip"):
+        # each frame, then a made-up one after it; the last shown twice
+        SMOOTHED.append(name)
+        LABELS.append(label)
+        last = None
+        for p in frames:
+            if last is not None:
+                yield ("between", last, p)
+            yield p
+            last = p
+        if last is not None:
+            yield ("again", last)
+
+    def check_model(name):
+        if name.startswith("missing"):
+            raise ValueError("h3_motion_context: 48 fps: no frame "
+                             "interpolation model %r." % name)
+
+    def multiplier(rate):
+        if str(rate) not in ("24", "48"):
+            raise ValueError("frame rate must be 24 or 48")
+        return 2 if str(rate) == "48" else 1
+    stub("frame_smooth", RATES=("24", "48"),
+         DEFAULT_MODEL="rife_v4.26_heavy.safetensors",
+         model_list=lambda: ["rife_v4.26_heavy.safetensors"],
+         check_model=check_model, multiplier=multiplier, smoothed=smoothed)
     stub("upscale_join_blend", blend_head=blend_head)
     import h3up_pkg.upscale_pass as up
     return up
@@ -363,7 +397,7 @@ def main():
                 upscale_model="u", scale="2x", custom_scale=2.0, refine=True, make_video=True,
                 sound="chain audio", codec="H.264", crf=14,
                 encoder_speed="slow", audio_kbps="320",
-                keep_frames=True, gpu_encode=False, make_movie=False,
+                keep_frames=True, gpu_encode=False, make_movie=False, run_upscale=True,
                 token_budget=70000,
                 tile_overlap=64, min_tile_size=256, blend_curve="smooth",
                 sampler_name="euler", start_noise=63.0, upscale_steps=4,
@@ -441,7 +475,7 @@ def main():
                              if k != "head"})
     up.plan.write_json(mp2, old)
     assert up.chain_status("h3_context")["states"][1] == {
-        "clip": 2, "state": "stale", "why": "unpinned", "was": None}
+        "clip": 2, "state": "stale", "why": "unpinned", "was": None, "protected": False}
     up.plan.write_json(mp2, m2)
     assert m2["settings"]["head"] == "masked-held" and \
         "head" not in up.plan.read_json(mp2.replace("00002", "00001"))[
@@ -490,7 +524,7 @@ def main():
     up.plan.write_json(mp3, {k: v for k, v in m3.items() if k != "decode"})
     st = up.chain_status("h3_context", key())
     assert st["states"][2] == {"clip": 3, "state": "encode", "why": "decode",
-                               "was": None}, st["states"]
+                               "was": None, "protected": False}, st["states"]
     CALLS.clear()
     run(3)
     assert not kinds("upscale") and not kinds("refine"), CALLS
@@ -544,7 +578,7 @@ def main():
     st = up.chain_status("h3_context")
     assert st["done"] == [1, 2]
     assert st["states"][2] == {"clip": 3, "state": "stale",
-                               "why": "previous", "was": None}, st
+                               "why": "previous", "was": None, "protected": False}, st
     run(3, crf=10)
     assert [c[1] for c in kinds("refine")] == [2, 3]
     assert up.chain_status("h3_context")["done"] == [1, 2, 3]
@@ -558,7 +592,7 @@ def main():
     m["mp4_done"] = False
     up.plan.write_json(os.path.join(root, "clip_00003", "manifest.json"), m)
     assert up.chain_status("h3_context")["states"][2] == {
-        "clip": 3, "state": "partial", "why": None, "was": None}
+        "clip": 3, "state": "partial", "why": None, "was": None, "protected": False}
     CALLS.clear()
     run(3, crf=10)
     assert not kinds("upscale"), "a stopped clip must resume, not restart"
@@ -598,7 +632,7 @@ def main():
     st = up.chain_status("h3_context")
     assert not st["movie"] and not st["movie_ready"], st
     assert st["states"][2] == {"clip": 3, "state": "stale",
-                               "why": "unblended", "was": None}, st
+                               "why": "unblended", "was": None, "protected": False}, st
     print("lone clip: tail kept, head not faded, no movie until clips 1-2 "
           "are done")
 
@@ -630,8 +664,11 @@ def main():
         else:
             raise AssertionError("did not refuse: %s" % needle)
     assert node.check_lazy_status(refine=False) == []
-    assert node.check_lazy_status(refine=True, model="m") == [
-        "conditioning"]
+    # wired but not worked out yet (ComfyUI passes None): asked for
+    assert node.check_lazy_status(refine=True, run_upscale=True, model="m",
+                                  conditioning=None) == ["conditioning"]
+    # not wired at all (ComfyUI leaves it out): never asked for
+    assert node.check_lazy_status(refine=True, run_upscale=True, model="m") == []
     print("refusals: missing audio VAE, missing refine inputs, missing "
           "clip, folder outside output; lazy inputs only wanted for refine")
 
@@ -777,14 +814,18 @@ def main():
     print("two passes: latent-only pass 1, pass 2 reads its folder, "
           "upscales again and joins a movie of %d frames" % joined[-1][2])
 
-    # redoing a pass 1 clip: pass 2 sees it as out of date, and the pass 1
-    # clip after it drops out of pass 2's chain until it is redone too
+    # redoing a pass 1 clip: pass 2 deletes its old upscale of it, so the
+    # old take is never played, and the pass 1 clip after it drops out of
+    # pass 2's chain until it is redone too
     assert up.redo_clip("h3_context", 2, "up1")
     run(2, output_folder="up1", make_video=False, audio_vae=None)
+    old_take = up.plan.clip_dir(os.path.join(outdir4, "up2"), 2)
+    assert os.path.isdir(old_take)
     st = up.chain_status("up1", None, "up2")
     assert st["clips"] == 2, st
-    assert st["states"][1]["state"] == "stale" and \
-        st["states"][1]["why"] == "lowres", st
+    assert st["states"][1]["state"] == "new", st["states"]
+    assert "2" not in st["videos"]["clips"], st["videos"]["clips"]
+    assert not os.path.exists(old_take), "the old take is deleted"
     run(3, output_folder="up1", make_video=False, audio_vae=None)
     st = up.chain_status("up1", None, "up2")
     assert st["clips"] == 3 and st["done"] == [1], st
@@ -914,7 +955,9 @@ def main():
     saved = os.path.join(outdir7, "shots", "ep1", "clip_00003.safetensors")
     assert up.followed_clip(saved) == ("shots/ep1", 3)
     CALLS.clear()
-    out = run(1, chain_folder="h3_context", latent_path=saved)
+    # following needs no panel: run_upscale stays off on a workflow run
+    out = run(1, chain_folder="h3_context", latent_path=saved,
+              run_upscale=False)
     assert [c[1] for c in kinds("refine")] == [3], kinds("refine")
     assert out["result"][0].endswith("clip_00003.mp4"), out
     assert up.chain_status("shots/ep1")["states"][2]["state"] == "stale", \
@@ -945,6 +988,22 @@ def main():
         latent_path="subject_definitions:\n<Subject 1> = a woman.safetensors")
     assert [c[1] for c in kinds("refine")] == [1], kinds("refine")
     print("bypassed Save Latent: its prompt on latent_path is ignored")
+    # queued with the whole workflow, not by the panel, not following Save
+    # Latent (a Chain node re-roll, ComfyUI's Run button): nothing happens,
+    # and nothing is asked for, so no model or text encoder loads
+    CALLS.clear()
+    for extra in ({}, {"latent_path": "a prompt passed through"},
+                  {"chain_folder": "nowhere"}):
+        out = run(1, **dict(extra, run_upscale=False))
+        assert out["result"] == ("", None) and not CALLS, (extra, CALLS)
+    assert node.check_lazy_status(refine=True, conditioning=None,
+                                  run_upscale=False) == []
+    assert node.check_lazy_status(refine=True, conditioning=None,
+                                  run_upscale=False, latent_path=saved,
+                                  follow_save_latent=True) == ["model",
+                                                               "conditioning"]
+    print("not asked: a run of the whole workflow skips the upscale, even "
+          "for a chain folder with no clips")
     print("one queue: the upscale follows the clip Save Latent just wrote; "
           "auto-numbered saves are refused")
 

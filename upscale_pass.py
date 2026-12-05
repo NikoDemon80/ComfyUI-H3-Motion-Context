@@ -13,7 +13,9 @@ Context Save Latent it:
        (refine off: fades its head from clip N-1's upscale instead,
        upscale_join_blend.py)
     4. saves its own upscaled latent for clip N+1
-    5. decodes it to PNG frames on disk and writes clip N's video
+    5. decodes it to PNG frames on disk and writes clip N's video, at 24
+       fps, or at 48 with a made-up frame between each pair
+       (frame_smooth.py)
 
 Upscaling never joins the movie. The panel's movie button queues one run
 with make_movie on, which joins every clip into one movie and upscales
@@ -38,15 +40,20 @@ again.
 """
 
 import hashlib
+import json
 import logging
 import os
 import random
+import re
+import threading
 import shutil
 import tempfile
 
 import comfy.model_management as mm
 import folder_paths
 
+from . import clip_record
+from . import frame_smooth
 from . import tile_plan
 from . import upscale_plan as plan
 from .chain_upscale import TOKEN_CEILING, refine_tiled
@@ -191,6 +198,26 @@ def _load_av(path):
 
 
 MP4_FIELDS = ("codec", "encode", "sound")
+# recorded with a video only when it is 48 fps, so clips made at 24 before
+# there was a choice still match
+RATE_FIELDS = ("frame_rate", "smooth_model")
+
+
+def rate_fields(frame_rate, smooth_model):
+    """What a video records about its frame rate: nothing at 24, the rate
+    and the model that made the in-between frames at 48."""
+    if str(frame_rate) != "48":
+        return {}
+    return {"frame_rate": "48", "smooth_model": smooth_model}
+
+
+def _rate_of(made):
+    """2 for a video made at 48 fps, 1 for 24."""
+    return 2 if (made or {}).get("frame_rate") == "48" else 1
+
+
+def _fps_of(made):
+    return plan.FPS * _rate_of(made)
 
 # Video encode settings, all shown on the node. ProRes uses none of them.
 CRF_DEFAULT = 14
@@ -246,6 +273,10 @@ def _mp4_key(data):
     drop = GEIRU_DROP.get(str(data.get("geiru_drop_last")), 0)
     if drop:
         key["geiru_drop_last"] = drop
+    rate = rate_fields(data.get("frame_rate"), data.get("smooth_model"))
+    if rate and not isinstance(rate["smooth_model"], str):
+        return None
+    key.update(rate)
     return key
 
 
@@ -257,10 +288,12 @@ def _made_key(made):
     key = {f: made.get(f) for f in MP4_FIELDS}
     if made.get("geiru_drop_last"):
         key["geiru_drop_last"] = int(made["geiru_drop_last"])
+    key.update(rate_fields(made.get("frame_rate"), made.get("smooth_model")))
     return key
 
 
-def _clip_state(root, found, index, mp4_key=None, video=True):
+def _clip_state(root, found, index, mp4_key=None, video=True,
+                separate=False):
     """One clip's state for the panel: (state, why, was).
 
     state is done, encode, stale, partial or new. why says what made a
@@ -269,7 +302,9 @@ def _clip_state(root, found, index, mp4_key=None, video=True):
     before it) or unpinned (refined before the clip before it was pinned
     into its conditioning). encode means the upscale is current but the MP4 was made
     with another codec, encode settings or sound than mp4_key (was is the old one),
-    or, with why decode, decoded without the lead-in.
+    or, with why decode, decoded without the lead-in. With separate (Joins
+    set to separate) a clip is not joined to the one before it; why joins
+    means it was upscaled with the other Joins setting.
     With video off a clip is done once its upscaled latent is, and MP4s
     are not looked at. Refine input changes are not seen here; the next
     run finds those.
@@ -287,17 +322,21 @@ def _clip_state(root, found, index, mp4_key=None, video=True):
         return "new", None, None
     if m.get("source") != plan.stamp(found[index]):
         return "stale", "lowres", None
-    if index > 1:
+    made = m.get("settings") or {}
+    alone = made.get("joins") == plan.SEPARATE
+    if index > 1 and alone != bool(separate):
+        return "stale", "joins", None
+    if index > 1 and not separate:
         if not m.get("blended"):
             return "stale", "unblended", None
         if m.get("previous") != plan.stamp(plan.clip_latent(root, index - 1)):
             return "stale", "previous", None
-        made = m.get("settings") or {}
         if made.get("refine") and made.get("head") != HEAD_METHOD:
             return "stale", "unpinned", None
     if video and mp4_key is not None and m.get("mp4_key") != mp4_key:
         return "encode", None, m.get("mp4_key")
-    if video and index > 1 and m.get("decode") not in DECODE_OK:
+    if video and index > 1 and not separate \
+            and m.get("decode") not in DECODE_OK:
         # decoded from a cold start: its first frames are a little bright
         return "encode", "decode", None
     return "done", None, None
@@ -350,13 +389,17 @@ def _preview(found, index, wanted):
 
 def _movie_joins(root):
     """Frames in the joined movie where each join lands, for the player's
-    markers: the first frame of each clip after the first. None when the
-    movie's clips are not all on record."""
+    markers: the first frame of each clip after the first, counted at the
+    movie's own frame rate. None when the movie's clips are not all on
+    record."""
     made = plan.read_json(os.path.join(root, "chain.json")).get("movie")
     if not made:
         return None
+    rate = _rate_of(made)
     overlap = int(made.get("overlap") or 0)
     drop = int(made.get("geiru_drop_last") or 0)
+    if made.get("joins") == plan.SEPARATE:
+        overlap, drop = 0, 0
     counts = []
     for k in range(1, len(made.get("clips") or []) + 1):
         frames = plan.read_json(_manifest_path(root, k)).get("frames")
@@ -369,7 +412,7 @@ def _movie_joins(root):
         return None
     joins, at = [], 0
     for first, end in spans[:-1]:
-        at += end - first
+        at += (end - first) * rate
         joins.append(at)
     return joins
 
@@ -389,7 +432,9 @@ def _videos(root, n, out_rel):
                              "codec": (made.get("mp4_key") or {}).get(
                                  "codec"),
                              "encoder": made.get("encoder"),
-                             "size": _size(path)}
+                             "fps": _fps_of(made.get("mp4_key")),
+                             "size": _size(path),
+                             "saved": _saved_as(made, stamp)}
     movie = None
     path = _movie_path(root)
     stamp = plan.stamp(path)
@@ -399,7 +444,10 @@ def _videos(root, n, out_rel):
         movie = {"subfolder": out_rel, "filename": os.path.basename(path),
                  "v": stamp, "joins": _movie_joins(root),
                  "codec": made.get("codec"), "encoder": made.get("encoder"),
-                 "size": _size(path)}
+                 "fps": _fps_of(made), "size": _size(path),
+                 "saved": _saved_as(plan.read_json(os.path.join(
+                     root, "chain.json")).get("movie_saved"), stamp,
+                     whole=True)}
     return {"movie": movie, "clips": clips, "fps": plan.FPS}
 
 
@@ -444,14 +492,16 @@ def _movie_state(root, n, key, states, video):
     return ("current" if current else "stale"), not reasons, reasons
 
 
-def _copy_problem(root, manifests, codec, encode):
+def _copy_problem(root, manifests, codec, encode, rate=None, separate=False):
     """Why the movie cannot be made by copying the clip videos, or None.
 
-    Copying needs every clip encoded with the movie's codec and settings,
-    all on the same encoder (GPU or CPU), each with a keyframe where the
-    movie cuts it. Clips encoded before that keyframe was added need their
-    video made again (change the CRF and back, or redo them).
+    Copying needs every clip encoded with the movie's codec, settings and
+    frame rate (rate, as rate_fields gives it), all on the same encoder
+    (GPU or CPU), each with a keyframe where the movie cuts it. Clips
+    encoded before that keyframe was added need their video made again
+    (change the CRF and back, or redo them).
     """
+    rate = rate or {}
     if not manifests:
         return "no clips"
     older, other = [], []
@@ -462,6 +512,9 @@ def _copy_problem(root, manifests, codec, encode):
                 and not (codec == "ProRes" and made.get("codec") == codec):
             other.append(k)
             continue
+        if {f: made.get(f) for f in RATE_FIELDS if made.get(f)} != rate:
+            other.append(k)
+            continue
         try:
             frames = int(m.get("frames"))
             pin = int((m.get("settings") or {}).get("pin_length"))
@@ -470,7 +523,13 @@ def _copy_problem(root, manifests, codec, encode):
             if k < last:
                 older.append(k)
             continue
-        need = {frames - pin} if k < last else set()
+        # keyframes are counted in the video's own frames, twice as many
+        # at 48 fps. A separate clip is copied whole, so it has to end on
+        # one.
+        if separate:
+            need = {frames * _rate_of(made) - 1} if k < last else set()
+        else:
+            need = {(frames - pin) * _rate_of(made)} if k < last else set()
         have = m.get("keyframes")
         if have is None:            # clips from before every cut was keyed
             have = [m["cut_at"]] if m.get("cut_at") is not None else []
@@ -532,7 +591,7 @@ def list_chains():
 
 
 def chain_status(chain_folder, mp4_key=None, output_folder="", video=True,
-                 preview=None):
+                 preview=None, joins=None):
     """What the panel shows: clips in the chain, each one's state, movie.
 
     With mp4_key (the panel's codec, encode settings, sound and Geiru drop), a
@@ -542,15 +601,23 @@ def chain_status(chain_folder, mp4_key=None, output_folder="", video=True,
     (make_video), a clip is done once its upscaled latent is, and the movie
     is not looked at. Also says what kind of chain it is, where the upscale
     goes, how much disk the kept frames use and, with preview (the panel's
-    size and refine settings), the output size and refine tiling.
+    size and refine settings), the output size and refine tiling. joins is
+    the panel's Joins setting: separate clips have no pin or Geiru drop to
+    agree on. unchained lists clips made on their own, so the panel can
+    offer separate.
     """
     video = video is not False
     low, root = _chain_paths(chain_folder, output_folder)
     kind, found = plan.chain_kind(low)
     n = plan.chain_length(found)
     key = _mp4_key(mp4_key)
-    pin, pin_problem = plan.chain_pin(kind, found, n)
-    drop, drop_problem = plan.chain_drop(found, n)
+    separate = joins == plan.SEPARATE
+    if separate:
+        pin = pin_problem = drop_problem = None
+        drop = 0
+    else:
+        pin, pin_problem = plan.chain_pin(kind, found, n)
+        drop, drop_problem = plan.chain_drop(found, n)
     if key is not None and drop is not None:
         key.pop("geiru_drop_last", None)
         if drop:
@@ -559,11 +626,22 @@ def chain_status(chain_folder, mp4_key=None, output_folder="", video=True,
                               ).replace(os.sep, "/")
     states = []
     for i in range(1, n + 1):
-        state, why, was = _clip_state(root, found, i, key, video)
-        states.append({"clip": i, "state": state, "why": why, "was": was})
+        state, why, was = _clip_state(root, found, i, key, video, separate)
+        if why == "lowres" and _drop_old_take(root, found, i):
+            state, why, was = "new", None, None
+        made = (plan.read_json(_manifest_path(root, i)).get("settings")
+                or {}).get("protection")
+        states.append({"clip": i, "state": state, "why": why, "was": was,
+                       # refined with another pack's upscale protection
+                       "protected": bool(made)})
     movie = os.path.isfile(_movie_path(root))
     movie_state, movie_ready, movie_reasons = _movie_state(
         root, n, key, states, video)
+    if separate and video and n > 1 and len(_sizes(found, n)) > 1:
+        movie_reasons.append("the clips are different sizes, and one movie "
+                             "needs one size. Save each clip to output "
+                             "instead")
+        movie_ready = False
     movie_was = None
     if movie and key is not None and video:
         made = _made_key(plan.read_json(os.path.join(root, "chain.json")).get(
@@ -582,7 +660,9 @@ def chain_status(chain_folder, mp4_key=None, output_folder="", video=True,
             "movie_copy_problem": (
                 _copy_problem(root, [plan.read_json(_manifest_path(root, k))
                                      for k in range(1, n + 1)],
-                              key["codec"], key["encode"])
+                              key["codec"], key["encode"],
+                              {f: key[f] for f in RATE_FIELDS if f in key},
+                              separate)
                 if key is not None and video and n else None),
             "video": video,
             "kind": kind,
@@ -591,12 +671,29 @@ def chain_status(chain_folder, mp4_key=None, output_folder="", video=True,
             # the panel shows it as "Can't upscale"
             "pin_error": pin_problem or drop_problem,
             "geiru_drop": drop,
+            "joins": plan.SEPARATE if separate else plan.CHAINED,
+            "unchained": plan.unchained_clips(kind, found, n),
             "thumbs": _thumb_versions(root, found, n),
             "output": out_rel,
             "videos": _videos(root, n, out_rel),
             "frames_bytes": plan.frames_bytes(root),
             "gpu": gpu_encoders(),
+            "record": _record_summary(found, _preview_clip(preview, n)),
+            # node classes that offer upscale protection, so the panel can
+            # hand a protecting node's settings to its runs
+            "guards": guard_classes(),
             "preview": _preview(found, _preview_clip(preview, n), preview)}
+
+
+def _sizes(found, n):
+    """The different frame sizes among a chain's clips."""
+    sizes = set()
+    for k in range(1, n + 1):
+        try:
+            sizes.add(plan.latent_video_shape(found[k])[1:])
+        except (OSError, ValueError):
+            pass
+    return sizes
 
 
 def _player_file(chain_folder, output_folder, which):
@@ -630,6 +727,98 @@ def frame_png(chain_folder, output_folder, which, frame):
     the player."""
     return grab_frame(_player_file(chain_folder, output_folder, which),
                       int(frame))
+
+
+# Copies kept with "Save to output": in output/video, beside ComfyUI's
+# own saved videos, numbered so nothing is ever overwritten
+KEEP_FOLDER = "video"
+
+
+def _saved_as(record, stamp, whole=False):
+    """Where this exact video was saved, under output/, or None when it
+    has not been saved (or was changed since). record is the clip's
+    manifest, or with whole the chain record's movie_saved entry."""
+    saved = (record or {}) if whole else (record or {}).get("saved")
+    if not saved or saved.get("v") != stamp:
+        return None
+    path = os.path.join(folder_paths.get_output_directory(),
+                        saved.get("file") or "")
+    return saved.get("file") if os.path.isfile(path) else None
+
+
+def _keep_name(low, which):
+    """The start of a kept copy's name: the chain folder's own name and
+    clip_03 or movie, made safe for a file name."""
+    base = re.sub(r"[^\w.-]+", "_", os.path.basename(
+        os.path.normpath(low))).strip("._") or "h3"
+    return "%s_%s" % (base, "movie" if which == "movie"
+                      else "clip%02d" % int(which))
+
+
+def keep_copy(low, root, which):
+    """Copy a clip's video (which: clip number) or the movie (which
+    "movie") to output/video, as <chain>_clip03_00001.mp4 and on.
+    Returns (path, fresh): a video that was already saved, unchanged, is
+    not copied again, and fresh is False."""
+    if which == "movie":
+        path = _movie_path(root)
+        record_path = os.path.join(root, "chain.json")
+    else:
+        path = plan.clip_video(root, int(which))
+        record_path = _manifest_path(root, int(which))
+    if not os.path.isfile(path):
+        raise FileNotFoundError("%s: no video yet for %s." % (
+            PREFIX, "the movie" if which == "movie" else "clip %d" % which))
+    out = folder_paths.get_output_directory()
+    record = plan.read_json(record_path)
+    stamp = plan.stamp(path)
+    entry = record.get("movie_saved" if which == "movie" else "saved")
+    done = _saved_as(entry, stamp, whole=True)
+    if done:
+        # the record keeps forward slashes; give back the same path a fresh
+        # copy gets
+        return os.path.normpath(os.path.join(out, done)), False
+    folder = os.path.join(out, KEEP_FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    stem = _keep_name(low, which)
+    ext = os.path.splitext(path)[1]
+    taken = re.compile(r"^%s_(\d{5})%s$" % (re.escape(stem), re.escape(ext)),
+                       re.IGNORECASE)
+    number = 1 + max([int(m.group(1)) for m in
+                      (taken.match(f) for f in os.listdir(folder)) if m]
+                     or [0])
+    dest = os.path.join(folder, "%s_%05d%s" % (stem, number, ext))
+    partial = dest + ".partial"
+    shutil.copyfile(path, partial)
+    os.replace(partial, dest)
+    record = plan.read_json(record_path)
+    record["movie_saved" if which == "movie" else "saved"] = {
+        "v": stamp,
+        "file": os.path.relpath(dest, out).replace(os.sep, "/")}
+    plan.write_json(record_path, record)
+    return dest, True
+
+
+# held while a clip's old upscale is judged and thrown away, and while a
+# run checks the clip and clears it to start again, so the two never
+# overlap
+_SOURCE_LOCK = threading.Lock()
+
+
+def _drop_old_take(root, found, index):
+    """A clip whose low-res take was remade since it was upscaled: delete
+    its old upscale (latent, frames, video), so the old take is never
+    played as this clip. Copies saved to output are not touched. Returns
+    True when it was deleted."""
+    with _SOURCE_LOCK:
+        m = plan.read_json(_manifest_path(root, index))
+        source = plan.stamp(found[index])
+        if not m.get("source") or not source or m.get("source") == source:
+            return False
+        shutil.rmtree(plan.clip_dir(root, index), ignore_errors=True)
+    _LOG.info("%s: clip %d has a new low-res take: its old upscale was "
+              "deleted", PREFIX, index)
+    return True
 
 
 def redo_clip(chain_folder, clip_index, output_folder=""):
@@ -672,26 +861,192 @@ def _report(node, clip, clips, stage):
         pass
 
 
+# ===========================================================================
+# what each clip recorded: conditioning and LoRAs (clip_record.py)
+# ===========================================================================
+
+def _cond_tensors(path):
+    """The conditioning entries of a clip's file, copied off the file."""
+    data = _st_load(path)
+    try:
+        return {k: v.clone() for k, v in data.items()
+                if k.startswith(clip_record.COND_PREFIX)}
+    finally:
+        del data
+
+
+def _clip_record(path):
+    """What a clip carries: {"conditioning": the conditioning or None,
+    "loras": the recorded LoRA entries or None when not recorded,
+    "problem": why its LoRAs could not be recorded, or None}."""
+    try:
+        labels = plan.latent_labels(path)
+    except (OSError, ValueError):
+        labels = {}
+    has_cond, loras, problem = clip_record.read_record(labels)
+    cond = None
+    if has_cond:
+        cond = clip_record.unpack_conditioning(
+            _cond_tensors(path), labels[clip_record.COND_LABEL])
+    return {"conditioning": cond, "loras": loras, "problem": problem}
+
+
+def _uses_clip_loras(record, lora_source):
+    """True when this clip is refined with the LoRAs it recorded."""
+    if lora_source != clip_record.FROM_CLIP or record is None:
+        return False
+    return record["loras"] is not None or bool(record["problem"])
+
+
+def _model_key(model, record, lora_source):
+    """The refine's model, for the clip's settings. With the clip's LoRAs
+    that is the wired model without its LoRAs, plus the clip's list, so
+    nothing is loaded just to check whether a clip is current."""
+    if not _uses_clip_loras(record, lora_source) or record["problem"]:
+        return _model_id(model)
+    base, _ = clip_record.strip_loras(model)
+    # the wired LoRAs are gone from the copy but can still be written into
+    # its weights while the wired model is loaded, so leave those weights
+    # out too
+    return plan.fingerprint({"base": _model_id(
+                                 base, skip=getattr(model, "patches", None)),
+                             "loras": record["loras"]})
+
+
+def _dense_join(model, head_frames):
+    """With H3 Sparse Hold on the model, the model to refine this clip
+    with: its dense join set from this clip's own held frames (none for a
+    clip with no head), keeping Sparse Hold's dense_after. Sparse Hold's
+    own hold_frames comes from the low-res run, which is not the clip being
+    upscaled. Without Sparse Hold, the model as it is."""
+    options = (getattr(model, "model_options", None) or {}).get(
+        "transformer_options") or {}
+    if "h3_motion_context_dense_after" not in options:
+        return model
+    from . import sparse_hold
+    after = int(options[sparse_hold.AFTER_KEY])
+    steps = sparse_hold.join_steps(int(head_frames), after)
+    if options.get(sparse_hold.OPTION_KEY) == steps:
+        return model
+    m = model.clone()
+    m.model_options.setdefault("transformer_options", {})[
+        sparse_hold.OPTION_KEY] = steps
+    if steps:
+        _LOG.info("%s: Sparse Hold: the %d held frames and %d after them run "
+                  "dense", PREFIX, int(head_frames), after)
+    else:
+        _LOG.info("%s: Sparse Hold: no held frames, plain sparse", PREFIX)
+    return m
+
+
+def _model_for_clip(model, record, lora_source, index):
+    """The model the refine runs: the wired one, or, with LoRAs from the
+    clip, a copy with its LoRAs swapped for the clip's."""
+    if not _uses_clip_loras(record, lora_source):
+        return model
+    label = "clip %d" % index
+    if record["problem"]:
+        raise ValueError(
+            "%s: %s's LoRAs could not be recorded when it was made (%s). Set "
+            "LoRAs to 'from the wire' and wire them, or remake the clip."
+            % (PREFIX, label, record["problem"]))
+    base, removed = clip_record.strip_loras(model)
+    patched = clip_record.apply_loras(
+        base, record["loras"],
+        lambda name: folder_paths.get_full_path("loras", name), label)
+    _LOG.info("%s: %s: %s, applied the clip's: %s", PREFIX, label,
+              "removed the LoRAs on the wired model" if removed
+              else "the wired model has no LoRAs",
+              clip_record.lora_text([(e["name"], e["strength"])
+                                     for e in record["loras"]]) or "none")
+    return patched
+
+
+def _record_summary(found, index):
+    """What the panel says the selected clip carries, from its file header
+    alone: {"clip", "conditioning": bool, "loras": text, or None when not
+    recorded, "problem"}."""
+    if index not in found:
+        return None
+    try:
+        labels = plan.latent_labels(found[index])
+    except (OSError, ValueError):
+        return None
+    has_cond, loras, problem = clip_record.read_record(labels)
+    return {"clip": index, "conditioning": has_cond,
+            "loras": None if loras is None else
+            clip_record.lora_text([(e["name"], e["strength"])
+                                   for e in loras]),
+            "problem": problem,
+            "protection": _protection_summary(labels, index)}
+
+
+def _protection_summary(labels, index):
+    """What the panel says about the clip's saved upscale protection
+    settings: None when it saved none, else {"by": the node's name,
+    "problem": why it cannot be read, or None}. The upscale workflow's
+    node decides what is done with them."""
+    record, problem = clip_record.read_guard(labels)
+    if record is None and problem is None:
+        return None
+    if problem:
+        return {"by": None, "problem": problem}
+    return {"by": _guard_name(record["class"]), "problem": None}
+
+
+def _asked(kwargs):
+    """True when this run is meant to upscale: the panel queued it, or it
+    follows Save Latent with Follow on. The same rule run() applies."""
+    if kwargs.get("run_upscale"):
+        return True
+    latent_path = kwargs.get("latent_path")
+    return bool(latent_path and _looks_like_latent(latent_path)
+                and kwargs.get("follow_save_latent", True))
+
+
+def _records_conditioning(kwargs):
+    """True when the clip the node is about to run recorded its
+    conditioning, read from its file header alone. Anything unclear: False,
+    so the conditioning is asked for as before."""
+    try:
+        latent_path = kwargs.get("latent_path")
+        if latent_path and _looks_like_latent(latent_path) \
+                and kwargs.get("follow_save_latent", True):
+            path = _under_output(latent_path)
+        else:
+            low, _ = _chain_paths(kwargs.get("chain_folder") or "",
+                                  kwargs.get("output_folder") or "")
+            _, found = plan.chain_kind(low)
+            path = found.get(int(kwargs.get("clip_index") or 1))
+        if not path:
+            return False
+        return clip_record.COND_LABEL in plan.latent_labels(path)
+    except Exception:
+        return False
+
+
 # Model fingerprint: this many weight tensors, first MODEL_HEAD values each.
 MODEL_SAMPLES = 8
 MODEL_HEAD = 4096
 
 
-def _model_id(model):
+def _model_id(model, skip=None):
     """Which model the refine runs: a few base weights plus any LoRAs.
 
     Only weights no LoRA touches are sampled. ComfyUI writes a LoRA into
     its weights when the model loads, so a patched weight reads one way
     before loading and another after, and would make a finished clip look
     out of date for no reason. LoRAs count through their own list instead:
-    which weights, how strong, and their content.
+    which weights, how strong, and their content. skip: more weight names
+    to leave out (the wired model's LoRAs, when they were taken off).
     """
     inner = getattr(model, "model", None)
     if inner is None or not hasattr(inner, "state_dict"):
         return plan.fingerprint(model)
     patches = getattr(model, "patches", None) or {}
     weights = inner.state_dict()
-    keys = sorted(k for k in weights if k not in patches)
+    skip = skip or {}
+    keys = sorted(k for k in weights if k not in patches and k not in skip)
     if len(keys) > MODEL_SAMPLES:
         keys = [keys[round(i * (len(keys) - 1) / (MODEL_SAMPLES - 1))]
                 for i in range(MODEL_SAMPLES)]
@@ -951,10 +1306,12 @@ def _lead_in(root, index, video, overlap_steps, drop_steps=0):
 
 
 def _decode_clip(vae, root, index, video, frames_dir, overlap_steps,
-                 drop_steps=0):
+                 drop_steps=0, lead=True):
     """Decode a clip to PNG frames on disk, with the lead-in for every clip
-    after the first. Returns (frames written, lead-in used)."""
-    lead = _lead_in(root, index, video, overlap_steps, drop_steps)
+    after the first (lead False: none, for a separate clip). Returns
+    (frames written, lead-in used)."""
+    lead = _lead_in(root, index, video, overlap_steps, drop_steps) \
+        if lead else None
     frames = _decode_video_to_disk(vae, video, frames_dir, 0, lead=lead)
     return frames, lead is not None
 
@@ -962,6 +1319,25 @@ def _decode_clip(vae, root, index, video, frames_dir, overlap_steps,
 # How a clip's head is joined to the clip before it. A clip refined with
 # another method shows as out of date, so changing this redoes the joins.
 HEAD_METHOD = "masked-held"
+# H3MC-HOOK: another pack's guard for the held head during the refine, for
+# example Geiru Motion Context Adapter (Roycho's Geiru Context Suite). Any
+# node class with this classmethod offers it (the badge):
+#
+#     h3mc_upscale_guard(settings, recorded=None) -> protection, or None
+#
+# settings are the node's settings by name, as they are in this upscale
+# run. recorded is what the same node saved with the clip during the
+# low-res pass (Save Latent stores its upscale_guard note, see
+# nodes.UPSCALE_GUARD), or None for a clip made without it. The node
+# decides how the two combine. The protection has active, source_clip,
+# key() and for_upscale(source clip's upscaled video, clip index), which
+# returns the guard refine_tiled calls (chain_upscale.py).
+#
+# The node has to be in the upscale run: wired or not, handed over by the
+# panel, or in a whole-workflow or API run. With none there, nothing is
+# protected, whatever the clips recorded. Nothing is wired, and no other
+# pack's node is named here.
+UPSCALE_BADGE = "h3mc_upscale_guard"
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
 
 # Geiru Context's drop_last: the low-res chain held the previous clip's
@@ -994,6 +1370,169 @@ def previous_head(previous, overlap_steps, drop_steps=0):
             "position %d, not 0, so they cannot be held where they belong."
             % (PREFIX, steps, start % 5 if start >= 0 else -1))
     return previous[:1, :, start:start + steps].clone()
+
+
+def _node_classes():
+    """ComfyUI's node classes and display names, or empty outside
+    ComfyUI."""
+    try:
+        import nodes as comfy_nodes
+        return (comfy_nodes.NODE_CLASS_MAPPINGS,
+                comfy_nodes.NODE_DISPLAY_NAME_MAPPINGS)
+    except Exception:
+        return {}, {}
+
+
+def _guard_class(name):
+    """The node class called `name` when it has the badge, or None."""
+    cls = _node_classes()[0].get(name)
+    if cls is None or not callable(getattr(cls, UPSCALE_BADGE, None)):
+        return None
+    return cls
+
+
+def _guard_name(name):
+    """A node class's name as ComfyUI shows it."""
+    return _node_classes()[1].get(name) or name
+
+
+def _recorded_settings(path, index):
+    """(node class, settings) the clip saved with it during the low-res
+    pass, or (None, None) when it saved none. A damaged record stops the
+    run."""
+    try:
+        labels = plan.latent_labels(path)
+    except (OSError, ValueError):
+        return None, None
+    record, problem = clip_record.read_guard(labels)
+    if problem:
+        raise ValueError("%s: clip %d: %s. Remake the clip." % (
+            PREFIX, index, problem))
+    if record is None:
+        return None, None
+    return record["class"], dict(record["settings"])
+
+
+def _call_badge(cls, name, settings, recorded):
+    """The node's protection for one clip. A node whose badge does not
+    take the clip's record yet stops the run, naming it."""
+    badge = getattr(cls, UPSCALE_BADGE)
+    try:
+        import inspect
+        takes = "recorded" in inspect.signature(badge).parameters
+    except (TypeError, ValueError):
+        takes = True
+    if not takes:
+        raise ValueError(
+            "%s: %s offers upscale protection the older way, without the "
+            "clip's saved settings. Update that pack, or bypass the node."
+            % (PREFIX, _guard_name(name)))
+    return badge(settings, recorded=recorded)
+
+
+def _is_link(value):
+    return isinstance(value, (list, tuple)) and len(value) == 2 \
+        and isinstance(value[1], int)
+
+
+# The panel queues only Chain Upscale and the nodes that feed it, so a
+# protecting node elsewhere in the workflow is not in its run. The panel
+# hands such nodes' settings over on Chain Upscale's own entry in the run,
+# under this name, as JSON text: [{"id", "class_type", "inputs"}]. They are
+# never run, only read.
+PANEL_GUARDS = "h3mc_guards"
+
+
+def _guard_nodes(graph, unique_id=None):
+    """(node id, node entry) for every node in the run, plus the protecting
+    nodes the panel handed over on Chain Upscale's entry."""
+    nodes = sorted((graph or {}).items())
+    own = (graph or {}).get(str(unique_id)) if unique_id is not None \
+        else None
+    text = ((own or {}).get("inputs") or {}).get(PANEL_GUARDS)
+    if isinstance(text, str) and text:
+        try:
+            handed = json.loads(text)
+        except ValueError:
+            raise ValueError("%s: the panel's list of protecting nodes is "
+                             "damaged. Reload the page and run again."
+                             % PREFIX)
+        for entry in handed if isinstance(handed, list) else []:
+            if isinstance(entry, dict):
+                nodes.append((str(entry.get("id")), entry))
+    return nodes
+
+
+def guard_classes():
+    """Installed node classes that offer upscale protection, for the
+    panel."""
+    return sorted(name for name in _node_classes()[0]
+                  if _guard_class(name) is not None)
+
+
+def _clip_protection(path, index, graph, unique_id=None):
+    """Clip `index`'s upscale protection, or None. Only a node with the
+    badge in this run protects: the run itself (bypassed and muted nodes
+    are already left out of it, and API runs are covered) or the nodes the
+    panel handed over. It gets its settings as they are now, by name (one
+    wired from another node is left out), and the clip's saved settings
+    when the same node saved them. Two nodes protecting at once stop the
+    run."""
+    saved_by, saved = _recorded_settings(path, index)
+    offered = []
+    for node_id, spec in _guard_nodes(graph, unique_id):
+        name = (spec or {}).get("class_type")
+        cls = _guard_class(name) if name else None
+        if cls is None:
+            continue
+        settings = {k: v for k, v in (spec.get("inputs") or {}).items()
+                    if not _is_link(v)}
+        protection = _call_badge(cls, name, settings,
+                                 saved if saved_by == name else None)
+        if protection is not None:
+            offered.append((node_id, name, protection))
+    if len(offered) > 1:
+        raise ValueError(
+            "%s: more than one node in this workflow offers to protect the "
+            "upscale (%s). Keep one, or bypass the others." % (
+                PREFIX, ", ".join("%s, node %s" % (_guard_name(n), i)
+                                  for i, n, _ in offered)))
+    if not offered:
+        return None
+    node_id, name, protection = offered[0]
+    _LOG.info("%s: clip %d: upscale protection from %s (node %s)%s", PREFIX,
+              index, _guard_name(name), node_id,
+              ", with the settings the clip saved" if saved_by == name
+              else "")
+    return protection
+
+
+def _protection_key(protection, index):
+    """What the protection changes about clip `index`'s refine, for the
+    clip's settings record, or None when it changes nothing: none, switched
+    off, or the clip is the source clip or before it."""
+    if protection is None or not getattr(protection, "active", False):
+        return None
+    if int(index) <= int(protection.source_clip):
+        return None
+    return protection.key()
+
+
+def _protection_guard(protection, root, index):
+    """The guard refine_tiled calls for clip `index`, or None. The source
+    clip's finished upscale is read from this upscale folder and handed to
+    the protection, so nothing has to be wired or typed for it."""
+    if _protection_key(protection, index) is None:
+        return None
+    source = int(protection.source_clip)
+    path = plan.clip_latent(root, source)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            "%s: this clip's upscale protection works from clip %d's "
+            "upscale, which is not made yet. Upscale clip %d first, then "
+            "clip %d again." % (PREFIX, source, source, index))
+    video, _ = _load_av(path)
+    return protection.for_upscale(video, index)
 
 
 def _held_window(previous, drop_steps):
@@ -1063,12 +1602,6 @@ class MiniMaxH3ChainUpscale:
                     "lazy": True,
                     "tooltip": "The H3 model, for the refine. Not used when "
                                "Refine is off."}),
-                "conditioning": ("CONDITIONING", {
-                    "lazy": True,
-                    "tooltip": "Plain Reference to Video conditioning, the "
-                               "same as the low-res pass. Not the Motion "
-                               "Context output. Use H3 Chain Prompt so each "
-                               "clip gets its own prompt."}),
                 "vae": ("VAE", {
                     "tooltip": "The H3 video VAE. The standard one fits large "
                                "upscales on small cards."}),
@@ -1103,7 +1636,9 @@ class MiniMaxH3ChainUpscale:
                     "default": "2x",
                     "tooltip": "How much bigger. Rounds to the nearest 32 "
                                "pixels. Every clip in a chain must use the "
-                               "same scale."}),
+                               "same scale. 1x keeps the size and skips the "
+                               "upscale model: only the refine and the "
+                               "frame rate are applied."}),
                 "custom_scale": ("FLOAT", {
                     "default": 2.0, "min": plan.CUSTOM_MIN,
                     "max": plan.CUSTOM_MAX, "step": 0.05,
@@ -1207,8 +1742,56 @@ class MiniMaxH3ChainUpscale:
                                "as ones made with Roycho's Geiru Context: 17 "
                                "if the chain used drop_last 17, off "
                                "otherwise."}),
+                "frame_rate": (list(frame_smooth.RATES), {
+                    "default": "24",
+                    "tooltip": "24: H3's own frames. 48: a frame interpolation "
+                               "model draws a frame between each pair, for "
+                               "smoother motion. Same length, same sound. "
+                               "Changing it re-encodes the clips; nothing is "
+                               "upscaled again."}),
+                "smooth_model": (frame_smooth.model_list(), {
+                    "tooltip": "48 fps only. The RIFE or FILM model that draws "
+                               "the in-between frames, from "
+                               "models/frame_interpolation."}),
+                "lora_source": (list(clip_record.LORA_SOURCES), {
+                    "default": clip_record.FROM_CLIP,
+                    "tooltip": "from the clip: each clip is refined with the "
+                               "LoRAs and strengths it was made with, read "
+                               "from its file. Any LoRAs on the model wire "
+                               "are left out. from the wire: the wired model "
+                               "is used as it is. Clips that recorded no "
+                               "LoRAs always use the wired model."}),
+                "run_upscale": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Set by the panel on its own runs. Leave it "
+                               "off: a run of the whole workflow then never "
+                               "upscales unless this node follows Save "
+                               "Latent. Tools that queue through ComfyUI's "
+                               "API set it on."}),
+                "joins": (list(plan.JOINS), {
+                    "default": plan.CHAINED,
+                    "tooltip": "chained: each clip carries on from the one "
+                               "before it, and the upscale joins them "
+                               "seamlessly. separate: clips made on their "
+                               "own (Save Latent with no pin) are each "
+                               "upscaled alone, and the movie puts them end "
+                               "to end with hard cuts."}),
+                "save_copies": ("BOOLEAN", {
+                    "default": False, "label_on": "on", "label_off": "off",
+                    "tooltip": "On: every clip video and movie this node "
+                               "makes is also copied to output/video with "
+                               "a numbered name, so later runs never "
+                               "overwrite it."}),
             },
             "optional": {
+                "conditioning": ("CONDITIONING", {
+                    "lazy": True,
+                    "tooltip": "Only for clips that did not record their own "
+                               "(Save Latent's conditioning input). Plain "
+                               "Reference to Video conditioning, the same as "
+                               "the low-res pass, not the Motion Context "
+                               "output. Use H3 Chain Prompt so each clip "
+                               "gets its own prompt."}),
                 "audio_vae": ("VAE", {
                     "tooltip": "The H3 audio VAE. Needed for chain audio."}),
                 "soundtrack": ("AUDIO", {
@@ -1222,7 +1805,9 @@ class MiniMaxH3ChainUpscale:
                                "clip is then upscaled right after it is "
                                "saved."}),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            # H3MC-HOOK: graph is the run's own list of nodes, read only to
+            # find a node offering upscale protection (see UPSCALE_BADGE)
+            "hidden": {"unique_id": "UNIQUE_ID", "graph": "PROMPT"},
         }
 
     RETURN_TYPES = ("STRING", "VIDEO")
@@ -1241,29 +1826,47 @@ class MiniMaxH3ChainUpscale:
         "movie.")
 
     @classmethod
+    def VALIDATE_INPUTS(cls, smooth_model):
+        # smooth_model is only used at 48 fps, where frame_smooth.check_model
+        # refuses a missing model by name. Without this, ComfyUI rejects a
+        # workflow saved with a model this machine does not have, even at
+        # 24 fps where it is never used.
+        return True
+
+    @classmethod
     def IS_CHANGED(cls, **kwargs):
         # the work depends on files on disk, which the node checks itself
         return float("NaN")
 
     def check_lazy_status(self, refine=True, make_movie=False, model=None,
-                          conditioning=None, **kwargs):
-        if not refine or make_movie:
+                          **kwargs):
+        if not refine or make_movie or not _asked(kwargs):
             return []
-        return [name for name, value in (("model", model),
-                                         ("conditioning", conditioning))
-                if value is None]
+        need = ["model"] if model is None else []
+        # the conditioning, and the text encoder behind it, only when it is
+        # wired at all, and the clip about to run did not record its own.
+        # ComfyUI hands this check an input that is wired but not worked
+        # out yet as None, and leaves out one that is not wired; asking for
+        # one that is not wired stops the run with ComfyUI's own error, so
+        # run() says what is missing instead.
+        if "conditioning" in kwargs and kwargs["conditioning"] is None \
+                and not _records_conditioning(kwargs):
+            need.append("conditioning")
+        return need
 
     def run(self, vae, chain_folder, output_folder, clip_index, pin_length,
             upscale_model, scale, custom_scale, refine, make_video, sound,
             codec, crf, encoder_speed, audio_kbps, keep_frames, gpu_encode,
             make_movie,
             token_budget, tile_overlap, min_tile_size, blend_curve,
-            geiru_drop_last="off", sampler_name="euler",
+            geiru_drop_last="off", frame_rate="24",
+            smooth_model=frame_smooth.DEFAULT_MODEL, sampler_name="euler",
             start_noise=START_NOISE_DEFAULT,
             upscale_steps=UPSCALE_STEPS_DEFAULT, follow_save_latent=True,
-            model=None, conditioning=None,
+            lora_source=clip_record.FROM_CLIP, run_upscale=False,
+            joins=plan.CHAINED, save_copies=False, model=None, conditioning=None,
             audio_vae=None, soundtrack=None, latent_path=None,
-            unique_id=None):
+            unique_id=None, graph=None):
         from comfy_api.input_impl import VideoFromFile
 
         if latent_path and not _looks_like_latent(latent_path):
@@ -1282,6 +1885,15 @@ class MiniMaxH3ChainUpscale:
                       "to upscale.", PREFIX)
             return {"ui": {"text": ["Follow Save Latent is off: nothing "
                                     "upscaled."]},
+                    "result": ("", None)}
+        if not latent_path and not run_upscale:
+            # queued with the rest of the workflow (a Chain node run, or
+            # ComfyUI's Run button), not by the panel and not following
+            # Save Latent: nobody asked for an upscale
+            _LOG.info("%s: not asked to upscale, skipped. Use the panel's "
+                      "buttons, or wire Save Latent's latent_path in and turn "
+                      "Follow on.", PREFIX)
+            return {"ui": {"text": ["Not asked to upscale: skipped."]},
                     "result": ("", None)}
         if latent_path and not make_movie:
             # following Save Latent in the same run: the clip just saved
@@ -1303,10 +1915,16 @@ class MiniMaxH3ChainUpscale:
             raise ValueError(
                 "%s: the chain in %s has clips 1 to %d, no clip %d."
                 % (PREFIX, low, n, index))
+        separate = joins == plan.SEPARATE
         # the pin recorded in the chain wins; pin_length is the fallback
-        # for chains saved without one
-        recorded, problem = plan.chain_pin(kind, found, n)
+        # for chains saved without one. Separate clips share no pin.
+        recorded, problem = (None, None) if separate else plan.chain_pin(
+            kind, found, n)
         if problem:
+            alone = plan.unchained_clips(kind, found, n)
+            if alone:
+                problem += (" Or, if the clips were made on their own, set "
+                            "Joins to separate to upscale each one alone.")
             raise ValueError("%s: %s" % (PREFIX, problem))
         overlap = recorded if recorded is not None else int(pin_length)
         if recorded is not None and recorded != int(pin_length):
@@ -1319,10 +1937,12 @@ class MiniMaxH3ChainUpscale:
                              % PREFIX)
         # the same for the Geiru drop: the chain's record wins, the
         # geiru_drop_last setting is the fallback
-        recorded_drop, problem = plan.chain_drop(found, n)
+        recorded_drop, problem = (0, None) if separate else plan.chain_drop(
+            found, n)
         if problem:
             raise ValueError("%s: %s" % (PREFIX, problem))
-        setting_drop = GEIRU_DROP.get(str(geiru_drop_last), 0)
+        setting_drop = 0 if separate else GEIRU_DROP.get(
+            str(geiru_drop_last), 0)
         drop = recorded_drop if recorded_drop is not None else setting_drop
         if recorded_drop is not None and recorded_drop != setting_drop:
             _LOG.info("%s: using the Geiru drop recorded in the chain (%s), "
@@ -1339,11 +1959,23 @@ class MiniMaxH3ChainUpscale:
             raise ValueError(
                 "%s: sound is chain audio but audio_vae is not wired. Wire "
                 "the H3 audio VAE, or set sound to silent." % PREFIX)
+        clip_rec = _clip_record(found[index]) if refine and not make_movie \
+            else None
         if refine and not make_movie:
-            if model is None or conditioning is None:
+            if model is None:
                 raise ValueError(
-                    "%s: refine is on, so model and conditioning need "
-                    "wiring. Or turn refine off." % PREFIX)
+                    "%s: refine is on, so model needs wiring. Or turn refine "
+                    "off." % PREFIX)
+            if clip_rec["conditioning"] is not None:
+                conditioning = clip_rec["conditioning"]
+                _LOG.info("%s: clip %d is refined with the conditioning it "
+                          "recorded", PREFIX, index)
+            elif conditioning is None:
+                raise ValueError(
+                    "%s: clip %d did not record its conditioning, so it "
+                    "needs conditioning wired. Or turn refine off. Clips made "
+                    "with Save Latent's conditioning input wired carry their "
+                    "own." % (PREFIX, index))
         sampler = sigmas = None
         if refine and not make_movie:
             sampler = _build_sampler(sampler_name)
@@ -1359,6 +1991,10 @@ class MiniMaxH3ChainUpscale:
             raise ValueError("%s: CRF must be 0 to 51, with a listed Speed "
                              "and Audio." % PREFIX)
         crf, audio_kbps = int(crf), int(audio_kbps)
+        mult = frame_smooth.multiplier(frame_rate)
+        rate_key = rate_fields(frame_rate, smooth_model)
+        if mult > 1 and (make_video or make_movie):
+            frame_smooth.check_model(smooth_model)
 
         os.makedirs(root, exist_ok=True)
         record_path, record = _chain_record(root, low)
@@ -1371,7 +2007,8 @@ class MiniMaxH3ChainUpscale:
             def report_movie(stage):
                 _report(unique_id, n, n, stage)
             stale = [i for i in range(1, n + 1)
-                     if _clip_state(root, found, i)[0] == "stale"]
+                     if _clip_state(root, found, i,
+                                    separate=separate)[0] == "stale"]
             if stale:
                 raise ValueError(
                     "%s: the movie cannot be made yet. Clips out of date, "
@@ -1380,7 +2017,11 @@ class MiniMaxH3ChainUpscale:
             movie = self._join(root, record_path, n, overlap, vae, audio_vae,
                                sound, soundtrack, codec, encode, crf,
                                encoder_speed, audio_kbps, keep_frames,
-                               gpu_encode, report_movie, drop)
+                               gpu_encode, report_movie, drop, rate_key,
+                               separate)
+            if save_copies:
+                saved, _ = keep_copy(low, root, "movie")
+                _LOG.info("%s: movie copied to %s", PREFIX, saved)
             report_movie("done")
             return {"ui": {"text": [movie]},
                     "result": (movie, VideoFromFile(movie))}
@@ -1391,12 +2032,24 @@ class MiniMaxH3ChainUpscale:
             "refine": bool(refine), "seed": seed,
         }
         start = 0
+        # a separate clip is upscaled as if it were the first: nothing from
+        # the clip before it is read
+        joined = index > 1 and not separate
+        # another pack's protection for this clip's refine (UPSCALE_BADGE)
+        protection = None
+        if index > 1 and separate:
+            # made alone: a clip made joined to the one before it, or the
+            # other way round, is out of date
+            settings["joins"] = plan.SEPARATE
+        if scale_f == plan.SAME_SIZE:
+            # the upscaler is not used, so changing it changes nothing
+            settings["upscale_model"] = None
         if refine:
             # where this clip sits on the chain timeline, from the real
             # length of every clip before it, so clips of mixed lengths
             # still share noise across each overlap
             try:
-                start = plan.timeline_start(
+                start = 0 if separate else plan.timeline_start(
                     [plan.latent_video_steps(found[k])
                      for k in range(1, index)], overlap_steps, drop_steps)
             except (OSError, ValueError) as error:
@@ -1411,14 +2064,21 @@ class MiniMaxH3ChainUpscale:
                 "timeline_start": start,
                 # a different model, LoRA, sampler, prompt or reference
                 # changes the refine, so the clip is made again
-                "model": _model_id(model),
+                "model": _model_key(model, clip_rec, lora_source),
                 "sampler": _sampler_id(sampler),
                 "conditioning": plan.fingerprint(conditioning),
             })
-            if index > 1:
+            if joined:
                 # refined with the clip before it pinned in the
                 # conditioning; clips refined any other way are out of date
                 settings["head"] = HEAD_METHOD
+                protection = _clip_protection(found[index], index, graph,
+                                              unique_id)
+                wanted = _protection_key(protection, index)
+                if wanted is not None:
+                    # a clip refined with different protection settings,
+                    # or none, is out of date
+                    settings["protection"] = wanted
                 if drop:
                     # held from a different place in the previous clip
                     settings["geiru_drop_last"] = drop
@@ -1428,13 +2088,14 @@ class MiniMaxH3ChainUpscale:
         if drop:
             # the keyframe for the movie's cut moves with it
             mp4_key["geiru_drop_last"] = drop
+        mp4_key.update(rate_key)
 
         cdir = plan.clip_dir(root, index)
         os.makedirs(cdir, exist_ok=True)
         manifest_path = _manifest_path(root, index)
         manifest = plan.read_json(manifest_path)
         source = plan.stamp(found[index])
-        prev_latent = plan.clip_latent(root, index - 1) if index > 1 else None
+        prev_latent = plan.clip_latent(root, index - 1) if joined else None
         previous = plan.stamp(prev_latent) if prev_latent else None
         latent_path = plan.clip_latent(root, index)
         frames_dir = _frames_dir(root, index)
@@ -1443,23 +2104,31 @@ class MiniMaxH3ChainUpscale:
         def report(stage):
             _report(unique_id, index, n, stage)
 
-        if plan.latent_valid(manifest, settings, source, previous) \
-                and os.path.isfile(latent_path):
+        with _SOURCE_LOCK:
+            manifest = plan.read_json(manifest_path)
+            reuse = plan.latent_valid(manifest, settings, source, previous) \
+                and os.path.isfile(latent_path)
+            if not reuse:
+                os.makedirs(plan.clip_dir(root, index), exist_ok=True)
+                shutil.rmtree(frames_dir, ignore_errors=True)
+                for stale in (plan.clip_video(root, index), mp4_path,
+                              latent_path):
+                    if os.path.isfile(stale):
+                        os.remove(stale)
+                manifest = {}
+                plan.write_json(manifest_path, manifest)
+        if reuse:
             report("upscale already done, reusing it")
             video, audio = _load_av(latent_path)
         else:
-            shutil.rmtree(frames_dir, ignore_errors=True)
-            for stale in (plan.clip_video(root, index), mp4_path,
-                          latent_path):
-                if os.path.isfile(stale):
-                    os.remove(stale)
-            manifest = {}
-            plan.write_json(manifest_path, manifest)
-
             report("loading the source clip")
             video, audio = _load_av(found[index])
-            report("upscaling %s" % scale)
-            video = upscale_video(video, upscale_model, scale_f)
+            if scale_f == plan.SAME_SIZE:
+                _LOG.info("%s: 1x: the clip keeps its size, the upscale "
+                          "model is skipped", PREFIX)
+            else:
+                report("upscaling %s" % scale)
+                video = upscale_video(video, upscale_model, scale_f)
             p_vid = None
             if previous is not None:
                 p_vid, _ = _load_av(prev_latent)
@@ -1476,10 +2145,22 @@ class MiniMaxH3ChainUpscale:
                 if p_vid is not None:
                     head = previous_head(p_vid, overlap_steps, drop_steps)
                     cond = drop_head_keyframes(conditioning, overlap_steps)
+                # H3MC-HOOK: the guard is handed to refine_tiled as
+                # protection=, and the "protection" entry in `settings`
+                # above makes a clip refined with different protection get
+                # remade.
+                guard = None
+                if head is not None:
+                    guard = _protection_guard(protection, root, index)
                 video = refine_tiled(
-                    model, cond, sampler, sigmas, video, audio,
+                    _dense_join(
+                        _model_for_clip(model, clip_rec, lora_source, index),
+                        overlap + drop if head is not None else 0),
+                    cond, sampler, sigmas, video, audio,
                     seed, index, start, overlap_steps, token_budget,
-                    tile_overlap, min_tile_size, held=head)
+                    tile_overlap, min_tile_size, held=head,
+                    protection=guard)
+                del guard
                 del cond, head
             blended = False
             if p_vid is not None and refine:
@@ -1499,7 +2180,7 @@ class MiniMaxH3ChainUpscale:
                 _LOG.info("%s: head faded from clip %d over %d frames: %s",
                           PREFIX, index - 1, overlap,
                           " ".join("%.2f" % x for x in weights))
-            elif index > 1:
+            elif joined:
                 _LOG.warning(
                     "%s: clip %d has not been upscaled, so clip %d's head "
                     "is not faded into it. Upscale clip %d, then this clip "
@@ -1512,9 +2193,12 @@ class MiniMaxH3ChainUpscale:
                     found[index]).items() if k in plan.CARRIED_LABELS}
             except (OSError, ValueError):
                 carried = {}
-            _write_safetensors(latent_path, {
-                "video": video.cpu().contiguous(),
-                "audio": audio.cpu().contiguous()}, carried)
+            tensors = {"video": video.cpu().contiguous(),
+                       "audio": audio.cpu().contiguous()}
+            if clip_record.COND_LABEL in carried:
+                # the clip's conditioning travels on, for a second pass
+                tensors.update(_cond_tensors(found[index]))
+            _write_safetensors(latent_path, tensors, carried)
             manifest = {
                 "latent_done": True, "settings": settings, "source": source,
                 "previous": previous, "blended": blended,
@@ -1528,7 +2212,7 @@ class MiniMaxH3ChainUpscale:
             return {"ui": {"text": [latent_path]},
                     "result": (latent_path, None)}
 
-        cold = index > 1 and manifest.get("decode") not in DECODE_OK
+        cold = joined and manifest.get("decode") not in DECODE_OK
         if cold:
             # frames decoded before the lead-in are brighter at the start
             shutil.rmtree(frames_dir, ignore_errors=True)
@@ -1542,7 +2226,7 @@ class MiniMaxH3ChainUpscale:
             os.makedirs(frames_dir, exist_ok=True)
             frames, led = _decode_clip(
                 vae, root, index, video, frames_dir, overlap_steps,
-                drop_steps)
+                drop_steps, lead=joined)
             if led:
                 _LOG.info("%s: clip %d decoded with clip %d's last steps "
                           "before the overlap as a lead-in", PREFIX, index,
@@ -1552,18 +2236,41 @@ class MiniMaxH3ChainUpscale:
             if sound == "chain audio":
                 decoded, rate = _decode_audio(audio_vae, audio, 0, frames)
                 wave = decoded.numpy()
-            report("writing the clip video")
+            report("writing the clip video" if mult == 1 else
+                   "writing the clip video at 48 fps")
             old = plan.clip_video(root, index)
             info = {}
             # a keyframe where the movie will cut this clip, so the movie
-            # can copy the clip's video instead of decoding it again
+            # can copy the clip's video instead of decoding it again. At
+            # 48 fps the frame before the cut is followed by the made-up
+            # frame between it and the next clip's first frame, which this
+            # clip already holds: its frame at the cut is the next clip's
+            # head. So the cut is simply twice as far in.
             cut_at = int(frames) - overlap - drop
-            keys = [cut_at] if cut_at > 0 else []
-            write_mp4(lambda: (_frame_path(frames_dir, i)
-                               for i in range(frames)),
-                      wave, rate, mp4_path, encoder, crf, preset,
-                      PIXEL_FORMAT, audio_kbps, gpu=gpu_encode, info=info,
-                      keyframes=keys)
+            keys = [cut_at * mult] if cut_at > 0 else []
+            if separate:
+                # put end to end in the movie, so it ends on a keyframe:
+                # the movie can then copy all of it
+                cut_at = None
+                keys = [int(frames) * mult - 1]
+
+            def clip_frames():
+                paths = (_frame_path(frames_dir, i) for i in range(frames))
+                if mult == 1:
+                    return paths
+                return frame_smooth.smoothed(paths, smooth_model,
+                                             "clip %d" % index)
+            if mult > 1:
+                _LOG.info("%s: clip %d to 48 fps with %s: %d to %d frames",
+                          PREFIX, index, smooth_model, frames, frames * mult)
+            written = write_mp4(clip_frames, wave, rate, mp4_path, encoder,
+                                crf, preset, PIXEL_FORMAT, audio_kbps,
+                                gpu=gpu_encode, info=info, keyframes=keys,
+                                fps=plan.FPS * mult)
+            if written != frames * mult:
+                raise RuntimeError("%s: clip %d's video got %d frames, "
+                                   "expected %d." % (PREFIX, index, written,
+                                                     frames * mult))
             if os.path.normcase(old) != os.path.normcase(mp4_path) \
                     and os.path.isfile(old):
                 os.remove(old)      # the same clip in its old container
@@ -1573,14 +2280,19 @@ class MiniMaxH3ChainUpscale:
                              "encoder": info.get("encoder"),
                              "cut_at": cut_at,
                              "keyframes": keys,
+                             "fps": plan.FPS * mult,
                              # without a lead-in (nothing upscaled before
                              # it) it stays marked cold, to be decoded again
-                             "decode": (DECODE_METHOD if led or index == 1
-                                        else "cold")})
+                             "decode": (DECODE_METHOD
+                                        if led or not joined else "cold")})
             plan.write_json(manifest_path, manifest)
             if not keep_frames:
                 shutil.rmtree(frames_dir, ignore_errors=True)
         del video
+        if save_copies:
+            saved, fresh = keep_copy(low, root, index)
+            _LOG.info("%s: clip %d %s %s", PREFIX, index,
+                      "copied to" if fresh else "already saved as", saved)
 
         report("done")
         return {"ui": {"text": [mp4_path]},
@@ -1589,14 +2301,20 @@ class MiniMaxH3ChainUpscale:
     def _join(self, root, record_path, n, overlap, vae, audio_vae, sound,
               soundtrack, codec, encode, crf, preset, audio_kbps, keep_frames,
               gpu_encode, report,
-              drop=0):
+              drop=0, rate_key=None, separate=False):
         """Join every clip into one movie. Refuses, saying which clips and
-        why, when they are not all upscaled and current."""
+        why, when they are not all upscaled and current. rate_key is
+        rate_fields' record of the frame rate: empty for 24 fps. Separate
+        clips are put end to end whole, with hard cuts."""
+        rate_key = dict(rate_key or {})
+        mult = _rate_of(rate_key)
         manifests = [plan.read_json(_manifest_path(root, k))
                      for k in range(1, n + 1)]
         stamps = [plan.stamp(plan.clip_latent(root, k))
                   for k in range(1, n + 1)]
-        missing, unblended = plan.join_problems(manifests, stamps)
+        if separate:
+            overlap, drop = 0, 0
+        missing, unblended = plan.join_problems(manifests, stamps, separate)
         if missing or unblended:
             parts = []
             if missing:
@@ -1610,6 +2328,18 @@ class MiniMaxH3ChainUpscale:
                              % (PREFIX, "; ".join(parts)))
 
         frame_counts = [int(m["frames"]) for m in manifests]
+        if separate:
+            sizes = {}
+            for k in range(1, n + 1):
+                _, h, w = plan.latent_video_shape(plan.clip_latent(root, k))
+                sizes.setdefault((w * 16, h * 16), []).append(k)
+            if len(sizes) > 1:
+                raise ValueError(
+                    "%s: the movie cannot be made: the clips are different "
+                    "sizes (%s). One movie needs one size. Save each clip "
+                    "to output instead." % (PREFIX, "; ".join(
+                        "%dx%d: %s" % (w, h, _clips_text(ks))
+                        for (w, h), ks in sorted(sizes.items()))))
         encoder, ext = plan.CODECS[codec]
         movie_key = {
             "clips": stamps, "overlap": overlap, "codec": codec,
@@ -1618,6 +2348,9 @@ class MiniMaxH3ChainUpscale:
         }
         if drop:
             movie_key["geiru_drop_last"] = drop
+        if separate:
+            movie_key["joins"] = plan.SEPARATE
+        movie_key.update(rate_key)
         movie_path = _movie_path(root, ext)
         record = plan.read_json(record_path)
         made = dict(record.get("movie") or {})
@@ -1649,11 +2382,28 @@ class MiniMaxH3ChainUpscale:
                 decoded, rate = _decode_audio(audio_vae, audio, 0,
                                               frame_counts[k])
                 waves.append(decoded.numpy())
-            wave = plan.chain_soundtrack(waves, frame_counts, overlap, rate,
-                                         drop=drop)
+            wave = plan.separate_soundtrack(waves, frame_counts, rate) \
+                if separate else plan.chain_soundtrack(
+                    waves, frame_counts, overlap, rate, drop=drop)
 
         def frames():
-            for k in range(n):
+            if mult == 1:
+                return clip_frames()
+            if separate:
+                # each clip through the model on its own, the way its own
+                # video was made, so the cut between two clips stays hard
+                # (the copy path gives the same movie)
+                return (frame for k in range(n)
+                        for frame in frame_smooth.smoothed(
+                            clip_frames([k]), rate_key["smooth_model"],
+                            "movie, clip %d" % (k + 1)))
+            # one long run through the model, so the frame between each
+            # clip's last kept frame and the next clip's first is made too
+            return frame_smooth.smoothed(clip_frames(),
+                                         rate_key["smooth_model"], "movie")
+
+        def clip_frames(only=None):
+            for k in (range(n) if only is None else only):
                 index = k + 1
                 folder = _frames_dir(root, index)
                 if _saved_frames(folder, frame_counts[k]) < spans[k][1]:
@@ -1661,8 +2411,9 @@ class MiniMaxH3ChainUpscale:
                     os.makedirs(folder, exist_ok=True)
                     video, _ = _load_av(plan.clip_latent(root, index))
                     _decode_clip(vae, root, index, video, folder,
-                                 steps_for_frames(overlap),
-                                 geiru_drop_steps(drop))
+                                 steps_for_frames(overlap) or 0,
+                                 geiru_drop_steps(drop),
+                                 lead=not separate)
                     del video
                     mm.soft_empty_cache()
                 report("joining: clip %d of %d" % (index, n))
@@ -1680,15 +2431,20 @@ class MiniMaxH3ChainUpscale:
         old = _movie_path(root)
         info = {}
         written = None
-        problem = _copy_problem(root, manifests, codec, encode)
+        problem = _copy_problem(root, manifests, codec, encode, rate_key,
+                                separate)
         if problem is None:
             # quick: copy each clip's video between its cuts, no decoding
             report("joining: copying the clip videos")
             parts = [(plan.clip_video(root, k + 1), spans[k][0],
-                      spans[k][1] if k < n - 1 else None) for k in range(n)]
+                      spans[k][1] if k < n - 1 and not separate else None)
+                     for k in range(n)]
+            parts = [(clip, first * mult, None if end is None else end * mult)
+                     for clip, first, end in parts]
             try:
                 written = join_copies(parts, wave, rate, movie_path,
-                                      audio_kbps, pcm=codec == "ProRes")
+                                      audio_kbps, pcm=codec == "ProRes",
+                                      fps=plan.FPS * mult)
                 info["encoder"] = manifests[0].get("encoder")
                 info["how"] = "copied"
             except CopyRefused as error:
@@ -1700,11 +2456,12 @@ class MiniMaxH3ChainUpscale:
             # partway can start again on the CPU from the first frame
             written = write_mp4(frames, wave, rate, movie_path, encoder, crf,
                                 preset, PIXEL_FORMAT, audio_kbps,
-                                gpu=gpu_encode, info=info)
+                                gpu=gpu_encode, info=info,
+                                fps=plan.FPS * mult)
             info["how"] = "encoded"
-        if written != total:
+        if written != total * mult:
             raise RuntimeError("%s: the movie got %d frames, expected %d."
-                               % (PREFIX, written, total))
+                               % (PREFIX, written, total * mult))
         if not keep_frames:
             for k in range(1, n + 1):
                 shutil.rmtree(_frames_dir(root, k), ignore_errors=True)
@@ -1715,8 +2472,8 @@ class MiniMaxH3ChainUpscale:
                                encoder=info.get("encoder"),
                                how=info.get("how"))
         plan.write_json(record_path, record)
-        _LOG.info("%s: joined %d clips, %d frames, into %s",
-                  PREFIX, n, total, movie_path)
+        _LOG.info("%s: joined %d clips, %d frames at %d fps, into %s",
+                  PREFIX, n, total * mult, plan.FPS * mult, movie_path)
         return movie_path
 
 
@@ -1763,7 +2520,7 @@ def register_upscale_routes():
     async def _status_route(request):
         return await _handle(request, lambda f, o, d: chain_status(
             f, d.get("mp4"), o, d.get("video") is not False,
-            d.get("preview")))
+            d.get("preview"), d.get("joins")))
 
     @server.routes.get("/h3_motion_context/upscale_thumb")
     async def _thumb_route(request):
@@ -1806,6 +2563,19 @@ def register_upscale_routes():
     async def _preview_route(request):
         return await _handle(request, lambda f, o, d: preview_copy(
             f, o, d.get("which") or "movie", bool(d.get("gpu"))))
+
+    @server.routes.post("/h3_motion_context/upscale_save_copy")
+    @require_same_origin
+    async def _save_copy_route(request):
+        def save(f, o, d):
+            low, root = _chain_paths(f, o)
+            which = d.get("which") or "movie"
+            path, fresh = keep_copy(low, root, which if which == "movie"
+                                    else int(which))
+            return {"saved": os.path.relpath(
+                path, folder_paths.get_output_directory()).replace(
+                    os.sep, "/"), "fresh": fresh}
+        return await _handle(request, save)
 
     @server.routes.get("/h3_motion_context/upscale_frame")
     async def _frame_route(request):

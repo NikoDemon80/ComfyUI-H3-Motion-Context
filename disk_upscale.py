@@ -5,8 +5,10 @@ time windows, sized from free VRAM, so a large upscale fits on a small
 card. H3 Chain Upscale uses it; it is not a node of its own.
 
 H3 Disk Decode writes each finished frame to disk as soon as it is
-decoded, then builds the MP4 from those files. A stock VAE Decode holds
-every frame in RAM first; at 4x one 124-frame clip needs about 25 GB. An
+decoded, then builds the MP4 from those files, at 24 fps or, with a
+made-up frame between each pair, 48 (frame_smooth.py). A stock VAE Decode
+holds every frame in RAM first; at 4x one 124-frame clip needs about
+25 GB. An
 interrupted decode picks up where it stopped. H3 Chain Upscale uses the
 same decode and MP4 writer.
 
@@ -33,6 +35,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from . import frame_smooth
 from .video_out import write_video as write_mp4  # noqa: F401  (re-exported)
 from .tile_plan import (
     axis_tiles,
@@ -614,6 +617,17 @@ class MiniMaxH3DiskDecode:
                     "default": "192",
                     "tooltip": "Sound quality in kbps. 192 is fine for "
                                "sharing, 320 is the best."}),
+                "frame_rate": (list(frame_smooth.RATES), {
+                    "default": "24",
+                    "tooltip": "24: H3's own frames. 48: a frame "
+                               "interpolation model draws a frame between "
+                               "each pair, for smoother motion. Same length, "
+                               "same sound. The frames on disk stay 24, so "
+                               "a stopped decode still resumes."}),
+                "smooth_model": (frame_smooth.model_list(), {
+                    "tooltip": "48 fps only. The RIFE or FILM model that "
+                               "draws the in-between frames, from "
+                               "models/frame_interpolation."}),
             },
         }
 
@@ -627,13 +641,25 @@ class MiniMaxH3DiskDecode:
         "little RAM, so large upscales fit. A stopped run picks up where it "
         "left off if output_name stays the same.")
 
+    @classmethod
+    def VALIDATE_INPUTS(cls, smooth_model):
+        # smooth_model is only used at 48 fps, where frame_smooth.check_model
+        # refuses a missing model by name. Without this, ComfyUI rejects a
+        # workflow saved with a model this machine does not have, even at
+        # 24 fps where it is never used.
+        return True
+
     def decode(self, latent, vae, output_name, trim_frames=0, audio_vae=None,
                codec="libx264", crf=16, preset="slow", pixel_format="yuv420p",
-               audio_bitrate="192"):
+               audio_bitrate="192", frame_rate="24",
+               smooth_model=frame_smooth.DEFAULT_MODEL):
         from comfy_api.input_impl import VideoFromFile
 
         video, audio = _streams(latent, DECODE)
         name = _sanitized_name(output_name)
+        mult = frame_smooth.multiplier(frame_rate)
+        if mult > 1:
+            frame_smooth.check_model(smooth_model)
         trim_frames = int(trim_frames)
         root = os.path.join(folder_paths.get_output_directory(),
                             ROOT_FOLDER, name)
@@ -658,11 +684,19 @@ class MiniMaxH3DiskDecode:
                 audio_vae, audio, trim_frames, kept)
 
         path = os.path.join(root, name + ".mp4")
-        write_mp4((_frame_path(frames_dir, i) for i in range(kept)),
-                  None if waveform is None else waveform.numpy(),
-                  sample_rate, path, codec, crf, preset, pixel_format,
-                  audio_bitrate)
-        _LOG.info("%s: wrote %d frames to %s", DECODE, kept, path)
+        frames = (_frame_path(frames_dir, i) for i in range(kept))
+        if mult > 1:
+            # the frames on disk stay 24 fps; the in-between frames are
+            # made on the way into the video, a few at a time
+            _LOG.info("%s: to 48 fps with %s: %d to %d frames", DECODE,
+                      smooth_model, kept, kept * mult)
+            frames = frame_smooth.smoothed(frames, smooth_model, name)
+        written = write_mp4(frames,
+                            None if waveform is None else waveform.numpy(),
+                            sample_rate, path, codec, crf, preset,
+                            pixel_format, audio_bitrate, fps=FPS * mult)
+        _LOG.info("%s: wrote %d frames at %d fps to %s", DECODE, written,
+                  FPS * mult, path)
         return {"ui": {"text": [path]},
                 "result": (path, VideoFromFile(path))}
 

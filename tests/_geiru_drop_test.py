@@ -203,8 +203,22 @@ def nodes_part(outdir):
     out_i, _ = trim.trim(images, 22, audio, level_first_frame=False,
                          geiru_drop=0)
     assert out_i.shape[0] == 102, "wired, switched off: nothing dropped"
+    # the last clip keeps its ending; the head still comes off
+    out_i, out_a = trim.trim(images, 22, audio, level_first_frame=False,
+                             geiru_drop=17, last_clip=True)
+    assert out_i.shape[0] == 102 and float(out_i.a[0, 0, 0, 0]) == 22.0
+    assert float(out_i.a[-1, 0, 0, 0]) == 123.0
+    assert out_a["waveform"].shape[-1] == int(round(102 / 24.0 * sr))
+    out_i, _ = trim.trim(images, 22, audio, level_first_frame=False,
+                         geiru_drop=0, last_clip=True)
+    assert out_i.shape[0] == 102, "last_clip changes nothing without a drop"
+    assert trim_in["last_clip"][0] == "BOOLEAN" and \
+        trim_in["last_clip"][1]["default"] is False
+    assert list(trim_in)[-1] == "last_clip", "added last, so saved " \
+        "workflows keep their values"
     print("trim: wired 17 cuts the last 17 frames and their sound; 0 or "
-          "unwired cuts nothing")
+          "unwired cuts nothing; last_clip keeps the ending and still cuts "
+          "the head")
 
     # Save Latent records it, so the upscale can read it back
     sl = nodes.MiniMaxH3MotionContextSaveLatent()
@@ -252,7 +266,10 @@ def plan_part(outdir):
         ([0, 17, 17], (17, None)),       # clip 1 has no join: not read
         ([17, 0, 17], (None, "mixes")),
         ([17, 34, 34], (None, "only be off or 17")),
-        ([17], (None, None)),            # one clip, no join
+        ([17], (17, None)),              # one clip: its own switch
+        ([0], (0, None)),
+        ([None], (None, None)),
+        ([34], (None, "only be off or 17")),
     )
     for k, (drops, want) in enumerate(cases):
         folder = make_chain(outdir, drops, name="plan_%d" % k)
@@ -263,7 +280,8 @@ def plan_part(outdir):
         else:
             assert got[0] is None and want[1] in got[1], (drops, got)
     assert "geiru_drop" in plan.CARRIED_LABELS
-    print("plan: the chain's recorded drop is read from clip 2 on; clips "
+    print("plan: a one-clip chain reads its own switch; longer chains "
+          "read the drop from clip 2 on; clips "
           "without it are skipped; mixed or odd values are refused")
     sys.path.remove(_PKG_DIR)
 
@@ -357,7 +375,7 @@ def upscale_part(outdir):
                 custom_scale=2.0, refine=True, make_video=True,
                 sound="chain audio", codec="H.264", crf=14,
                 encoder_speed="slow", audio_kbps="320", keep_frames=True,
-                gpu_encode=False, make_movie=False, token_budget=70000,
+                gpu_encode=False, make_movie=False, run_upscale=True, token_budget=70000,
                 tile_overlap=64, min_tile_size=256, blend_curve="smooth",
                 model="m", conditioning=[["c", {}]], audio_vae="avae",
                 unique_id="7")
@@ -416,17 +434,34 @@ def upscale_part(outdir):
     assert [c[2] for c in refines] == [0, 25], refines
     print("nothing recorded: the Geiru drop setting decides")
 
+    # one clip so far, as while following Save Latent: clip 1's own record
+    # places its movie cut where clip 2 will need it, whatever the setting
+    make_chain(outdir, [17], name="first_only")
+    st = up.chain_status("first_only", dict(panel, geiru_drop_last="off"))
+    assert st["geiru_drop"] == 17 and st["pin_error"] is None, st
+    run(1, chain_folder="first_only", geiru_drop_last="off")
+    m = up.plan.read_json(os.path.join(
+        outdir, "h3_chain_upscale", "first_only", "clip_00001",
+        "manifest.json"))
+    assert m["cut_at"] == 124 - 22 - 17 and \
+        m["mp4_key"].get("geiru_drop_last") == 17, m
+    print("one clip so far: clip 1's own Geiru drop places its cut, the "
+          "setting is not used")
+
     # mixed: refused, and the panel is told
     make_chain(outdir, [17, 17, 0], name="mixed")
     st = up.chain_status("mixed", panel)
     assert "mixes Geiru drop" in st["pin_error"], st
+    assert "clip 2 made with it on, clip 3 with it off" in st["pin_error"] \
+        and "Remake clip 3 with it on" in st["pin_error"], st["pin_error"]
     try:
         run(1, chain_folder="mixed")
     except ValueError as e:
         assert "mixes Geiru drop" in str(e)
     else:
         raise AssertionError("a mixed chain was upscaled")
-    print("mixed drops: refused, and shown as Can't upscale")
+    print("mixed drops: refused, naming the clip to remake, and shown as "
+          "Can't upscale")
 
     # an upscale carries the record into its own latents for a second pass
     labels = up.plan.latent_labels(os.path.join(

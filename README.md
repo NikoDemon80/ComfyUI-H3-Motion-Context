@@ -95,6 +95,12 @@ start of the new clip and have to come off before you concatenate, picture
 and sound together. Wire `geiru_drop` across too, so Trim follows the
 Geiru drop switch (see below).
 
+The main sampler takes its conditioning from Motion Context. Every other
+sampler takes the plain conditioning, straight from the Reference to
+Video or Image to Video node: a low-res refine pass after the main
+sampler, and Chain Upscale. Save Latent's `conditioning` input takes the
+plain conditioning too.
+
 With the pinned hold, H3 redraws the carried frames about 5% brighter
 than they were, and the first frame it makes itself is still at that
 level, so it flashes as one bright frame at the join. Trim's
@@ -108,14 +114,15 @@ masked hold nothing is redrawn, so it can be off.
 Motion Context's `hold` setting picks how the previous clip's frames are
 carried over.
 
-- **pinned** (the default) pins them as keyframes. The model redraws
-  them along with the rest of the clip, and the carried sound rides
-  alongside as its own keyframe.
-- **masked** writes them straight into this clip's latent and locks them
-  with a noise mask of 0. The model reads them as finished frames, the
-  same way it reads a pinned keyframe, so nothing is redrawn and it costs
-  no extra tokens or time. Masked hold is Roycho's method, from
-  seitanism's MultiRef.
+- **masked** (the default) writes them straight into this clip's latent
+  and locks them with a noise mask of 0. The model reads them as finished
+  frames, the same way it reads a pinned keyframe, so nothing is redrawn
+  and it costs no extra tokens or time. Masked hold is Roycho's method,
+  from seitanism's MultiRef.
+- **pinned** pins them as keyframes. The model redraws them along with
+  the rest of the clip, and the carried sound rides alongside as its own
+  keyframe. It is the only hold for chaining from frames instead of a
+  latent.
 
 Masked hold needs two things wired:
 
@@ -123,27 +130,48 @@ Masked hold needs two things wired:
 - Motion Context's `latent` output into the sampler's `latent_image`,
   instead of the empty latent. That output carries the held frames. With
   the pinned hold it is the empty latent passed through unchanged, so you
-  can leave it wired either way.
+  can leave it wired either way. Left unwired with the masked hold, the
+  node stops with an error saying so.
+
+A saved workflow keeps the hold it was saved with: workflows saved on 0.8
+stay on pinned until you change it. Workflows from before 0.8 have no hold
+setting saved, so they load as masked, and may need the `latent` wire
+added.
 
 ### Geiru drop
 
-H3's last few frames of a clip come out slightly degraded, and a chain
-that continues from them carries that into the next clip, where it shows
-as the background drifting after the join. Geiru drop skips them: the
-previous clip is treated as ending 17 frames early, and the frames just
-before those are carried over instead. 17 frames is one whole latent
-cycle, so the arithmetic stays exact.
+H3's last frames come out a little degraded, and the motion at the end of
+a clip winds down, the way the model was trained to finish a clip. Carried
+into the next clip, that slows down or stiffens the motion after the join.
+Geiru drop drops the previous clip's last 17 frames so they are made
+again: the previous clip is treated as ending 17 frames early, and the
+frames just before those are carried over instead. 17 frames is one
+whole latent cycle, so the arithmetic stays exact.
 
 It is one switch, `geiru_drop` on Motion Context. Its `geiru_drop`
 output carries the setting to the two nodes that need to know:
 
 - **Trim** then also cuts this clip's last 17 frames, picture and sound,
-  because the next clip carries on from before them.
+  because the next clip carries on from before them. Turn on Trim's
+  `last_clip` for the last clip, which nothing comes after, to keep its
+  ending.
 - **Save Latent** records it, so Chain Upscale matches it without being
   told.
 
 Turn it on or off in one place and the rest follows. From Roycho's Geiru
 Context.
+
+**Keep it the same for every clip of a chain, the last one included.**
+The switch on a clip decides where that clip carries on from in the clip
+before it. Turning it off for the last clip makes that clip carry on from
+the previous clip's very end, past the frames the rest of the chain
+skips, so that join no longer lines up. Chain Upscale refuses a chain
+that mixes the two, naming the clips to remake. The upscaled movie keeps
+the last clip's ending anyway. For a low-res movie made with Trim, turn
+on Trim's `last_clip` for the last clip only: its final 17 frames are
+then kept, picture and sound. Trim cannot tell which clip is last on its
+own. `last_clip` changes nothing but that clip's ending, so leave Geiru
+drop on in Motion Context.
 
 `sound_release` (masked hold, Geiru drop on) sets how gently the carried
 sound hands over to the new sound. It stops pops on noisy sound like
@@ -236,7 +264,7 @@ to the lossy path.
 
 #### What Save Latent records
 
-Save Latent has three optional inputs. Each one is written into the
+Save Latent has four optional inputs. Each one is written into the
 clip's latent file, so Chain Upscale can read it later without you
 setting anything:
 
@@ -244,8 +272,30 @@ setting anything:
   length.
 - `geiru_drop`: wire Motion Context's `geiru_drop`.
 - `prompt`: wire the prompt text. For H3 Chain Prompt.
+- `conditioning`: wire the plain Reference to Video conditioning, not
+  Motion Context's output. The clip carries its own encoded prompt and
+  reference images, so Chain Upscale needs no text encoder, no H3 Chain
+  Prompt and no reference images.
 
-Wire all three if you might upscale the chain later.
+Save Latent also records the LoRAs on the model that made the clip, with
+their strengths, in the order they were applied. Nothing to wire: they
+are read from the workflow being run, following the sampler's model back
+through its LoRA loaders. ComfyUI's stock LoRA loaders and the ones that
+keep a list of LoRAs with a strength and an on/off switch are read. If a
+loader cannot be read, the clip is still saved, with a warning, and
+Chain Upscale can still use LoRAs from its own wire.
+
+Save Latent also records another pack's upscale protection for the clip,
+when a node from that pack put one on the latent (see "Protection from
+other packs" under "Upscaling a chain"). Nothing to wire.
+
+Wire all four if you might upscale the chain later.
+
+If the conditioning holds something that cannot be stored, Save Latent
+stops before writing and says where. After saving, it reads the
+conditioning back from the file and checks it is the same; if not, the
+clip is saved without it and the run stops, rather than carry a
+conditioning that is not its own.
 
 #### Portable latents
 
@@ -319,7 +369,7 @@ is nearly seamless. Longer windows carry more motion but they come off
 the front of the delivered clip, so 56 spends 2.3 seconds of every render
 on frames you throw away. **Use 22.**
 
-**audio_context_length** (pinned hold only) - frames of tail audio to
+**audio_context_length** - frames of tail audio to
 pin, independent of the picture window. It ends at the same instant as
 the carried video, so this only controls how far back the sound reaches.
 0 follows context_length. **Use 18.** Longer windows hold the sound
@@ -332,7 +382,19 @@ exactly on the model's 40 Hz audio grid (a frame is 5/3 of an audio
 step), so the window is pinned at precisely the width you asked for.
 Off-grid values are widened to the nearest whole step.
 
-**hold** - `pinned` or `masked`. See "Pinned or masked hold" above.
+With the masked hold, the sound under the held frames is always locked
+into the clip, whatever this is set to. A value longer than that also
+gives the model the earlier part as a reference, pinned just before the
+clip so it ends exactly where the held sound starts. This brings back
+voices: in a clip with more than one speaker, the held second at the
+end may only have one of them, and a longer reference lets the model
+hear the others again. Try 120 (5 seconds) or more. 0, or anything no
+longer than the held frames (22, or 39 with Geiru drop on), adds nothing,
+which is how the masked hold worked before. Longer costs a little time
+and VRAM.
+
+**hold** - `masked` (the default) or `pinned`. See "Pinned or masked
+hold" above.
 
 **geiru_drop** - on or off. See "Geiru drop" above.
 
@@ -363,7 +425,7 @@ on that. They reduce drift, they don't remove it, and how much they help
 depends on the scene. Their behavior and defaults may change in later
 versions.
 
-**H3 Refine Blend stays in 0.8 and retires in 1.0**, along with any other
+**H3 Refine Blend stays until 1.0, when it retires**, along with any other
 node built only for the pinned hold. The masked hold and Chain Upscale's
 refine cover what it did.
 
@@ -372,9 +434,10 @@ refine cover what it did.
   frames are kept exactly as sampled, so the join stays closed, and the
   refined version is blended in after them. Put it in the same canvas
   group as Load, Save and Chain; the Chain node keeps it in step.
-- **H3 Join Match** removes the small jump in brightness, contrast and
-  fine detail between the previous clip's last frames and this clip's
-  first new frames. It works best when the camera and scene hold still.
+- **H3 Join Match** (pinned hold only) removes the small jump in
+  brightness, contrast and fine detail between the previous clip's last
+  frames and this clip's first new frames. It works best when the camera
+  and scene hold still.
   On moving shots it mostly leaves the clip alone.
 - **H3 Sigmas Tail** reshapes the last few noise levels of the schedule
   so the final step adds less extra sharpness. Optional; results vary
@@ -424,6 +487,12 @@ is a second. It works with Model Sparse Attention's `sol-attn` and `sla`
 methods. `vsa` reorders the picture before attention and is refused.
 Dense attention (flash, sage and the like) needs nothing.
 
+Sparse Hold's model can feed the low-res sampler, a low-res refine pass
+and H3 Chain Upscale alike. Chain Upscale ignores `hold_frames`, which
+comes from the low-res run and not the clip being upscaled: it sets the
+dense join itself for each clip, from that clip's own held frames (the
+pin plus any Geiru drop; none for clip 1), and keeps `dense_after`.
+
 ## Upscaling a chain (experimental)
 
 Make the chain at a resolution your card can sample, then upscale it
@@ -467,7 +536,11 @@ video keeps its full length, tail included.
 For a chain that does not record it, such as one made with Roycho's
 Geiru Context Suite (drop_last 17), set **Geiru drop** in the Upscale
 card to 17. Leave it off for chains made without a drop. When the chain
-records it, that row is greyed out and the recorded value is used.
+records it, that row is greyed out and the recorded value is used. A
+chain of one clip so far reads it from that clip, so clip 1 is cut in
+the right place before clip 2 exists. The row is also greyed out while
+following a Save Latent with `geiru_drop` wired, since every clip will
+record it.
 (Credit to Roycho, Geiru Context Suite.)
 
 ### Requirements
@@ -481,7 +554,7 @@ records it, that row is greyed out and the recorded value is used.
 
 ```
 H3 model                              -> model
-plain Reference to Video conditioning -> conditioning
+plain Reference to Video conditioning -> conditioning (only for clips that did not record it)
 H3 video VAE                          -> vae
 H3 audio VAE                          -> audio_vae (for chain audio)
 an audio file (optional)              -> soundtrack
@@ -500,10 +573,82 @@ record it (see "What Save Latent records" above). Chains saved without it
 show a **Pin** setting in the Chain card instead; set it to the
 `context_length` you used.
 
+### Clips that carry their own conditioning and LoRAs
+
+Clips saved with Save Latent's `conditioning` wired carry everything the
+refine needs from them. The upscale workflow is then just the H3 model,
+the video and audio VAEs, and H3 Chain Upscale: no text encoder, which
+never loads, no H3 Chain Prompt, no reference images, and no LoRA
+loaders.
+
+**LoRAs** in the Refine card picks where the refine's LoRAs come from:
+
+- **from the clip** (the default): each clip is refined with the LoRAs
+  and strengths it was made with. The node copies the wired model,
+  removes every LoRA on the copy, and applies the clip's from
+  `models/loras` with ComfyUI's own LoRA code. The wired model itself is
+  not changed. Attention and speed patches (Sage, sparse attention, H3
+  Sparse Hold) stay. A chain whose LoRAs change from clip to clip gets
+  the right ones for every clip.
+- **from the wire:** the wired model is used exactly as it is, and the
+  clips' LoRAs are ignored. For upscaling with other LoRAs on purpose,
+  such as a detail LoRA the low-res pass never had. The clips'
+  conditioning is still used.
+
+Clips with no LoRA record (made before this) always use the wired model.
+A recorded LoRA file that is no longer in `models/loras` stops the run,
+naming it. A file that changed since the clip was made is used, with a
+warning. With "from the clip", anything else that changes the model's
+weights the way a LoRA does, such as some model merge nodes, is removed
+too; use "from the wire" for those.
+
+The Chain card says what the selected clip carries. A second pass reads
+the conditioning and LoRAs the first pass carried into its upscales.
+
+### Protection from other packs
+
+Another node pack can protect the refine of each clip's carried frames,
+for example Roycho's Geiru Motion Context Adapter (Geiru Context Suite),
+which works against drift down a long chain. This pack only gives it a
+place to plug in. Nothing is wired into Chain Upscale for it:
+
+- **The node in the upscale workflow decides.** Put it in the upscale
+  workflow, wired or not. It counts whether the run comes from the panel,
+  a whole-workflow run or the API. Its settings there are the ones used,
+  so changing them at upscale time changes the upscale, with no low-res
+  clip made again. Switched off, bypassed, muted or not there: nothing is
+  protected.
+- **Each clip's saved settings go along with it.** When the same node was
+  used in the low-res pass, it put its settings for the clip on the
+  latent, and Save Latent wrote them into the clip's file. Chain Upscale
+  hands them back to the node with the clip, and the node decides what
+  to keep from them. The Geiru adapter keeps the clip's source clip, so a
+  scene change still works in one upscale run, and leaves a clip that was
+  fully off (usually a cut) unprotected.
+- A chain can mix protected and unprotected clips, and the joins are the
+  same either way, because the real carried frames always go back into
+  the clip.
+
+The Chain card says when the selected clip saved protection settings, and
+each finished clip says when it was refined with protection. Changing the
+protection remakes the clips it changes.
+
+For pack authors: the hand-off is marked `H3MC-HOOK` in the code. In
+short, a node class with a classmethod
+`h3mc_upscale_guard(settings, recorded=None)` offers protection. It gets
+its settings in the upscale run by name, and the settings it saved with
+the clip (or None), and returns an object with `active`, `source_clip`,
+`key()` and `for_upscale(source clip's upscaled video, clip index)`, or
+None. The record it puts on the latent's `h3mc` note is
+`{"class": node class name, "settings": {settings by name}}` under
+`upscale_guard`. The rest of the note says what Motion Context did and
+where the chain is saved.
+
 ### Prompts for each clip
 
-The refine re-reads each clip's own prompt, so clip 3 has to be refined
-with clip 3's prompt. Let the chain remember them:
+For clips that do not carry their conditioning, the refine re-reads each
+clip's own prompt, so clip 3 has to be refined with clip 3's prompt. Let
+the chain remember them:
 
 - **Low-res workflow:** wire the prompt text into Save Latent's `prompt`
   input. Each clip's file records the prompt it was made with.
@@ -539,9 +684,19 @@ Motion Context Save Latent's `latent_path` output into H3 Chain Upscale's
 **Follow** in the Chain card turns that off without unwiring: with it
 off, making clips upscales nothing and the panel's buttons work again.
 
-Feed Chain Upscale the same model and plain Reference to Video
-conditioning as the low-res sampler. Every clip is made from the prompt
-in that run, so H3 Chain Prompt is not needed here.
+Chain Upscale only upscales when it is asked to: when its panel runs it,
+or when it follows Save Latent with Follow on. Left in a workflow with
+`latent_path` unwired, it skips itself when the rest of the workflow
+runs, so the Chain node's Run and Re-roll make low-res clips without
+starting an upscale. Tools that queue the workflow through ComfyUI's API
+can turn on the hidden `run_upscale` setting to ask for an upscale the
+way the panel does.
+
+Feed Chain Upscale the same model as the low-res sampler, taken from
+before any node that changes it only for the low-res pass (such as
+another pack's protection node), and the plain Reference to Video
+conditioning. Every clip is made from the prompt in that run, so H3
+Chain Prompt is not needed here.
 
 Making clips never joins the movie, so nothing is encoded twice while the
 chain grows. The movie button works while following: it runs Chain
@@ -631,6 +786,11 @@ Under those are two tabs, Player and Settings.
   - **Drag frame** drags the frame on screen out as a PNG, at full
     resolution: onto the canvas, onto a Load Image node, or into a
     folder.
+  - **Save** copies the video on screen, a clip or the movie, to
+    `output/video`, beside ComfyUI's own saved videos, with a numbered
+    name like `h3_context_clip01_00001.mp4`. Later runs never overwrite
+    it. The button reads **Saved** once that exact version is saved; a
+    new version of the clip can be saved again, under the next number.
   - A movie that no longer matches the clips is flagged above the
     picture, naming the clips that changed since it was made.
   - While following Save Latent, the player switches to each clip as its
@@ -646,28 +806,38 @@ Under those are two tabs, Player and Settings.
 
 - **Settings:** four cards. Each shows a one-line summary in its header
   and folds away. Refine and Video have their own on/off switch.
-  - **Chain:** Follow (only with `latent_path` wired), Output, and
-    **Pin**, which shows only when the chain does not record it.
-  - **Upscale:** upscale model, scale, the size it comes out at, the
-    shape of the join fade (refine off only), and Geiru drop (only for
-    chains that do not record it).
-  - **Refine:** sampler, start noise and upscale steps. While on, it
+  - **Chain:** Joins (chained or separate), Follow (only with
+    `latent_path` wired), Output, and **Pin**, which shows only when the
+    chain does not record it.
+  - **Upscale:** upscale model (greyed at 1x), scale, the size it comes
+    out at, the shape of the join fade (refine off, chained only), and
+    Geiru drop (only for chains that do not record it).
+  - **Refine:** LoRAs (from the clip or from the wire), sampler, start
+    noise and upscale steps. While on, it
     shows how the refine will be tiled and how many tokens each step
     takes against the crash ceiling. The token budget, tile overlap and
     smallest tile are under Advanced.
-  - **Video:** sound, codec, CRF, encoder speed, audio quality, GPU
-    encoding, and whether to keep the frames. CRF, speed and audio are
-    greyed out for ProRes, which has none of them. GPU only works when
+  - **Video:** sound, codec, frame rate and smoothing model, CRF,
+    encoder speed, audio quality, GPU encoding, whether to keep the
+    frames, and Save copies. CRF, speed and audio are greyed out for ProRes, which has
+    none of them. Smoothing is greyed out at 24 fps. GPU only works when
     the server found a working NVIDIA encoder.
 
 If the clip before the selected one is not done yet, the panel says so,
 since this clip will need redoing once that one is upscaled.
 
-Changing `codec`, `crf`, `encoder_speed`, `audio_kbps`, `gpu_encode` or
-`sound` shows every clip made with the old settings as needing
+Changing `codec`, `crf`, `encoder_speed`, `audio_kbps`, `gpu_encode`,
+`sound`, `frame_rate` or `smooth_model` shows every clip made with the
+old settings as needing
 re-encoding, and the movie as out of date. The main button then
 re-encodes the clips from the saved upscales, without upscaling again,
 and **Rebuild movie** remakes the movie.
+
+A new low-res take of a clip (the same index made again) deletes that
+clip's old upscale as soon as the panel sees it, so the player never
+shows the old take as that clip. Copies kept in `output/video` with Save
+or `save_copies` are not touched. To keep the old take, save it first,
+or save the new one to a different index.
 
 Redoing a clip makes the clip after it out of date, because that clip's
 head holds the old version's frames. The panel shows it as out of date,
@@ -675,16 +845,27 @@ and the main button redoes it. Clips refined with an older join method
 show as out of date too, and are redone the same way.
 
 With refine on, a different model, LoRA, prompt or reference image also
-makes a clip out of date. The panel can't see that ahead of time; the
-next run finds it and makes the clip again.
+makes a clip out of date, and so does changed protection in the
+upscale workflow. The panel can't see those ahead of time; the next
+run finds it and makes the clip again.
 
 ### Settings
 
-- `scale`: 1.5x, 2x, 3x, 4x, or Custom, which shows a box for any scale
-  from 1.1x to 4x. The size snaps to the nearest 32 pixels. Every
-  clip of a chain needs the same scale.
+- `scale`: 1x, 1.5x, 2x, 3x, 4x, or Custom, which shows a box for any
+  scale from 1.1x to 4x. The size snaps to the nearest 32 pixels. Every
+  clip of a chain needs the same scale. 1x keeps the clip's size and
+  skips the upscale model: only the refine (for detail) and the frame
+  rate (for 48 fps smoothing) are applied. With refine off, 1x at 48 fps
+  is smoothing only.
+- `joins`: chained or separate. See "Clips made on their own" below.
+- `save_copies`: on, every clip video and movie this node makes is also
+  copied to `output/video`, the same as the player's Save button. A
+  video already saved, unchanged, is not copied again. Use it when you
+  make single clips into the same slot, so each take is kept.
 - `refine`: re-sample the upscale. Off is faster and softer, and the
   model never loads.
+- `lora_source`: from the clip or from the wire. See "Clips that carry
+  their own conditioning and LoRAs" above.
 - `sampler_name`: the sampler the refine uses. Default euler.
 - `start_noise`: how much the refine changes the clip, in percent. Lower
   only sharpens; higher redraws more detail, but faces and small things
@@ -718,6 +899,8 @@ next run finds it and makes the clip again.
 - `keep_frames`: keep the PNG frames after the videos are built. Off,
   each clip's frames go as soon as its video is written. The movie does
   not need them. Kept, changing a Video setting later skips the decode.
+- `frame_rate`: 24 or 48. See "48 fps" below.
+- `smooth_model`: the model that makes the in-between frames at 48 fps.
 - `follow_save_latent`, `pin_length`, `geiru_drop_last`: see "Make and
   upscale in one queue" and "Geiru drop" above.
 - `token_budget`, `tile_overlap`, `min_tile_size`, `blend_curve`:
@@ -747,6 +930,25 @@ after it, as out of date.
 
 Pass 2 refines at the larger size. At 2x that is four times the pixels,
 so expect each clip to take about four times as long as in pass 1.
+
+### Clips made on their own
+
+Single clips made one after another, not carried on from each other,
+can share a folder too: Save Latent writes each to its own index, with
+no pin. They can't be joined as a chain, so the panel says which clips
+were made on their own and offers **Upscale separately**. That sets
+**Joins** to separate (Settings, Chain):
+
+- each clip is upscaled on its own, as if it were the first. Nothing is
+  read from the clip before it, and the pin and Geiru drop are not used.
+- you pick clips in the strip the same way, and the main button
+  upscales every clip that needs it.
+- the movie puts every clip end to end, whole, with hard cuts and each
+  clip's own sound. Clips of different sizes can't make one movie; the
+  panel says so, and each clip can still be saved on its own.
+
+Switching Joins marks clips 2 and on out of date, because they are made
+differently. Clip 1 is the same either way.
 
 ### The joined movie
 
@@ -788,6 +990,51 @@ encoding once, when:
 - the clips were made with other Video settings than the movie's, or on
   a mix of GPU and CPU.
 
+### 48 fps
+
+H3 makes 24 frames a second. At 48, a frame interpolation model draws a
+new frame halfway between every pair, so motion comes out smoother. It
+uses ComfyUI's own frame interpolation (the Load and Run Frame
+Interpolation Model nodes, ComfyUI 0.20.1 and newer). Nothing is
+installed or copied into this pack.
+
+- Put a RIFE or FILM model in `ComfyUI/models/frame_interpolation`.
+  ComfyUI's own repackaged ones are at
+  [Comfy-Org/Frame-Interpolation](https://huggingface.co/Comfy-Org/Frame-Interpolation/tree/main/frame_interpolation).
+  `rife_v4.26_heavy` is picked first when it is there.
+- Set **Frame rate** to 48 in the Video card and pick the model under
+  **Smoothing**.
+- The PNG frames on disk stay 24 fps. The new frames are made on the way
+  into the video, a few at a time, so RAM use stays small at any size or
+  length, 4K included.
+- Each clip comes out with exactly twice the frames, so it is just as
+  long as at 24 and the sound stays in sync. The model makes nothing
+  after a clip's last frame, so that frame is shown twice.
+- The movie still joins in seconds by copying. Each clip already holds
+  the frame on the far side of its join (the next clip's head is its
+  frames), so the frame between the two sides is made inside the clip,
+  and the join stays smooth.
+- Clips set to separate (see "Clips made on their own") are smoothed one
+  at a time, so the hard cut between two clips is never blended.
+- Switching between 24 and 48, or changing the model, re-encodes the
+  clips from their frames. Nothing is upscaled again.
+- It adds a little time per clip, mostly the bigger encode: twice the
+  frames to compress. GPU encoding keeps that short. The file comes out
+  somewhat bigger, not twice the size: the in-between frames are cheap
+  to store.
+- A hard cut inside a clip is not smoothed. Blending two different shots
+  would make one muddy frame, so the frame before the cut is shown twice
+  instead. Each pair is compared on a small copy with brightness taken
+  out, so strobes, flashes and colored light are not mistaken for cuts,
+  and fades and moving shots are smoothed as normal. The log lists the
+  cuts it held.
+- ComfyUI's progress bar for each batch of frames is kept out of the
+  console. The node logs one line per clip instead.
+
+If ComfyUI ever changes how its frame interpolation nodes work, the node
+refuses to make a 48 fps video and says so, rather than writing a wrong
+one. Set Frame rate to 24 until the pack catches up.
+
 ### Where files go
 
 The chain is only read from. The upscale goes into **Output**, a folder
@@ -798,6 +1045,8 @@ under `output/`, for example `renders/mall_final`. Leave it empty for
   included (`.mov` for ProRes)
 - `clip_00001/frames/` while frames are kept
 - `<folder name>_upscaled.mp4`, the joined movie (`.mov` for ProRes)
+- `output/video/<chain>_clip01_00001.mp4` and on, `<chain>_movie_00001.mp4`
+  and on: copies kept with Save or `save_copies`. Never overwritten.
 - `temp/h3_preview/`, the player's browser copies. ComfyUI clears its
   temp folder when it starts.
 
@@ -813,6 +1062,9 @@ outside the upscale pass.
 
 - Writes frames to `output/h3_disk_decode/<output_name>/frames` and
   `<output_name>.mp4` beside them, at 24 fps.
+- `frame_rate` 48 and `smooth_model` make the MP4 at 48 fps, the same
+  way as Chain Upscale (see "48 fps" above). The frames on disk stay 24,
+  so a stopped decode still resumes.
 - `trim_frames` cuts frames off the front, picture and sound. For a
   chained clip, wire it from H3 Motion Context.
 - Load the latent with Load Latent's `stock_format` on.
@@ -978,8 +1230,9 @@ on it.
 
 ## Recommended starting point
 
-`context_length 22`, `audio_context_length 18`, `context_latent` wired
-through the Save/Load Latent pair, Trim node wired for picture and sound
+`hold masked`, `geiru_drop` on, `context_length 22`,
+`audio_context_length 18`, `context_latent` wired through the Save/Load
+Latent pair, Trim node wired for picture and sound
 with `match_tail` on, Spectrum off. Every "it works" in this README means
 that config.
 
@@ -988,7 +1241,7 @@ For Chain Upscale: refine on, start noise 63 with 4 steps, and CRF 16 to
 
 ## Testing
 
-Eleven scripts run without ComfyUI or a GPU.
+Nineteen scripts run without ComfyUI or a GPU.
 
 ```
 python tests/_mock_harness.py        # the layout checks against a fake stock model
@@ -998,14 +1251,22 @@ python tests/_disk_plan_test.py      # upscale tiling, decode resume and audio f
 python tests/_upscale_plan_test.py   # chain upscale: clip state, joined movie and sound
 python tests/_upscale_node_test.py   # chain upscale end to end with fakes
 python tests/_geiru_drop_test.py     # Geiru drop from Motion Context through Trim, Save Latent and the upscale
-python tests/_video_out_test.py      # video writing, GPU fallback, copy join, browser copies (needs PyAV)
+python tests/_upscale_guard_test.py  # protection from other packs: the note, the saved settings, the upscale node
+python tests/_video_out_test.py      # video writing, GPU fallback, copy join, browser copies, 48 fps (needs PyAV)
+python tests/_frame_smooth_test.py   # 48 fps: frames stitched around ComfyUI's interpolation nodes
+python tests/_frame_rate_node_test.py # chain upscale at 48 fps end to end with fakes
+python tests/_separate_test.py       # 1x, clips made on their own, copies saved to output/video
+python tests/_csrf_test.py           # the panel's requests pass over https and proxies, other sites refused
+python tests/_clip_record_test.py    # conditioning round trip, LoRAs read from a workflow, LoRAs swapped on a copy
+python tests/_clip_record_node_test.py # chain upscale with clips that carry their conditioning and LoRAs
 python tests/seam_probe.py A.flac B_untrimmed.flac    # is the join real continuation?
 python tests/level_step.py clip*.flac                 # does the level or room tone jump?
 python tests/freeze_detect.py clip*.mp4               # did a held shot render as a still?
+python tests/cut_probe.py clip.mp4                    # which frames 48 fps treats as scene cuts
 ```
 
-The first eight print their checks and end with a pass line. The other
-three measure real output; `level_step` and `freeze_detect` take
+The first fifteen print their checks and end with a pass line. The other
+four measure real output; `level_step` and `freeze_detect` take
 `--self-test` to check their own math on made-up data first, and
 `seam_probe`'s math is what `_probe_node_test.py` exercises.
 
@@ -1115,7 +1376,9 @@ Open an issue.
 |---|---|
 | `layout_contract.py` | Proves ComfyUI still places anchors and pinned audio where this pack needs them, once, before the first render. Modifies nothing. |
 | `nodes.py` | The core nodes: Motion Context (pinned or masked hold, Geiru drop), Trim, the latent Save/Load pair, and Chain. |
-| `csrf_guard.py` | Makes sure requests to the Chain node's routes come from ComfyUI's own page. |
+| `csrf_guard.py` | Makes sure requests to the Chain node's and the Chain Upscale panel's routes come from ComfyUI's own page, however it is reached: locally, over https or through a proxy. |
+| `tests/_clip_record_test.py`, `tests/_clip_record_node_test.py` | The clip record on its own, and Chain Upscale using it, no torch. |
+| `tests/_csrf_test.py` | That check: ComfyUI's own page passes, other sites are refused. |
 | `probe_node.py` | The Seam Probe node: measures a join in-graph, with the seam at a known sample instead of inferred from file ends. |
 | `refine_blend.py` | H3 Refine Blend (experimental, retires in 1.0): holds the pinned frames and blends in a refined version of the rest of the clip. |
 | `join_match.py` | H3 Join Match (experimental): removes the step in brightness, contrast and fine detail at each join. |
@@ -1126,7 +1389,9 @@ Open an issue.
 | `upscale_plan.py` | Chain folders, clip state, recorded labels, and the joined movie's picture and sound cuts. No torch. |
 | `chain_upscale.py` | The refine: tiles sized from a token budget, stepped together, with the head held. |
 | `chain_noise.py` | Noise laid on the chain timeline, so clips share it across the overlap. |
-| `video_out.py` | Writes clip and movie videos (H.264, H.265, ProRes), on the GPU when it can with a CPU fallback, joins clips into the movie by copying their video, and makes the player's browser copies and dragged frames. No torch. |
+| `video_out.py` | Writes clip and movie videos (H.264, H.265, ProRes) at 24 or 48 fps, on the GPU when it can with a CPU fallback, joins clips into the movie by copying their video, and makes the player's browser copies and dragged frames. No torch. |
+| `clip_record.py` | What each clip carries for Chain Upscale: its conditioning, stored as tensors plus JSON, and its LoRAs, read from the workflow. Also swaps the wired model's LoRAs for the clip's, on a copy. |
+| `frame_smooth.py` | 48 fps: hands frames to ComfyUI's own frame interpolation nodes a few at a time and stitches what comes back. Checks the nodes still work the way it expects. |
 | `upscale_join_blend.py` | The fade from the previous clip's upscale into this clip's head, with refine off. |
 | `level_match.py` | Brings the bright first frame after a join to its neighbors' brightness and color, area by area. Used by Trim and Chain Upscale. No torch. |
 | `disk_upscale.py` | H3 Disk Decode, plus the tiled upscale and the video writer the upscale pass uses. |
@@ -1136,10 +1401,14 @@ Open an issue.
 | `tests/seam_probe.py` | Is a join's audio a real continuation, a sound-alike, or drifting. |
 | `tests/level_step.py` | Level and room-tone continuity at each join. Also catches sample-rate mismatches. |
 | `tests/freeze_detect.py` | Stretches where the picture stops moving. |
+| `tests/cut_probe.py` | How alike each pair of frames is, and which ones 48 fps holds as scene cuts. |
 | `tests/_mock_harness.py`, `tests/_node_smoke_test.py`, `tests/_probe_node_test.py` | Layout, node and probe tests, numpy only. |
 | `tests/_disk_plan_test.py` | Upscale and disk decode math, plain Python. |
 | `tests/_upscale_plan_test.py`, `tests/_upscale_node_test.py` | Chain Upscale planning and the node end to end, numpy only. |
 | `tests/_geiru_drop_test.py` | Geiru drop through every node that uses it, no torch. |
-| `tests/_video_out_test.py` | Video writing in every codec, the GPU fallback, B-frame copy joins, browser copies and frame grabs, with real PyAV. |
+| `tests/_upscale_guard_test.py` | Protection from other packs: the latent note, the saved settings, the node in the upscale workflow, no torch. |
+| `tests/_video_out_test.py` | Video writing in every codec, the GPU fallback, B-frame copy joins, browser copies, frame grabs and 48 fps, with real PyAV. |
+| `tests/_separate_test.py` | 1x, clips made on their own, and copies saved to output/video, end to end, no torch. |
+| `tests/_frame_smooth_test.py`, `tests/_frame_rate_node_test.py` | 48 fps: the stitching around ComfyUI's nodes, and Chain Upscale at 48 end to end, no torch. |
 | `tests/_disk_torch_test.py` | The disk decode and tiled upscale against stock behavior. Needs ComfyUI's Python. |
 | `CHANGELOG.md` | What changed in each release, and which ComfyUI H3 layout it works with. |
