@@ -657,7 +657,7 @@
         "previewExposures": []
       },
       "widgets_values": [
-        "MiniMax_H3_ref2va_pruned_int8_convrot.safetensors",
+        "MiniMax_H3_fl2va_pruned_int8_convrot.safetensors",
         "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
         "minimax_h3_video_vae_int8_convrot.safetensors",
         "minimax_h3_audio_vae_fp32.safetensors",
@@ -666,7 +666,7 @@
         0.3
       ],
       "widgets_values_named": {
-        "unet_name": "MiniMax_H3_ref2va_pruned_int8_convrot.safetensors",
+        "unet_name": "MiniMax_H3_fl2va_pruned_int8_convrot.safetensors",
         "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
         "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors",
         "vae_name_1": "minimax_h3_audio_vae_fp32.safetensors",
@@ -4122,10 +4122,10 @@
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.38000000000000045,
+      "scale": 0.6731931800000023,
       "offset": [
-        2383.0644822520753,
-        -4412.899298218048
+        2169.7539083098663,
+        -4495.2024446745845
       ]
     },
     "frontendVersion": "1.59.6"

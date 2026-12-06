@@ -516,7 +516,7 @@
           "links": null
         }
       ],
-      "title": "First Frame",
+      "title": "Character Reference",
       "properties": {
         "cnr_id": "comfy-core",
         "ver": "0.45.1",
@@ -1848,7 +1848,7 @@
       ],
       "size": [
         250,
-        370
+        390
       ],
       "flags": {},
       "order": 18,
@@ -2430,7 +2430,7 @@
   "groups": [
     {
       "id": 37,
-      "title": "H3 Motion Context v0.9 fl2va",
+      "title": "H3 Motion Context v0.9 ref2va",
       "bounding": [
         -1930,
         4670,
@@ -4170,10 +4170,10 @@
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.38000000000000106,
+      "scale": 0.6731931800000023,
       "offset": [
-        2373.859757592232,
-        -4413.762118520927
+        2167.744913336851,
+        -4486.29862612314
       ]
     },
     "frontendVersion": "1.59.6"

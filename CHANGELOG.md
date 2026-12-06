@@ -8,6 +8,15 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 0.9.2 - 2026-12-06
+
+Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
+
+- Example workflows are split again. FL2VA loads the `fl2va` checkpoint
+  and Image to Video, with Save Latent's conditioning from that node.
+  Ref2VA loads the `ref2va` checkpoint and Reference to Video, with Save
+  Latent's conditioning from that node.
+
 ## 0.9.1 - 2026-12-05
 
 Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
