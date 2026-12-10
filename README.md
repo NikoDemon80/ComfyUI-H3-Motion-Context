@@ -523,6 +523,13 @@ For each clip it:
   decoded from a cold start comes out a little brighter for its first
   frames, which showed as a flash at every join.
 
+**Memory between steps.** Chain Upscale frees the graphics card before
+the upscale, after the refine and before the decode. With ComfyUI's
+Dynamic VRAM the model gives up only its VRAM and keeps its RAM copy,
+so the next clip loads it from RAM instead of from disk. Without
+Dynamic VRAM it is unloaded fully, which costs less than decoding with
+the model still in VRAM.
+
 Upscaling never joins the movie. Line the clips up, then press the movie
 button once.
 
@@ -1375,6 +1382,7 @@ Open an issue.
 | `upscale_join_blend.py` | The fade from the previous clip's upscale into this clip's head, with refine off. |
 | `level_match.py` | Brings the bright first frame after a join to its neighbors' brightness and color, area by area. Used by Trim and Chain Upscale. No torch. |
 | `disk_upscale.py` | H3 Disk Decode, plus the tiled upscale and the video writer the upscale pass uses. |
+| `vram.py` | Frees the graphics card between Chain Upscale's steps: Dynamic VRAM models keep their RAM copy, others unload fully. No torch. |
 | `tile_plan.py` | Upscale and refine tiling, decode resume and audio fit math. No torch. |
 | `web/h3_motion_context.js` | The Chain node's buttons, and keeping Load, Save and Refine Blend indices in step. |
 | `web/h3_chain_upscale.js` | The Chain Upscale panel: chain picker, clip strip, main button, player, settings cards, progress, and the whole-chain run. |
@@ -1384,7 +1392,7 @@ Open an issue.
 | `tests/cut_probe.py` | How alike each pair of frames is, and which ones 48 fps holds as scene cuts. |
 | `tests/_mock_harness.py`, `tests/_node_smoke_test.py`, `tests/_probe_node_test.py` | Layout, node and probe tests, numpy only. |
 | `tests/_disk_plan_test.py` | Upscale and disk decode math, plain Python. |
-| `tests/_upscale_plan_test.py`, `tests/_upscale_node_test.py` | Chain Upscale planning and the node end to end, numpy only. |
+| `tests/_upscale_plan_test.py`, `tests/_upscale_node_test.py` | Chain Upscale planning, the node end to end, and freeing VRAM between steps, numpy only. |
 | `tests/_geiru_drop_test.py` | Geiru drop through every node that uses it, no torch. |
 | `tests/_upscale_guard_test.py` | Protection from other packs: the latent note, the saved settings, the node in the upscale workflow, no torch. |
 | `tests/_video_out_test.py` | Video writing in every codec, the GPU fallback, B-frame copy joins, browser copies, frame grabs and 48 fps, with real PyAV. |

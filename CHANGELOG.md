@@ -8,6 +8,19 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 0.9.3 - 2026-12-09
+
+Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
+
+- **Chain Upscale keeps the model in RAM with Dynamic VRAM.** Chain
+  Upscale frees the graphics card before the upscale, after the refine
+  and before the decode. It did that with a full unload, which with
+  ComfyUI's Dynamic VRAM also drops the model's RAM copy, so every clip
+  read the whole model from disk again. Dynamic VRAM models now give up
+  only their VRAM and keep their RAM copy, so the next clip loads from
+  RAM. Every other model unloads fully, as before, and a ComfyUI
+  without Dynamic VRAM works exactly as it did. Reported by jetian.
+
 ## 0.9.2 - 2026-12-06
 
 Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.

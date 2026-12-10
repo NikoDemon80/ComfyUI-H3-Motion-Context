@@ -385,7 +385,7 @@ def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
     if guard is not None:
         x[:, :, :k_held] = held      # the real held steps, exact
     if hasattr(model, "clone_base_uuid"):
-        comfy.model_management.unload_model_and_clones(
-            model, unload_additional_models=False)
-        comfy.model_management.soft_empty_cache()
+        # off the graphics card; a Dynamic VRAM model keeps its RAM copy
+        from .vram import unload_keep_ram
+        unload_keep_ram(model)
     return x

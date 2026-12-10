@@ -385,6 +385,76 @@ def kinds(name):
     return [c for c in CALLS if c[0] == name]
 
 
+def vram_checks():
+    """Dynamic VRAM models give up only the graphics card and keep their RAM
+    copy; every other model is unloaded fully, as before; a ComfyUI without
+    the functions behaves exactly as before."""
+    import h3up_pkg.vram as vram
+    mm = sys.modules["comfy.model_management"]
+    saved = dict(mm.__dict__)
+    calls = []
+
+    class Model:
+        def __init__(self, dynamic, base=None):
+            self.dynamic, self.base, self.offload_device = dynamic, base or self, "cpu"
+            self.vram_freed = False
+
+        def is_dynamic(self):
+            return self.dynamic
+
+        def partially_unload(self, device, amount):
+            assert device == "cpu" and amount >= 1e30
+            self.vram_freed = True
+
+        def is_clone(self, other):
+            return getattr(other, "base", None) is self.base
+
+    class Loaded:
+        def __init__(self, model):
+            self.model = model
+
+        def is_dead(self):
+            return False
+
+    try:
+        dyn, plain = Model(True), Model(False)
+        mm.current_loaded_models = [Loaded(dyn), Loaded(plain)]
+        mm.get_torch_device = lambda: "cuda"
+        mm.free_memory = lambda need, dev, keep_loaded=(): calls.append(("free", need, dev, [l.model for l in keep_loaded]))
+        mm.unload_all_models = lambda: calls.append(("all",))
+        mm.unload_model_and_clones = lambda m, unload_additional_models=True: calls.append(("clones", m, unload_additional_models))
+        mm.soft_empty_cache = lambda: calls.append(("empty",))
+        vram.free_vram_keep_ram()
+        assert dyn.vram_freed and not plain.vram_freed, "Dynamic VRAM model did not give up only VRAM"
+        assert calls[0][0] == "free" and calls[0][1] >= 1e30 and calls[0][3] == [dyn], calls
+        print("VRAM: Dynamic VRAM model keeps its RAM copy, the rest unload fully")
+
+        del calls[:]
+        clone = Model(True, base=dyn)
+        mm.current_loaded_models = [Loaded(clone), Loaded(plain)]
+        vram.unload_keep_ram(dyn)
+        assert clone.vram_freed and not any(c[0] == "clones" for c in calls), calls
+        print("VRAM: after the refine a Dynamic VRAM model and its clones keep RAM")
+
+        del calls[:]
+        p2 = Model(False)
+        mm.current_loaded_models = [Loaded(p2)]
+        vram.unload_keep_ram(p2)
+        assert calls[0] == ("clones", p2, False), calls
+        print("VRAM: after the refine a plain model unloads with its clones, as before")
+
+        del calls[:]
+        del mm.current_loaded_models
+        vram.free_vram_keep_ram()
+        assert calls[:2] == [("all",), ("empty",)], calls
+        print("VRAM: a ComfyUI without Dynamic VRAM unloads everything, as before")
+    finally:
+        for k in list(mm.__dict__):
+            if k not in saved:
+                delattr(mm, k)
+        mm.__dict__.update(saved)
+
+
 def main():
     outdir = tempfile.mkdtemp()
     up = install(outdir)
@@ -1153,6 +1223,24 @@ def main():
 
     model_ids(up)
 
+    # A model from Nexus that says it already carries the clip's LoRAs, at
+    # the clip's strengths, is used as it is; any other is re-patched.
+    class Carried:
+        h3mc_loras = [("a.safetensors", 0.8)]
+
+        def clone(self):
+            raise AssertionError("re-patched a model that already carried the clip's LoRAs")
+    rec = {"problem": None, "loras": [{"name": "a.safetensors", "strength": 0.8}]}
+    m = Carried()
+    assert up._model_for_clip(m, rec, up.clip_record.FROM_CLIP, 2) is m
+    m.h3mc_loras = [("a.safetensors", 0.5)]
+    try:
+        up._model_for_clip(m, rec, up.clip_record.FROM_CLIP, 2)
+        raise SystemExit("a model with other LoRA strengths was used as it is")
+    except AssertionError:
+        pass
+    print("LoRAs: a Nexus model already carrying the clip's LoRAs is not re-patched")
+    vram_checks()
     print("upscale node test passed")
 
 

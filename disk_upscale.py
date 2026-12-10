@@ -226,8 +226,10 @@ def upscale_video(video, model_name, scale):
               height * 16, out_w * 16, out_h * 16)
     module = _upscaler_module()
     device = mm.get_torch_device()
-    mm.unload_all_models()
-    mm.soft_empty_cache()
+    # the graphics card for the upscaler; a Dynamic VRAM model keeps its
+    # RAM copy, so the next clip does not read it from disk again
+    from .vram import free_vram_keep_ram
+    free_vram_keep_ram()
     tile = tile_for_free_memory(mm.get_free_memory(device), scale)
     model = module.load_upscale_model(model_name, device, PRECISION)
 

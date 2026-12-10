@@ -950,6 +950,15 @@ def _model_for_clip(model, record, lora_source, index):
             "%s: %s's LoRAs could not be recorded when it was made (%s). Set "
             "LoRAs to 'from the wire' and wire them, or remake the clip."
             % (PREFIX, label, record["problem"]))
+    # A model from Nexus says which LoRAs it carries. When they are the
+    # clip's, at the clip's strengths, it is used as it is: stripping and
+    # applying them again would re-patch the whole model for nothing.
+    carried = getattr(model, "h3mc_loras", None)
+    if carried is not None and carried == [(e["name"], float(e["strength"]))
+                                           for e in record["loras"]]:
+        _LOG.info("%s: %s: the model already carries the clip's LoRAs",
+                  PREFIX, label)
+        return model
     base, removed = clip_record.strip_loras(model)
     patched = clip_record.apply_loras(
         base, record["loras"],
@@ -2219,10 +2228,11 @@ class MiniMaxH3ChainUpscale:
         if cold or not plan.mp4_valid(manifest, mp4_key, mp4_path):
             report("decoding to disk")
             # out of VRAM before the decode: with the refine model still
-            # loaded the VAE runs several times slower, and reloading the
-            # model for the next clip costs far less than that
-            mm.unload_all_models()
-            mm.soft_empty_cache()
+            # loaded the VAE runs several times slower. A Dynamic VRAM model
+            # keeps its RAM copy, so the next clip loads it from RAM; any
+            # other is unloaded fully, which costs far less than a slow VAE
+            from .vram import free_vram_keep_ram
+            free_vram_keep_ram()
             os.makedirs(frames_dir, exist_ok=True)
             frames, led = _decode_clip(
                 vae, root, index, video, frames_dir, overlap_steps,
