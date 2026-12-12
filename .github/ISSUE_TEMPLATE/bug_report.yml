@@ -1,0 +1,83 @@
+name: Bug report
+description: Something in H3 Motion Context is broken. Bugs only.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Bugs only. Before opening an issue, run the unchanged example workflow that ships with the pack. If the problem only happens in your own workflow, it is most likely a wiring change, not a bug.
+
+        Issues that skip these steps are closed without a reply.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you post
+      options:
+        - label: I ran the unchanged example workflow that ships with this version, and the problem still happens.
+          required: true
+        - label: I have only one H3 Motion Context folder in custom_nodes.
+          required: true
+        - label: I am on the latest release.
+          required: true
+        - label: I read the Quick Start and "If something goes wrong" notes in the example workflow.
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Pack version
+      description: The version line in pyproject.toml inside your H3 Motion Context folder.
+      placeholder: 0.9.3
+    validations:
+      required: true
+
+  - type: input
+    id: folder
+    attributes:
+      label: Folder name
+      description: The name of the H3 Motion Context folder inside custom_nodes.
+      placeholder: ComfyUI-H3-Motion-Context
+    validations:
+      required: true
+
+  - type: input
+    id: comfyui
+    attributes:
+      label: ComfyUI version
+      placeholder: 0.48.2
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and VRAM
+      placeholder: RTX 4070 SUPER, 12 GB
+    validations:
+      required: true
+
+  - type: textarea
+    id: changes
+    attributes:
+      label: What you changed from the example workflow
+      description: Every node added, removed, bypassed or rewired. Write "nothing" only if you ran it exactly as shipped.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened
+      description: What you clicked, what you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Full console log
+      description: From ComfyUI's start to the error. Not a screenshot.
+      render: shell
+    validations:
+      required: true
