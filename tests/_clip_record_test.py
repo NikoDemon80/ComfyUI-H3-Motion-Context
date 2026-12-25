@@ -172,6 +172,31 @@ def test_lora_walk():
     loras, problem = cr.lora_chain(g, "9")
     assert loras is None and "SomeLoraStack (node 4)" in problem, problem
 
+    # LoRAs behind If/Else Switch nodes: only the side that is on counts
+    def switched(first, second):
+        g = workflow()
+        g["30"] = node("ComfySwitchNode", switch=first, on_false=["1", 0],
+                       on_true=["2", 0])
+        g["3"]["inputs"]["model"] = ["30", 0]
+        g["31"] = node("ComfySwitchNode", switch=second, on_false=["30", 0],
+                       on_true=["3", 0])
+        g["32"] = node("PrimitiveBoolean", value=True)
+        g["4"]["inputs"]["model"] = ["31", 0]
+        return cr.lora_chain(g, "9")
+    a, b = ("style/a.safetensors", 0.8), ("b.safetensors", 0.5)
+    assert switched(False, False) == ([], None), switched(False, False)
+    assert switched(True, False) == ([a], None), switched(True, False)
+    assert switched(False, True) == ([b], None), switched(False, True)
+    assert switched(True, ["32", 0]) == ([a, b], None)
+    loras, problem = switched(True, ["99", 0])
+    assert loras is None and "ComfySwitchNode (node 31)" in problem, problem
+    # any other node that picks between models: says so, never guesses
+    g = workflow()
+    g["33"] = node("Any Switch", any_01=["3", 0], any_02=["1", 0])
+    g["4"]["inputs"]["model"] = ["33", 0]
+    loras, problem = cr.lora_chain(g, "9")
+    assert loras is None and "Any Switch (node 33)" in problem, problem
+
     # no LoRAs; no sampler; Save Latent missing
     g = workflow()
     g["5"]["inputs"]["model"] = ["1", 0]
@@ -290,6 +315,16 @@ def test_swap():
             "each LoRA file read once: %s" % loaded
         assert len(warnings) == 2 and "a.safetensors has changed" in \
             warnings[0], warnings
+        path = find("a.safetensors")
+        st = os.stat(path)
+        key = (path, st.st_mtime)  # also used by Nexus
+        before = cr._LORA_FILES[key]
+        with open(path, "ab") as handle:
+            handle.write(b"replacement")
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        after = cr.lora_file(path)
+        assert after is not before and cr._LORA_FILES[key] is after
+        assert cr.lora_file(path) is after and len(loaded) == 3
         try:
             cr.apply_loras(base, [{"name": "gone.safetensors",
                                    "strength": 1.0}], find, "clip 5")

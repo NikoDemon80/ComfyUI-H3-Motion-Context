@@ -214,6 +214,53 @@ def _loras_in(node_id, node):
             if n and n.lower() != "none" and s != 0.0], None
 
 
+def _switched(graph, value, hops=8):
+    """True or False for a switch's setting: the setting itself, or the
+    on/off node wired into it. None when it can't be told."""
+    while isinstance(value, (list, tuple)) and hops > 0:
+        inputs = (graph.get(str(value[0])) or {}).get("inputs") or {}
+        value = inputs.get("value", inputs.get("boolean"))
+        hops -= 1
+    return value if isinstance(value, bool) else None
+
+
+def _loras_above(graph, node_id):
+    """Whether any LoRA is applied upstream of this node."""
+    queue, seen = [node_id], set()
+    while queue:
+        node_id = queue.pop()
+        node = graph.get(node_id)
+        if node_id in seen or node is None:
+            continue
+        seen.add(node_id)
+        loras, problem = _loras_in(node_id, node)
+        if loras or problem:
+            return True
+        queue += [src for name, src in _links(node)
+                  if name not in ("clip", "vae", "audio_vae")]
+    return False
+
+
+def _model_source(graph, node_id, node):
+    """(the node this one's model comes from or None, problem). An If/Else
+    Switch gives the side that is on. A node with no model input is a
+    loader, unless LoRAs come in through it some other way."""
+    links = dict(_links(node))
+    if "model" in links:
+        return links["model"], None
+    kind = str(node.get("class_type") or "?")
+    if "on_true" in links or "on_false" in links:
+        on = _switched(graph, (node.get("inputs") or {}).get("switch"))
+        if on is not None:
+            return links.get("on_true" if on else "on_false"), None
+    elif len(links) == 1:
+        return next(iter(links.values())), None
+    if any(_loras_above(graph, src) for src in links.values()):
+        return None, ("the model goes through %s (node %s), and which of its "
+                      "LoRAs are in use could not be read" % (kind, node_id))
+    return None, None
+
+
 def lora_chain(graph, start_id, depth=256):
     """(LoRAs, problem) on the model of every sampler upstream of node
     start_id, in the order they were applied: [(file name, strength)].
@@ -248,10 +295,11 @@ def lora_chain(graph, start_id, depth=256):
                 return None, problem
             if loras is not None:
                 nodes.append(loras)
-            nxt = [src for name, src in _links(node) if name == "model"]
-            if not nxt:
+            node_id, problem = _model_source(graph, node_id, node)
+            if problem:
+                return None, problem
+            if node_id is None:
                 break
-            node_id = nxt[0]
         # walked from the sampler back to the model loader: applied the
         # other way round, each loader's own list in its own order
         chains.append([lora for loras in reversed(nodes) for lora in loras])
@@ -278,6 +326,17 @@ def file_fingerprint(path):
             handle.seek(max(FINGERPRINT_BYTES, size - FINGERPRINT_BYTES))
             digest.update(handle.read(FINGERPRINT_BYTES))
     return digest.hexdigest()[:16]
+
+
+def weight_stamp(path, stat=None):
+    """A quick fingerprint of a weights file, made without reading it: its
+    real location, size, dates and file ID. A file swapped for another of
+    the same size and date still gets a new one. Only the fingerprint is
+    stored with an upscale."""
+    st = stat if stat is not None else os.stat(path)
+    identity = (os.path.normcase(os.path.realpath(path)), st.st_size,
+                st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino)
+    return hashlib.sha256(repr(identity).encode()).hexdigest()
 
 
 def lora_labels(loras, find):
@@ -356,7 +415,41 @@ def read_guard(labels):
 # ===========================================================================
 
 _LORA_FILES = {}
+_LORA_STAMPS = {}
 LORA_CACHE = 4
+
+
+def lora_file(path):
+    """(state dict, metadata) of a LoRA file, read once and kept (the last
+    LORA_CACHE files, keyed by path and change time). Shared by Chain
+    Upscale and Nexus, so the same LoRA is never held twice."""
+    import comfy.utils
+    # Nexus looks files up in this cache by path and change time, so the
+    # key stays that. A hit is also checked against the full fingerprint.
+    stat = os.stat(path)
+    key = (path, stat.st_mtime)
+    stamp = weight_stamp(path, stat)
+    if key not in _LORA_FILES or _LORA_STAMPS.get(key) != stamp:
+        for old in list(_LORA_STAMPS):
+            if old[0] == path or old not in _LORA_FILES:
+                _LORA_FILES.pop(old, None)
+                del _LORA_STAMPS[old]
+        if len(_LORA_FILES) >= LORA_CACHE:
+            _LORA_FILES.clear()
+            _LORA_STAMPS.clear()
+        try:
+            loaded = comfy.utils.load_torch_file(path, safe_load=True,
+                                                 return_metadata=True)
+        except TypeError:
+            # a ComfyUI from before LoRA metadata was passed along
+            loaded = comfy.utils.load_torch_file(path, safe_load=True)
+        if isinstance(loaded, tuple):
+            loaded = (loaded[0], loaded[1] if len(loaded) > 1 else None)
+        else:
+            loaded = (loaded, None)
+        _LORA_FILES[key] = loaded
+        _LORA_STAMPS[key] = stamp
+    return _LORA_FILES[key]
 
 
 def strip_loras(model):
@@ -396,13 +489,7 @@ def apply_loras(model, entries, find, label):
             _LOG.warning("%s: %s: the LoRA file %s has changed since the "
                          "clip was made; using it as it is now", PREFIX,
                          label, name)
-        key = (path, os.path.getmtime(path))
-        if key not in _LORA_FILES:
-            if len(_LORA_FILES) >= LORA_CACHE:
-                _LORA_FILES.clear()
-            _LORA_FILES[key] = comfy.utils.load_torch_file(path,
-                                                           safe_load=True)
         model, _ = comfy.sd.load_lora_for_models(model, None,
-                                                 _LORA_FILES[key], strength,
+                                                 lora_file(path)[0], strength,
                                                  0)
     return model

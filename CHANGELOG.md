@@ -8,6 +8,114 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.0.0 - 2026-12-25
+
+Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
+
+**Coming from 0.9: delete H3 Motion Context and H3 Motion Context Trim, add
+them again and rewire them.** Both lost settings, and ComfyUI stores a
+node's settings by position, so the old values land in the wrong boxes,
+sometimes without an error. Chains already on disk still work.
+
+**New: H3 Motion Context Nexus**, the whole job in one node. Models, prompt,
+clips, chaining, upscale, movie and players, with nothing to wire. It runs
+the same code as the separate nodes, which all stay.
+
+- Three modes: Text, First / Last and Reference (pictures, video, sound and
+  RefMods).
+- Every run of a clip is kept as a take. Switch between takes at any time;
+  each keeps its own upscale.
+- Low-res and upscaled players side by side, linked if you like, with joins
+  marked and a pixel viewer.
+- **Audio track:** load one song, voice or other sound and it plays under
+  the whole chain. Every clip finds its own part, H3 makes the picture to
+  it, and finished clips and movies carry the original sound.
+- Low-res refine, upscale, 48 fps, sharpening and the movie are built in.
+  Auto upscale can run on Approve or on every take.
+- **Story** is built in: switch the Prompt tab from Single clip to Story.
+- **Enhancer:** rewrites the prompt and describes your pictures with an LLM
+  on your own machine, through llama.cpp or any server that speaks the
+  OpenAI chat API.
+- Custom sigmas, ComfyUI's attention backends, Sage and Sparse Attention
+  (Sol-Attn, Spark or SLA). Spark needs ComfyUI 0.48.0 or newer.
+- A Memory setting plans for an 8, 16, 24 or 32 GB card. Auto reads yours.
+- **Plugins:** a node from another pack can run on every Nexus clip, with
+  its own section in the panel. Roycho's Geiru protection is the first. The
+  README has the rules for pack authors.
+- Presets, LoRAs with trigger words, a run timer, full screen, looks, and a
+  Help section found by search.
+
+**New: H3 Motion Context Story.** A local LLM writes a whole chained film
+from one idea: the plan, the dialogue and every clip's prompt, each picking
+up from what the last clip really ended on. One node, one output.
+
+- Dialogue is written for you, or taken word for word from your own lines.
+- Every beat and prompt can be edited. Beats you edit are locked, and the
+  plan is built around them. A steer changes the next clip only.
+- References can be added or swapped partway through a film.
+- **Music video:** your lyrics in place of dialogue, sung to your song.
+- Carries on a chain whose first clips were made without it.
+- Needs a capable LLM with a vision file. Qwen4 35B A3B is recommended. See
+  README, Story, Which LLM.
+
+**Removed**
+
+- **The pinned hold**, and the `hold` setting with it. The masked hold is
+  the only one now. It redraws nothing and costs no extra tokens.
+- **Chaining from frames.** Motion Context's `context_frames`,
+  `context_audio`, `audio_vae` and `vae` inputs are gone. Chain from the
+  latent, with Save Latent and Load Latent.
+- **Trim's `level_first_frame`.** It fixed the bright first frame the pinned
+  hold caused.
+- **H3 Refine Blend, H3 Join Match and H3 Sigmas Tail**, as announced in
+  0.8. Delete them if a workflow still has them.
+
+**Chain Upscale**
+
+- **Sharpen**, in the Video card. Crisps up the finished frames: soft edges
+  get sharper, crisp ones are left alone (contrast adaptive sharpening,
+  AMD's RCAS). 0 is off, 0.35 is gentle, 1 the strongest.
+- **Much faster decode and 48 fps on 8 and 16 GB cards.** Models now leave
+  the graphics card and RAM before those steps. On an 8 GB card, one clip's
+  48 fps step with FILM went from 590 seconds to 80. 24 and 32 GB cards keep
+  the RAM copy, as in 0.9.3.
+- **The player no longer slows a render down.** A video open in the panel,
+  even paused, took graphics card time from H3. While anything is queued or
+  running it now shows a still picture, and the video comes back
+  afterwards. Press play or click a tile to watch one anyway.
+- **LoRAs behind an If/Else Switch are recorded with the clip.** Before,
+  the clip was saved as having none, so "from the clip" refined it without
+  them and nothing said so. Clips made that way need a new low-res run, or
+  LoRAs set to "from the wire".
+- Replacing the upscale model or a recorded LoRA with another file of the
+  same name marks the clips made with it out of date.
+- **Stop** only stops this panel's own run, or takes it out of the queue if
+  it is still waiting.
+- **Redo clip** checks the run is good before it deletes anything.
+- A file that can't be deleted, such as one open in a player, is named in
+  an error instead of being skipped without a word.
+
+**The Chain node**
+
+- Only its own finished run moves the chain on. Before, any other workflow
+  finishing could.
+- It stops if the workflow, the folder or the clip numbers change during a
+  run, or if it can't tell whether clip 1 exists.
+- `segments` can be wired from a number node.
+- **Clear latents** shows the folder and asks you to confirm.
+
+**Sparse Hold**
+
+- **Works with `spark-attn`.** Spark reorders the picture before it picks
+  what to look at, so on 0.9 the rows kept at full attention were not the
+  join, and nothing said so. The join now stays in place.
+- Refuses `sink_conditioning` set to `text_and_audio`, which leaves the join
+  out when the clip has references.
+
+**H3 Disk Decode** remembers which video VAE made its frames, and won't
+resume a decode with a different one. Frames saved by an older version need
+a new `output_name`.
+
 ## 0.9.3 - 2026-12-09
 
 Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.

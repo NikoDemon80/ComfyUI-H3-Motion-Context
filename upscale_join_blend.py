@@ -32,7 +32,7 @@ first steps, which holds for every length on the sync list (73, 124,
 175, 226, 277, 328, 379) and is checked anyway.
 """
 
-from .refine_blend import FRAME_PER_TOKEN, nearest_valid, steps_for_frames
+from .frame_grid import FRAME_PER_TOKEN, nearest_valid, steps_for_frames
 
 PREFIX = "h3_motion_context: chain upscale"
 

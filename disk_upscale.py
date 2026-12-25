@@ -36,6 +36,7 @@ import torch
 from PIL import Image
 
 from . import frame_smooth
+from .upscale_plan import fingerprint
 from .video_out import write_video as write_mp4  # noqa: F401  (re-exported)
 from .tile_plan import (
     axis_tiles,
@@ -278,17 +279,46 @@ def _latent_id(video, audio, trim_frames):
     return digest.hexdigest()
 
 
+def _video_vae_id(vae):
+    """Stable across reloads. Stock and Sol share a wrapper and can even
+    share a model class. Include the decoder, its normalization and a small
+    sample of each weight, not a copy of the whole VAE."""
+    model = getattr(vae, "first_stage_model", vae)
+    state = model.state_dict() if hasattr(model, "state_dict") else {}
+    return fingerprint({
+        "model": model,
+        "decoder": getattr(model, "decoder", None),
+        "dtype": str(getattr(vae, "vae_dtype", None)),
+        "config": {k: getattr(model, k, None) for k in (
+            "noncausal", "tile_size", "tile_overlap_min", "tokens_chunk_size",
+            "token_overlap", "latents_mean", "latents_std", "pixel_mean",
+            "pixel_std")},
+        "weights": {k: v for k, v in state.items()
+                    if not k.startswith(("encoder.", "quant_conv."))},
+    }, head=256)
+
+
 def _prepare_folder(frames_dir, manifest_path, manifest):
     os.makedirs(frames_dir, exist_ok=True)
+    existing = None
     if os.path.isfile(manifest_path):
         with open(manifest_path, "r", encoding="utf-8") as handle:
             existing = json.load(handle)
-        if existing != manifest:
+        if not isinstance(existing, dict) or dict(
+                existing, video_vae_id=manifest["video_vae_id"]) != manifest:
             raise ValueError(
                 "%s: this output_name belongs to a different clip. Use a "
                 "new name or delete %s."
                 % (DECODE, os.path.dirname(manifest_path)))
-    else:
+    if existing != manifest:
+        # With no record, or one too old to name the VAE, nothing says
+        # which VAE made the PNGs there. An empty folder is fine to use.
+        with os.scandir(frames_dir) as entries:
+            if any(e.name.lower().endswith(".png") for e in entries):
+                raise ValueError(
+                    "%s: the saved frames were made with a different or "
+                    "unknown video VAE. Use a new output_name or delete %s."
+                    % (DECODE, os.path.dirname(manifest_path)))
         temp_path = manifest_path + ".tmp"
         with open(temp_path, "w", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
@@ -669,6 +699,7 @@ class MiniMaxH3DiskDecode:
         manifest_path = os.path.join(root, "manifest.json")
         manifest = {
             "latent_id": _latent_id(video, audio, trim_frames),
+            "video_vae_id": _video_vae_id(vae),
             "height": int(video.shape[3]) * 16,
             "width": int(video.shape[4]) * 16,
             "fps": FPS,

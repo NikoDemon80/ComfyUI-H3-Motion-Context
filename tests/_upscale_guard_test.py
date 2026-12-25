@@ -125,17 +125,17 @@ def nodes_part(outdir):
     sys.modules["h3ug_pkg"] = pkg
     gd.stub_module("h3ug_pkg.layout_contract", ensure=lambda *a: None,
                    is_checked=lambda: True)
-    gd.stub_module("h3ug_pkg.level_match",
-                   level_match=lambda a, b, top=1.0: (a, (1.0, 1.0, 1.0)))
     import h3ug_pkg.nodes as nodes
 
     assert nodes.NOTE_KEY == "h3mc" and nodes.UPSCALE_GUARD == "upscale_guard"
-    spec = nodes.MiniMaxH3MotionContext.INPUT_TYPES()["required"]
-    assert spec["hold"][1]["default"] == "masked", spec["hold"]
+    spec = nodes.MiniMaxH3MotionContext.INPUT_TYPES()
+    assert "hold" not in spec["required"], "the hold setting is retired"
+    assert list(spec["optional"]) == ["context_latent"], spec["optional"]
+    assert nodes.HOLD == "masked"
 
     # the first clip: no previous clip, the note still says what happened
     mc = nodes.MiniMaxH3MotionContext()
-    out = mc.apply("cond", "vae", {"samples": "s"}, "22", geiru_drop=True)
+    out = mc.apply("cond", {"samples": "s"}, "22", geiru_drop=True)
     note = out[2]["h3mc"]
     assert note == {"hold": "masked", "held": None, "context": False,
                     "geiru_drop": 17}, note
@@ -170,20 +170,20 @@ def nodes_part(outdir):
             raise AssertionError("accepted %r" % (bad,))
     assert not saved, "nothing written for a malformed record"
 
-    # masked hold with its latent output unwired stops before anything
-    # runs; wired, or with no run to check, it goes on (into _masked, which
-    # the fakes cannot run, so only the check is tested here)
+    # with its latent output unwired the hold stops before anything runs;
+    # wired, or with no run to check, it goes on (into _hold, which the
+    # fakes here cannot run; the smoke test runs it end to end)
     unwired = {"5": {"class_type": "MiniMaxH3MotionContext", "inputs": {}},
                "6": {"class_type": "Sampler", "inputs": {"positive":
                                                          ["5", 0]}}}
     try:
-        mc.apply("cond", "vae", {"samples": "s"}, "22", hold="masked",
+        mc.apply("cond", {"samples": "s"}, "22",
                  context_latent={"samples": "p"}, graph=unwired,
                  unique_id="5")
     except ValueError as error:
         assert "latent output is not wired" in str(error), str(error)
     else:
-        raise AssertionError("masked hold ran with its output unwired")
+        raise AssertionError("the hold ran with its output unwired")
     wired = dict(unwired, **{"7": {"class_type": "Adapter",
                                    "inputs": {"latent": ["5", 2]}}})
     assert nodes._output_linked(wired, "5", 2)
@@ -207,9 +207,9 @@ def nodes_part(outdir):
     assert note["chain_folder"] == "h3_context" and note["shot"] == 2, note
     note = load.load("h3_context/clip_00001.safetensors", 1)[0]["h3mc"]
     assert note["chain_folder"] is None, note
-    print("nodes: h3mc note on the latent, masked by default, Save Latent "
+    print("nodes: h3mc note on the latent says masked, no hold setting, Save Latent "
           "records the protection record (off too) and refuses a bad one; "
-          "masked hold stops with its output unwired; a single file is "
+          "the hold stops with its output unwired; a single file is "
           "not named as a chain folder")
 
 

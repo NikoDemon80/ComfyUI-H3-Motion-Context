@@ -14,9 +14,11 @@ import json
 import os
 import shutil
 import struct
+import logging
 import sys
 import tempfile
 import types
+from unittest.mock import patch
 
 import numpy as np
 
@@ -30,6 +32,7 @@ SIGMAS = []
 FPS_SEEN = []
 SMOOTHED = []
 LABELS = []
+SHARPENED = []
 
 try:
     from PIL import Image as PIL_IMAGE
@@ -164,7 +167,7 @@ def install(outdir):
 
     stub("nodes", _st_load=load, _write_safetensors=save,
          _under_output=under_output, _under_root=under_root)
-    stub("refine_blend", steps_for_frames=steps_for_frames)
+    stub("frame_grid", steps_for_frames=steps_for_frames)
 
     # the refine's sampler and sigmas are built on the node from its own
     # settings: stand-ins that say which settings they came from
@@ -320,6 +323,20 @@ def install(outdir):
          model_list=lambda: ["rife_v4.26_heavy.safetensors"],
          check_model=check_model, multiplier=multiplier, smoothed=smoothed)
     stub("upscale_join_blend", blend_head=blend_head)
+
+    def sharp_label(amount):
+        try:
+            a = min(1.0, max(0.0, float(amount)))
+        except (TypeError, ValueError):
+            return ""
+        return "%.2f" % a if a > 0 else ""
+
+    def sharpened(frames, amount):
+        # the fake frames are empty files: record the amount, pass them on
+        SHARPENED.append(sharp_label(amount))
+        return frames
+    stub("sharpen", AMOUNT_MIN=0.0, AMOUNT_MAX=1.0, label=sharp_label,
+         sharpened=sharpened)
     import h3up_pkg.upscale_pass as up
     return up
 
@@ -430,24 +447,201 @@ def vram_checks():
         print("VRAM: Dynamic VRAM model keeps its RAM copy, the rest unload fully")
 
         del calls[:]
-        clone = Model(True, base=dyn)
-        mm.current_loaded_models = [Loaded(clone), Loaded(plain)]
-        vram.unload_keep_ram(dyn)
-        assert clone.vram_freed and not any(c[0] == "clones" for c in calls), calls
-        print("VRAM: after the refine a Dynamic VRAM model and its clones keep RAM")
-
-        del calls[:]
-        p2 = Model(False)
-        mm.current_loaded_models = [Loaded(p2)]
-        vram.unload_keep_ram(p2)
-        assert calls[0] == ("clones", p2, False), calls
-        print("VRAM: after the refine a plain model unloads with its clones, as before")
-
-        del calls[:]
         del mm.current_loaded_models
         vram.free_vram_keep_ram()
         assert calls[:2] == [("all",), ("empty",)], calls
         print("VRAM: a ComfyUI without Dynamic VRAM unloads everything, as before")
+
+        del calls[:]
+        mm.reset_cast_buffers = lambda: calls.append(("reset",))
+        mm.free_pins = lambda size, evict_active=False: calls.append(("pins", size, evict_active))
+        vram.free_all("test")
+        assert [c[0] for c in calls] == ["all", "reset", "pins", "empty"], calls
+        assert calls[2][1] >= 1e30 and calls[2][2] is True, calls
+        print("VRAM: free_all unloads every model, resets cast buffers, frees pinned RAM")
+
+        del calls[:]
+        del mm.reset_cast_buffers, mm.free_pins
+        vram.free_all()
+        assert [c[0] for c in calls] == ["all", "empty"], calls
+        def boom(*a, **k):
+            raise RuntimeError("x")
+        mm.reset_cast_buffers = boom
+        mm.free_pins = boom
+        vram.free_all()
+        print("VRAM: free_all works without those functions, and when they fail")
+
+        # how much Dynamic VRAM still holds, read only
+        import types as _t
+        assert vram.aimdo_text() == "", vram.aimdo_text()
+        aimdo = _t.ModuleType("comfy_aimdo")
+        ctl = _t.ModuleType("comfy_aimdo.control")
+        ctl.lib = object()
+        ctl.devctxs = [1]
+        ctl.get_total_vram_usage = lambda: int(0.1 * vram.GB)
+        aimdo.control = ctl
+        saved_mods = {k: sys.modules.get(k) for k in ("comfy_aimdo", "comfy_aimdo.control")}
+        sys.modules.update({"comfy_aimdo": aimdo, "comfy_aimdo.control": ctl})
+        try:
+            text = vram.aimdo_text()
+        finally:
+            for k, v in saved_mods.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        assert text == "Dynamic VRAM still holds 0.1 GB", text
+        print("VRAM: the clean-up line says how much Dynamic VRAM still holds")
+
+        # the compiler memory graph: let go as ComfyUI does between nodes
+        import threading as _th
+        mp = _t.ModuleType("comfy.model_prefetch")
+        cleaned = []
+
+        class Graph:
+            physical_bytes = int(4.6 * vram.GB)
+        mp.MALLOC_GRAPHS = {_th.get_ident(): Graph()}
+
+        def cleanup():
+            cleaned.append(1)
+            mp.MALLOC_GRAPHS.pop(_th.get_ident(), None)
+        mp.cleanup_prefetch_queues = cleanup
+        sys.modules["comfy.model_prefetch"] = mp
+        sys.modules["comfy"].model_prefetch = mp
+        try:
+            del calls[:]
+            mm.synchronize = lambda: calls.append(("sync",))
+            text = vram._release_compiler_graph(mm)
+            assert text == "compiler memory graph released (4.6 GB)", text
+            assert cleaned == [1] and ("sync",) in calls, (cleaned, calls)
+            assert vram._release_compiler_graph(mm) is None
+            del calls[:]
+            vram.free_all("test")
+            assert len(cleaned) == 3, cleaned
+            # the 24 and 32 GB path (RAM copies kept) lets it go too
+            mp.MALLOC_GRAPHS[_th.get_ident()] = Graph()
+            real_keep = vram.free_vram_keep_ram
+            vram.free_vram_keep_ram = lambda: None
+            try:
+                vram.set_memory_class("24")
+                vram.clear_for("test")
+            finally:
+                vram.free_vram_keep_ram = real_keep
+                vram.set_memory_class(None)
+            assert len(cleaned) == 4 and not mp.MALLOC_GRAPHS, cleaned
+        finally:
+            del sys.modules["comfy.model_prefetch"]
+            del sys.modules["comfy"].model_prefetch
+            del mm.synchronize
+        print("VRAM: the clean-up lets go of the compiler's memory graph, as ComfyUI does between nodes")
+
+
+        # a model copy is unloaded fully while alive; stuck entries are named
+        del calls[:]
+        vram.unload_now(dyn)
+        assert calls[0] == ("clones", dyn, False) and calls[-1] == ("empty",), calls
+        vram.unload_now(None)
+
+        class Inner:
+            pass
+        inner = Inner()
+
+        class Dead:
+            def is_dead(self):
+                return True
+
+            def real_model(self):
+                return inner
+        mm.current_loaded_models = [Dead(), Loaded(plain)]
+        assert vram._orphans() == ["Inner"], vram._orphans()
+        del calls[:]
+        mm.reset_cast_buffers = lambda: None
+        mm.free_pins = lambda size, evict_active=False: 0
+        records = []
+        handler = logging.Handler()
+        handler.emit = lambda r: records.append(r.getMessage())
+        vram._LOG.addHandler(handler)
+        level = vram._LOG.level
+        vram._LOG.setLevel(logging.INFO)
+        try:
+            vram.free_all("test")
+        finally:
+            vram._LOG.removeHandler(handler)
+            vram._LOG.setLevel(level)
+        assert any("1 stuck model entries (Inner)" in r for r in records), records
+        print("VRAM: a copy unloads fully while alive; stuck entries show in the memory line")
+
+        # the room for 48 fps: measured at each clean-up, estimated before
+        import types
+        G = vram.GB
+        real = sys.modules.get("torch")
+        card = {"free": 1.3 * G, "reserved": 0.2 * G}
+        sys.modules["torch"] = types.SimpleNamespace(cuda=types.SimpleNamespace(
+            is_available=lambda: True,
+            mem_get_info=lambda: (card["free"], 8 * G),
+            memory_reserved=lambda: card["reserved"]))
+        try:
+            vram._ROOM[0] = None
+            got = vram.room()
+            assert got == {"gb": 1.5, "measured": False, "total": 8.0}, got
+            card["free"] = 6.7 * G
+            vram._measure_room()
+            card["free"] = 0.5 * G
+            got = vram.room()
+            assert got == {"gb": 6.9, "measured": True, "total": 8.0}, got
+            # no graphics card, whatever the computer running this test has
+            sys.modules["torch"].cuda.is_available = lambda: False
+            assert vram.room() is None
+        finally:
+            vram._ROOM[0] = None
+            if real is None:
+                sys.modules.pop("torch", None)
+            else:
+                sys.modules["torch"] = real
+        print("VRAM: the room for 48 fps is measured at each clean-up, estimated before")
+
+        # memory class: read from the card, or set; 24 and 32 keep RAM
+        import types
+        G = vram.GB
+        real = sys.modules.get("torch")
+        sizes = {"gb": 8}
+        props = types.SimpleNamespace(total_memory=0)
+
+        def device_props(i):
+            props.total_memory = sizes["gb"] * G
+            return props
+        fake2 = types.SimpleNamespace(cuda=types.SimpleNamespace(
+            is_available=lambda: True, get_device_properties=device_props))
+        sys.modules["torch"] = fake2
+        try:
+            got = []
+            for gb in (8, 12, 16, 20, 24, 32, 48):
+                sizes["gb"] = gb
+                got.append(vram.detected_class())
+            assert got == ["8", "16", "16", "24", "24", "32", "32"], got
+            sizes["gb"] = 8
+            vram.set_memory_class("32")
+            assert vram.memory_class() == "32"
+            used = []
+            real_all, real_keep = vram.free_all, vram.free_vram_keep_ram
+            vram.free_all = lambda why="": used.append("all")
+            vram.free_vram_keep_ram = lambda: used.append("keep")
+            try:
+                vram.clear_for("x")
+                vram.set_memory_class("auto")
+                assert vram.memory_class() == "8"
+                vram.clear_for("x")
+            finally:
+                vram.free_all, vram.free_vram_keep_ram = real_all, real_keep
+            assert used == ["keep", "all"], used
+            vram.set_memory_class(None)
+        finally:
+            if real is None:
+                sys.modules.pop("torch", None)
+            else:
+                sys.modules["torch"] = real
+        print("VRAM: memory class read from the card; 24 and 32 keep RAM, 8 and 16 clear it")
+        assert "GB free" in vram.memory_text() or vram.memory_text() == "memory unknown"
     finally:
         for k in list(mm.__dict__):
             if k not in saved:
@@ -628,6 +822,22 @@ def main():
                                            "h3_context_upscaled.mp4"]
     print("CRF change: clip 3 and the movie re-encoded, no upscale")
 
+    # deleting the movie: the clips and their upscales stay, and the next
+    # Make movie joins them again
+    rec_path = os.path.join(outdir, "h3_chain_upscale", "h3_context",
+                            "chain.json")
+    assert up.delete_movie("h3_context")
+    st = up.chain_status("h3_context", key(crf=10))
+    assert st["videos"]["movie"] is None and not st["movie"], st["videos"]
+    assert sorted(st["videos"]["clips"]) == ["1", "2", "3"]
+    assert "movie" not in up.plan.read_json(rec_path)
+    assert not up.delete_movie("h3_context"), "nothing left to delete"
+    CALLS.clear()
+    movie(crf=10)
+    assert not kinds("upscale") and up.chain_status(
+        "h3_context", key(crf=10))["videos"]["movie"], CALLS
+    print("delete movie: only the movie goes; Make movie joins it again")
+
     # redo clip 2: clip 3's head is now stale and the panel says so
     assert up.redo_clip("h3_context", 2)
     st = up.chain_status("h3_context")
@@ -717,6 +927,27 @@ def main():
     movie(soundtrack={"waveform": st_wave, "sample_rate": RATE})
     joined = [c for c in kinds("mp4") if c[1].endswith("_upscaled.mp4")]
     assert joined and joined[-1][3] == (2, int(round(328 / 24.0 * RATE)))
+    # a clip's own audio track (Nexus), in place of its decoded sound
+    own = np.full((2, RATE), 0.5, np.float32)
+    CALLS.clear()
+    run(2, clip_sound=(own, RATE, "a.mp3 at 3.5"))
+    wave = kinds("mp4")[0]
+    assert not kinds("upscale") and wave[3] == (2, int(round(
+        124 / 24.0 * RATE))), wave
+    assert up.chain_status("h3_context", {
+        "codec": "H.264", "crf": base["crf"], "encoder_speed":
+        base["encoder_speed"], "audio_kbps": base["audio_kbps"],
+        "gpu_encode": base["gpu_encode"], "sound": "chain audio"})[
+            "states"][1]["state"] == "done", "the panel need not know the track"
+    CALLS.clear()
+    run(2, clip_sound=(own, RATE, "a.mp3 at 3.5"))
+    assert not kinds("mp4"), "the same track again is already done"
+    run(2, clip_sound=(own, RATE, "a.mp3 at 9.0"))
+    assert kinds("mp4") and not kinds("upscale"), \
+        "another place on the track remakes only the video"
+    run(2)
+    print("sound: a clip's own audio track goes on its video, cut to the "
+          "picture; another place on it remakes only the video")
     print("sound: silent clip has no audio; a 30s mono soundtrack becomes "
           "stereo cut to the movie's length")
 
@@ -1220,6 +1451,31 @@ def main():
         else:
             raise AssertionError("preview of %r" % bad)
     print("player: browser copy into temp, frame grab, unknown clips refused")
+
+    # A locked file (or a no-op deletion) must be reported to the caller,
+    # not counted as cleared, reset or discarded.
+    run(1, output_folder="locked")
+    _, locked = up._chain_paths("h3_context", "locked")
+    mp = up._manifest_path(locked, 1)
+    up.plan.write_json(mp, dict(up.plan.read_json(mp), source="old"))
+    for action, label in (
+            (lambda: up.redo_clip("h3_context", 1, "locked"), "Redo clip"),
+            (lambda: up.clear_frames("h3_context", "locked"), "Clear frames"),
+            (lambda: up.chain_status("h3_context", output_folder="locked"),
+             "old take")):
+        for failure in (PermissionError("busy"), None):
+            with patch.object(shutil, "rmtree", side_effect=failure):
+                try:
+                    action()
+                except OSError as error:
+                    assert label in str(error) and "clip_00001" in str(error)
+                else:
+                    raise AssertionError("deletion reported success: " + label)
+    assert up.clear_frames("h3_context", "locked") == 1
+    assert up.clear_frames("h3_context", "locked") == 0
+    assert up.redo_clip("h3_context", 1, "locked")
+    assert not up.redo_clip("h3_context", 1, "locked")
+    print("failed deletions reported; absent folders not counted")
 
     model_ids(up)
 

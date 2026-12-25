@@ -17,6 +17,7 @@ import os
 import struct
 import sys
 import tempfile
+from unittest.mock import patch
 
 import numpy as np
 
@@ -58,6 +59,46 @@ def _clip_record():
     m = importlib.util.module_from_spec(s)
     s.loader.exec_module(m)
     return m
+
+
+def check_replacements(up, node, base, outdir):
+    args = dict(base, clip_index=1, output_folder="replacements", make_video=True)
+    files = {("loras", "a.safetensors"): os.path.join(outdir, "a.safetensors"),
+             ("latent_upscale_models", "u"): os.path.join(outdir, "u")}
+    for path in files.values():
+        with open(path, "wb") as handle:
+            handle.write(b"old")
+
+    def status():
+        return up.chain_status("h3_context", output_folder="replacements")
+
+    with patch.object(up.folder_paths, "get_full_path", create=True,
+                      side_effect=lambda folder, name: files.get((folder, name))):
+        node.run(**args)
+        for path, why in zip(files.values(), ("loras", "upscaler")):
+            count = len(t.kinds("refine"))
+            node.run(**args)
+            assert len(t.kinds("refine")) == count and status()["done"] == [1]
+            # Replace the file, preserving size and mtime.
+            st = os.stat(path)
+            with open(path + ".new", "wb") as handle:
+                handle.write(b"new")
+            os.utime(path + ".new", ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.replace(path + ".new", path)
+            state = status()["states"][0]
+            assert state["state"] == "stale" and state["why"] == why, state
+            node.run(**args)
+            assert len(t.kinds("refine")) == count + 1 and status()["done"] == [1]
+
+        args.update(scale="1x", lora_source="from the wire")
+        node.run(**args)
+        count = len(t.kinds("refine"))
+        for path in files.values():
+            os.remove(path)
+        assert status()["done"] == [1]
+        node.run(**args)
+        assert len(t.kinds("refine")) == count
+    print("weight replacements: status and reuse agree; unused files ignored")
 
 
 def main():
@@ -164,6 +205,7 @@ def main():
                             "loras": "b 0.50, a 1.00", "problem": None,
                             "protection": None}, \
         st["record"]
+    check_replacements(up, node, base, outdir)
 
     # old clips: nothing recorded, wired conditioning and model as before
     outdir2 = tempfile.mkdtemp()

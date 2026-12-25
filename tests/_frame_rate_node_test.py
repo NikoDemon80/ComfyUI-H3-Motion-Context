@@ -176,6 +176,32 @@ def main():
     assert up._mp4_key(key())["smooth_model"] == MODEL
     assert up._mp4_key(dict(key(), smooth_model=None)) is None
 
+    # sharpening: recorded with each clip's video, and changing it only
+    # makes the video again from the kept frames
+    import json
+    sharp = len(t.SHARPENED)
+    run(3, sharpen=0.35)
+    assert t.SHARPENED[sharp:] == ["0.35"], t.SHARPENED[sharp:]
+    with open(up._manifest_path(root, 3)) as f:
+        made = json.load(f)["mp4_key"]
+    assert made.get("sharpen") == "0.35", made
+    sharp_key = dict(key(), sharpen="0.35")
+    assert up._mp4_key(sharp_key)["sharpen"] == "0.35"
+    assert "sharpen" not in up._mp4_key(dict(key(), sharpen=0))
+    assert up.chain_status("h3_context", sharp_key)["states"][2]["state"] == "done"
+    st = up.chain_status("h3_context", key())
+    assert st["states"][2]["state"] == "encode", st["states"][2]
+    refines = len([c for c in t.CALLS if c[0] == "refine"])
+    sharp = len(t.SHARPENED)
+    run(3, sharpen=0)
+    assert len([c for c in t.CALLS if c[0] == "refine"]) == refines, \
+        "a sharpen change must not refine again"
+    assert t.SHARPENED[sharp:] == [], "off: the frames are not sharpened"
+    with open(up._manifest_path(root, 3)) as f:
+        assert "sharpen" not in json.load(f)["mp4_key"]
+    print("sharpen: recorded with the clip's video; changing it re-encodes "
+          "from the kept frames, nothing upscaled again")
+
     # separate clips at 48, movie made the slow way (clip 2 at 24, so it
     # cannot be copied): each clip through the model on its own, so the
     # cut between two clips is never blended

@@ -1,5 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { isRunning, watchRuns } from "./h3_run_watch.js";
 
 // Panel for H3 Chain Upscale. The node's own widgets stay underneath,
 // hidden, and stay the source of truth: workflows save and load them as
@@ -41,7 +42,8 @@ const MESSAGE_MS = 10000;   // how long a run's message stays on the status line
 
 const NUMBER_STEP = { token_budget: 1024, tile_overlap: 32,
                       min_tile_size: 32, custom_scale: 0.05,
-                      start_noise: 1, upscale_steps: 1, crf: 1 };
+                      start_noise: 1, upscale_steps: 1, crf: 1,
+                      sharpen: 0.05 };
 
 const CLIP_TIP = "Upscale only the selected clip, if it needs it. A finished, "
   + "current clip is left as it is; a stopped one picks up where it stopped; "
@@ -357,7 +359,16 @@ function mp4Key(node) {
     key.frame_rate = "48";
     key.smooth_model = String(value(node, "smooth_model") ?? "");
   }
+  // recorded as "0.35", nothing when off
+  const sharpen = sharpenAmount(node);
+  if (sharpen) key.sharpen = sharpen;
   return key;
+}
+
+// The sharpen amount the way a video records it: "0.35", "" for off.
+function sharpenAmount(node) {
+  const v = Number(value(node, "sharpen"));
+  return v > 0 ? Math.min(1, v).toFixed(2) : "";
 }
 
 function separate(node) {
@@ -449,9 +460,21 @@ async function post(path, body) {
 }
 
 function isThisNode(node, id) {
-  const s = String(id ?? "");
-  const own = String(node.id);
-  return s === own || s.endsWith(":" + own);
+  // Local node numbers can repeat across subgraphs. Match the whole
+  // execution path, and refuse an ambiguous shared subgraph.
+  const path = [node.id];
+  let graph = graphOf(node);
+  const root = app.rootGraph || app.graph;
+  const seen = new Set();
+  while (graph && graph !== root) {
+    if (seen.has(graph)) return false;
+    seen.add(graph);
+    const holder = holderOf(graph);
+    if (!holder) return false;
+    path.unshift(holder.id);
+    graph = graphOf(holder);
+  }
+  return String(id ?? "") === path.join(":");
 }
 
 // ---------------------------------------------------------------------
@@ -482,6 +505,9 @@ function describe(was, now) {
   else if (now && wasRate === 48 && was.smooth_model !== now.smooth_model) {
     text += `, smoothed with ${was.smooth_model}`;
   }
+  if (now && (was.sharpen || "") !== (now.sharpen || "")) {
+    text += was.sharpen ? `, sharpen ${was.sharpen}` : ", not sharpened";
+  }
   return text;
 }
 
@@ -501,7 +527,11 @@ function unfinished(status) {
 }
 
 function stateOf(status, index) {
-  return (status?.states || []).find((s) => s.clip === index) || null;
+  // Status returns one row per clip in order. Avoid rescanning the chain
+  // for every tile on every progress event.
+  const states = status?.states;
+  const row = states?.[index - 1];
+  return row?.clip === index ? row : states?.find((s) => s.clip === index) || null;
 }
 
 function clipLine(node, index) {
@@ -525,6 +555,8 @@ function clipLine(node, index) {
     line = `Clip ${index}: stopped partway. Upscaling it picks it up.`;
   } else if (s.why === "lowres") {
     line = `Clip ${index}: out of date, its source clip was remade.`;
+  } else if (s.why === "upscaler" || s.why === "loras") {
+    line = `Clip ${index}: out of date, ${s.why === "upscaler" ? "the upscale model" : "a recorded LoRA"} changed or is missing.`;
   } else if (s.why === "joins") {
     line = separate(node)
       ? `Clip ${index}: out of date, it was upscaled joined to clip ${index - 1}. Upscale it again on its own.`
@@ -622,9 +654,9 @@ function movieButton(node) {
 // kind is stop, chain (upscale the clips that need it), movie or none.
 function mainAction(node) {
   const ui = node._h3cu;
-  if (ui.awaiting) {
-    return { kind: "stop", enabled: true,
-             text: ui.mode === "movie" ? "Stop making the movie" : "Stop",
+  if (ui.run) {
+    return { kind: "stop", enabled: !ui.run.stopping,
+             text: ui.run.stopping ? "Stopping…" : ui.run.mode === "movie" ? "Stop making the movie" : "Stop",
              title: "Interrupt the current run. Finished work is kept." };
   }
   const st = ui.status;
@@ -675,7 +707,7 @@ function statusLine(node) {
   }
   // a run is going, started here or, following Save Latent, by the Chain
   // node: say what it is doing, not how the half-made clip looks on disk
-  if (ui.awaiting || ui.runActive) {
+  if (ui.run || ui.runActive) {
     return { text: ui.stage || "Working", title: detail, cls: "" };
   }
   if (ui.stage && Date.now() - (ui.stageAt || 0) < MESSAGE_MS) {
@@ -803,7 +835,9 @@ function videoSummary(node) {
     : ` · CRF ${value(node, "crf")} · ${value(node, "encoder_speed")} · ` +
       `${value(node, "audio_kbps")}k`;
   const rate = at48(node) ? " · 48 fps" : "";
-  return `${codec}${enc}${rate} · ${value(node, "sound")}`;
+  const amount = sharpenAmount(node);
+  const sharp = amount ? ` · sharpen ${amount}` : "";
+  return `${codec}${enc}${rate}${sharp} · ${value(node, "sound")}`;
 }
 
 // ---------------------------------------------------------------------
@@ -998,14 +1032,16 @@ function makeTile(node, i, url) {
     tile.append(el("span", "n solo", String(i)));
   }
   tile.onclick = () => {
-    if (following(node)) {
-      // following Save Latent decides the clip being upscaled, so a tile
-      // only picks what the player shows
+    if (following(node) || node._h3cu.run) {
+      // following Save Latent, or a run under way, decides the clip being
+      // upscaled, so a tile only picks what the player shows
       node._h3cu.viewClip = i;
       node._h3cu.playSrc = "clip";
+      node._h3cu.asked = true;
       paint(node);
       return;
     }
+    if (node._h3cu.clearing) return;
     setClip(node, i);
     changed(node);
   };
@@ -1028,7 +1064,7 @@ function paintStrip(node) {
       let joinClass = "h3cu-join";
       if (!s || s.state === "new" || s.state === "partial") {
         joinClass += " none";
-      } else if (s.state === "stale" && s.why !== "lowres") {
+      } else if (s.state === "stale" && !["lowres", "upscaler", "loras"].includes(s.why)) {
         joinClass += " bad";
       }
       let join = ui.joins?.get(i);
@@ -1051,6 +1087,7 @@ function paintStrip(node) {
     key.push(i, url);
   }
   for (const i of [...tiles.keys()]) if (i > n) tiles.delete(i);
+  if (ui.joins) for (const i of ui.joins.keys()) if (i > n) ui.joins.delete(i);
   const order = key.join("|");
   if (order !== ui.stripKey) {
     ui.stripKey = order;
@@ -1094,6 +1131,8 @@ function playClip(node) {
   const st = ui.status;
   const count = st && !st.error ? (st.clips | 0) : 0;
   if (!following(node)) {
+    // during a run a tile picks what the player shows
+    if (ui.run && ui.viewClip && ui.viewClip <= count) return ui.viewClip;
     const index = clipIndex(node);
     return count && index <= count ? index : null;
   }
@@ -1140,7 +1179,7 @@ async function startPreview(node) {
   const now = playing(node);
   if (!now || ui.proxy?.for === now.url) return;
   const job = ui.proxy = { for: now.url, url: null, error: null,
-                           at: ui.video.currentTime || 0 };
+                           at: timeNow(ui) };
   ui.noPicture = false;
   paint(node);
   const gpu = (ui.status?.gpu || []).includes("h264_nvenc")
@@ -1167,9 +1206,10 @@ const ENCODERS = { h264_nvenc: "GPU", hevc_nvenc: "GPU", libx264: "CPU",
 function infoLine(node) {
   const ui = node._h3cu;
   const now = playing(node);
-  const v = ui.video;
-  if (!now || !ui.srcNow || !v.videoWidth) return "";
-  const parts = [`${v.videoWidth}x${v.videoHeight}`, `${fps(node)} fps`];
+  const w = ui.rest ? ui.rest.w : ui.video.videoWidth;
+  const h = ui.rest ? ui.rest.h : ui.video.videoHeight;
+  if (!now || !ui.srcNow || !w) return "";
+  const parts = [`${w}x${h}`, `${fps(node)} fps`];
   if (now.codec) {
     const how = ENCODERS[now.encoder];
     parts.push(how ? `${now.codec} (${how})` : now.codec);
@@ -1181,8 +1221,79 @@ function infoLine(node) {
   return parts.join(", ");
 }
 
+// ---- resting while ComfyUI is working ----
+// A video held open by the page, even paused, slows the render down. So
+// while anything is queued or running the player lets go of its file and
+// shows a still picture (the video's own poster), and loads the file again
+// when the run ends or when it is used.
+// ui.rest: {t, d, w, h, play, waking, then}: where the video was, how long
+// and big it is, whether it plays on, and what to do once it is back.
+const NAP_MS = 10000;     // paused this long during a run, it rests again
+
+const timeNow = (ui) => (ui.rest ? ui.rest.t : ui.video.currentTime) || 0;
+const lengthOf = (ui) => {
+  const d = ui.rest ? ui.rest.d : ui.video.duration;
+  return Number.isFinite(d) ? d : 0;
+};
+
+function letGo(ui, rest, picture) {
+  ui.rest = rest;
+  if (picture) ui.video.poster = picture;
+  else ui.video.removeAttribute?.("poster");
+  ui.video.pause?.();
+  ui.video.removeAttribute?.("src");
+  ui.video.load?.();
+}
+
+function restPlayer(node) {
+  const ui = node._h3cu;
+  const v = ui.video;
+  clearTimeout(ui.nap);
+  if (ui.rest || !ui.srcNow || ui.big || ui.noPicture || ui.removed || !isRunning()) return;
+  let picture = null;
+  try {
+    if (v.videoWidth && v.readyState >= 2) {
+      const c = document.createElement("canvas");
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      c.getContext("2d").drawImage(v, 0, 0);
+      picture = c.toDataURL("image/png");
+    }
+  } catch (e) { /* the server's copy of the frame instead */ }
+  letGo(ui, { t: v.currentTime || ui.resumeAt || 0, d: v.duration || 0,
+              w: v.videoWidth, h: v.videoHeight,
+              play: v.paused === false }, picture || frameURL(node)?.url);
+  paint(node);
+}
+
+// load the video again where it was, then do what the user asked for
+function wakePlayer(node, then = null, play = null) {
+  const ui = node._h3cu;
+  if (!ui.rest) return;
+  clearTimeout(ui.nap);
+  ui.rest.then = then;
+  if (play !== null) ui.rest.play = play;
+  if (ui.rest.waking) return;
+  ui.rest.waking = true;
+  ui.video.src = ui.srcNow;
+}
+
+function napSoon(node) {
+  const ui = node._h3cu;
+  clearTimeout(ui.nap);
+  if (!isRunning() || ui.rest) return;
+  ui.nap = setTimeout(() => { if (ui.video.paused) restPlayer(node); }, NAP_MS);
+}
+
+watchRuns((running) => {
+  for (const node of panelNodes()) {
+    if (running) restPlayer(node);
+    else wakePlayer(node);
+  }
+});
+
 function togglePlay(node) {
   const v = node._h3cu.video;
+  if (node._h3cu.rest) { wakePlayer(node, null, true); return; }
   if (v.paused === false) v.pause?.();
   else v.play?.();
 }
@@ -1192,6 +1303,13 @@ function nearestJoin(node) {
   if (!joins.length) return null;
   const now = frameNow(node);
   return joins.reduce((a, b) => (Math.abs(b - now) < Math.abs(a - now) ? b : a));
+}
+
+function playFrom(node, t) {
+  const ui = node._h3cu;
+  if (ui.rest) { ui.rest.t = t; wakePlayer(node, null, true); return; }
+  ui.video.currentTime = t;
+  ui.video.play?.();
 }
 
 function loopJoin(node) {
@@ -1205,8 +1323,7 @@ function loopJoin(node) {
     const f = fps(node);
     ui.joinLoop = { join: j, from: Math.max(0, j / f - JOIN_LEAD_S),
                     to: j / f + JOIN_LEAD_S };
-    ui.video.currentTime = ui.joinLoop.from;
-    ui.video.play?.();
+    playFrom(node, ui.joinLoop.from);
   }
   paint(node);
 }
@@ -1252,6 +1369,7 @@ function frameURL(node) {
 function openBig(node) {
   const ui = node._h3cu;
   if (ui.big || !ui.srcNow) return;
+  if (ui.rest) { wakePlayer(node, () => openBig(node)); return; }
   const back = el("div", "h3cu-big");
   back.tabIndex = -1;
   const stage = el("div", "h3cu-big-stage");
@@ -1319,6 +1437,7 @@ function closeBig(node) {
   ui.videoBox.append(ui.video);
   ui.big.back.remove?.();
   ui.big = null;
+  napSoon(node);
   paint(node);
   fit(node);
 }
@@ -1329,11 +1448,12 @@ function fps(node) {
 }
 
 function frameNow(node) {
-  return Math.floor((node._h3cu.video.currentTime || 0) * fps(node) + 1e-6);
+  return Math.floor(timeNow(node._h3cu) * fps(node) + 1e-6);
 }
 
 function seekFrame(node, frame) {
   const v = node._h3cu.video;
+  if (node._h3cu.rest) { wakePlayer(node, () => seekFrame(node, frame), false); return; }
   v.pause?.();
   const total = Math.round((v.duration || 0) * fps(node));
   const f = Math.max(0, total ? Math.min(total - 1, frame) : frame);
@@ -1343,9 +1463,7 @@ function seekFrame(node, frame) {
 }
 
 function playJoin(node, frame) {
-  const v = node._h3cu.video;
-  v.currentTime = Math.max(0, frame / fps(node) - JOIN_LEAD_S);
-  v.play?.();
+  playFrom(node, Math.max(0, frame / fps(node) - JOIN_LEAD_S));
 }
 
 function stepJoin(node, dir) {
@@ -1361,8 +1479,7 @@ function stepJoin(node, dir) {
 
 function paintReadout(node) {
   const ui = node._h3cu;
-  const v = ui.video;
-  const total = Math.round((v.duration || 0) * fps(node));
+  const total = Math.round(lengthOf(ui) * fps(node));
   const now = Math.min(total, frameNow(node) + 1);
   ui.readout.textContent = total ? `${now} / ${total}` : "";
   ui.readout.title = total ? `Frame ${now} of ${total}` : "";
@@ -1386,13 +1503,14 @@ function paintTransport(node) {
   const t = ui.transport;
   if (!t) return;
   const v = ui.video;
-  const dur = Number.isFinite(v.duration) ? v.duration : 0;
+  const dur = lengthOf(ui);
+  const at = timeNow(ui);
   t.play.textContent = v.paused === false ? "❚❚" : "▶";
   t.play.title = v.paused === false ? "Pause (Space)" : "Play (Space)";
-  if (!t.seeking) t.seek.value = dur ? String(Math.round(v.currentTime / dur * 1000)) : "0";
+  if (!t.seeking) t.seek.value = dur ? String(Math.round(at / dur * 1000)) : "0";
   fillRange(t.seek);
   t.seek.disabled = !dur;
-  t.time.textContent = `${clock(v.currentTime)} / ${clock(dur)}`;
+  t.time.textContent = `${clock(at)} / ${clock(dur)}`;
   const quiet = v.muted || v.volume === 0;
   t.mute.textContent = quiet ? "🔇" : "🔊";
   t.mute.title = quiet ? "Sound off. Click for sound." : "Click to mute.";
@@ -1413,7 +1531,7 @@ function fillRange(input) {
 function paintMarks(node) {
   const ui = node._h3cu;
   const joins = playing(node)?.joins;
-  const dur = ui.video.duration;
+  const dur = lengthOf(ui);
   const key = `${(joins || []).join(",")}@${dur}`;
   if (key === ui.marksKey) return;
   ui.marksKey = key;
@@ -1445,13 +1563,16 @@ function viewKey(node) {
 
 function saveView(node) {
   const ui = node._h3cu;
-  if (!ui?.viewRestored) return;
-  const t = ui.video?.currentTime;
-  VIEWS.set(viewKey(node), {
+  if (!ui?.viewRestored || ui.removed || !ui.status || ui.status.error) return;
+  const t = timeNow(ui);
+  const key = viewKey(node);
+  VIEWS.delete(key);
+  VIEWS.set(key, {
     playSrc: ui.playSrc, viewClip: ui.viewClip,
     which: playing(node)?.which ?? null,
     t: Number.isFinite(t) ? t : 0,
   });
+  if (VIEWS.size > 64) VIEWS.delete(VIEWS.keys().next().value);
 }
 
 function restoreView(node) {
@@ -1490,6 +1611,9 @@ function paintPlayer(node) {
   const src = proxy ? proxy.url : url;
   if (src !== ui.srcNow) {
     ui.srcNow = src;
+    // during a run only what the user asked to see is loaded
+    const wait = isRunning() && !ui.asked && !ui.big;
+    ui.rest = null;
     if (src) {
       ui.resumeAt = proxy?.url ? proxy.at : 0;
       if (ui.restore) {
@@ -1504,13 +1628,20 @@ function paintPlayer(node) {
       const poster = thumbClip ? thumbURL(node, thumbClip) : null;
       if (poster) ui.video.poster = poster;
       else ui.video.removeAttribute?.("poster");
-      ui.video.src = src;
+      if (wait) {
+        const rest = ui.rest = { t: ui.resumeAt || 0, d: 0, w: 0, h: 0, play: false };
+        letGo(ui, rest, rest.t ? frameURL(node)?.url : poster);
+        ui.resumeAt = 0;
+      } else {
+        ui.video.src = src;
+      }
     } else {
       if (ui.big) closeBig(node);
       ui.video.removeAttribute?.("src");
       ui.video.load?.();
     }
   }
+  ui.asked = false;
   const showing = !!src && !ui.noPicture;
   // the screen and the controls stay where they are; with nothing to play
   // the screen is black and the controls are greyed
@@ -1582,10 +1713,13 @@ function paintTabs(node) {
 
 function paint(node) {
   const ui = node._h3cu;
-  if (!ui) return;
-  const busy = !!ui.awaiting;
+  if (!ui || ui.removed) return;
+  const busy = !!(ui.run || ui.clearing || ui.runActive);
   const follow = applyFollow(node);
-  if (!follow) ui.viewClip = null;
+  syncFolder(node);
+  ui.chainSel.disabled = busy;
+  ui.settingsPane.inert = busy;
+  if (!follow && !ui.run) ui.viewClip = null;
   if (ui.stage !== ui.lastStage) {
     // a new message: it stays on the status line for a while
     ui.lastStage = ui.stage;
@@ -1597,10 +1731,10 @@ function paint(node) {
   ui.mainKind = main.kind;
   ui.mainText.textContent = main.text;
   ui.mainBtn.title = main.title || "";
-  ui.mainBtn.disabled = !main.enabled;
+  ui.mainBtn.disabled = !main.enabled || (busy && !ui.run);
   ui.mainBtn.classList.toggle("primary", main.enabled && main.kind !== "stop");
   ui.mainBtn.classList.toggle("stop", main.kind === "stop");
-  const shownProgress = busy
+  const shownProgress = !!ui.run
     || (!!follow && ui.runActive && ui.progress > 0 && ui.progress < 1);
   ui.fill.style.width = shownProgress
     ? `${Math.round((ui.progress || 0) * 100)}%` : "0";
@@ -1615,7 +1749,7 @@ function paint(node) {
   ui.redoBtn.disabled = busy || !!follow;
   const armed = ui.armed != null && !busy;
   ui.redoBtn.classList.toggle("armed", armed);
-  ui.redoBtn.textContent = armed ? `Click again to redo clip ${ui.armed}`
+  ui.redoBtn.textContent = armed ? `Click again to redo clip ${ui.armed.clip_index}`
                                  : `Redo clip ${index}`;
   ui.clearBtn.disabled = busy;
   const size = fmtBytes(ui.status?.frames_bytes);
@@ -1760,7 +1894,12 @@ function paint(node) {
 const START_SIZE = [440, 760];
 
 function fit(node) {
-  requestAnimationFrame(() => app.graph?.setDirtyCanvas?.(true, true));
+  const ui = node._h3cu;
+  if (ui.removed || ui.frame) return;
+  ui.frame = requestAnimationFrame(() => {
+    ui.frame = null;
+    if (!ui.removed) app.graph?.setDirtyCanvas?.(true, true);
+  });
 }
 
 // ---------------------------------------------------------------------
@@ -1771,16 +1910,22 @@ function paintChains(node, force = false) {
   const ui = node._h3cu;
   if (!force && document.activeElement === ui.chainSel) return;
   const current = chainFolder(node);
+  const count = ui.status?.clips;
+  if (!force && ui.listShown === ui.chains && ui.chainShown === current && ui.countShown === count) return;
+  ui.listShown = ui.chains;
+  ui.chainShown = current;
+  ui.countShown = count;
   const list = ui.chains || [];
   const options = list.map((c) => {
     const kind = c.kind === "upscale" ? "upscale" : "low-res";
+    const clips = c.path === current && count != null ? count : c.clips;
     const o = el("option", null,
-                 `${c.path} (${kind}, ${c.clips} clip${c.clips === 1 ? "" : "s"})`);
+                 `${c.path} (${kind}, ${clips} clip${clips === 1 ? "" : "s"})`);
     o.value = c.path;
     return o;
   });
   if (!list.some((c) => c.path === current)) {
-    const o = el("option", null, `${current} (no clips found)`);
+    const o = el("option", null, `${current} (${count ? `${count} clip${count === 1 ? "" : "s"}` : "no clips found"})`);
     o.value = current;
     options.unshift(o);
   }
@@ -1792,9 +1937,16 @@ function paintChains(node, force = false) {
   ui.chainSel.value = current;
 }
 
+let chainListRead = null;
 async function loadChains(node) {
-  const r = await post("/h3_motion_context/upscale_chains", {});
-  if (!r.error) node._h3cu.chains = r.chains || [];
+  const ui = node._h3cu;
+  if (ui.removed) return;
+  // All open pickers need the same directory listing.
+  chainListRead ??= post("/h3_motion_context/upscale_chains", {})
+    .finally(() => { chainListRead = null; });
+  const r = await chainListRead;
+  if (ui.removed) return;
+  if (!r.error) ui.chains = r.chains || [];
   paintChains(node, true);
 }
 
@@ -1802,67 +1954,90 @@ async function loadChains(node) {
 // status
 // ---------------------------------------------------------------------
 
-async function refresh(node) {
+function syncFolder(node) {
+  const ui = node._h3cu;
+  const key = viewKey(node);
+  if (ui.folderKey === key) return;
+  ui.folderKey = key;
+  ui.read = ui.status = ui.proxy = ui.restore = ui.viewClip = null;
+  ui.viewRestored = false;
+  disarm(node);
+}
+
+function statusBody(node) {
+  return { ...folders(node), mp4: mp4Key(node), video: videoOn(node),
+           joins: value(node, "joins") || "chained", preview: previewBody(node) };
+}
+
+// Share only identical, concurrent reads. An action following a disk
+// change must start a new read, even if an old poll is still in flight.
+const statusReads = new Map();
+async function refresh(node, fresh = false) {
   const ui = node?._h3cu;
-  if (!ui) return null;
-  if (ui.fetching) {
-    // a setting changed mid-check: look once more when this one is back
-    ui.again = true;
-    return ui.status;
-  }
-  ui.fetching = true;
+  if (!ui || ui.removed) return null;
   applyFollow(node);
-  try {
-    ui.status = await post("/h3_motion_context/upscale_status",
-                           { ...folders(node), mp4: mp4Key(node),
-                             video: videoOn(node),
-                             joins: value(node, "joins") || "chained",
-                             preview: previewBody(node) });
-  } finally {
-    ui.fetching = false;
+  syncFolder(node);
+  const body = statusBody(node), key = JSON.stringify(body);
+  if (!fresh && ui.read?.key === key) return ui.read.promise;
+  let pending = statusReads.get(key);
+  if (!pending || fresh) {
+    pending = post("/h3_motion_context/upscale_status", body).finally(() => {
+      if (statusReads.get(key) === pending) statusReads.delete(key);
+    });
+    statusReads.set(key, pending);
   }
-  // the widgets hold their saved values by now, so the panel's last view
-  // can be looked up
-  if (!ui.viewRestored) restoreView(node);
-  // the chain got shorter than the selected clip (folders cleared, a
-  // different chain picked): select its last clip instead
-  const count = ui.status && !ui.status.error ? (ui.status.clips | 0) : 0;
-  if (count && clipIndex(node) > count && !following(node) && !ui.awaiting) {
-    setValue(node, "clip_index", count);
-  }
-  paint(node);
-  fit(node);
-  if (ui.again) {
-    ui.again = false;
-    return refresh(node);
-  }
-  return ui.status;
+  const read = ui.read = { key };
+  read.promise = pending.then((result) => {
+    if (ui.read !== read || ui.removed) return null;
+    ui.read = null;
+    applyFollow(node);
+    if (key !== JSON.stringify(statusBody(node))) return null;
+    ui.status = result;
+    if (!ui.viewRestored) restoreView(node);
+    const count = result.error ? 0 : result.clips | 0;
+    if (count && clipIndex(node) > count && !following(node) && !ui.run) {
+      setValue(node, "clip_index", count);
+    }
+    paint(node);
+    fit(node);
+    return result;
+  });
+  return read.promise;
 }
 
 function changed(node) {
   // a setting changed: repaint now, check the folder once typing settles
-  if (node._h3cu.armed != null) disarm(node);
+  const ui = node._h3cu;
+  if (ui.removed) return;
+  disarm(node);
   paint(node);
   fit(node);
-  clearTimeout(node._h3cu.settle);
-  node._h3cu.settle = setTimeout(() => refresh(node), SETTLE_MS);
+  clearTimeout(ui.settle);
+  ui.settle = setTimeout(() => { ui.settle = null; refresh(node); }, SETTLE_MS);
 }
 
 // ---------------------------------------------------------------------
 // runs
 // ---------------------------------------------------------------------
 
-let live = null;
+function targetOf(node) {
+  return { ...folders(node), clip_index: clipIndex(node) };
+}
 
-function syncPromptNodes(node) {
-  // every H3 Chain Prompt in the workflow follows the clip about to run,
-  // so the prompt cannot fall out of step with it
-  const nodes = allNodes().filter((n) => n.comfyClass === PROMPT_NODE);
-  for (const p of nodes) {
-    setValue(p, "chain_folder", chainFolder(node));
-    setValue(p, "clip_index", clipIndex(node));
+function sameTarget(node, target) {
+  const f = folders(node);
+  return target && target.chain_folder === f.chain_folder
+    && target.output_folder === f.output_folder && target.clip_index === clipIndex(node);
+}
+
+function currentRun(node, run) {
+  const ui = node._h3cu;
+  if (ui.removed || ui.run !== run || run.stopping) return false;
+  if (!sameTarget(node, run.target) || (run.mode !== "movie" && following(node))) {
+    stop(node, "Chain or clip changed. Start again.");
+    return false;
   }
-  return nodes.length;
+  return true;
 }
 
 // Every run the panel starts is queued on its own: only this node and what
@@ -1871,20 +2046,20 @@ function syncPromptNodes(node) {
 // other output node in the workflow runs with it. Without the wire the
 // node also knows the panel asked for it, so it upscales even with Follow
 // Save Latent off.
-async function queue(node) {
+async function queue(node, run) {
   const ui = node._h3cu;
-  const movie = ui.mode === "movie";
-  ui.awaiting = true;
+  if (!currentRun(node, run)) return;
+  const movie = run.mode === "movie";
   ui.progress = 0;
-  live = node;
-  syncPromptNodes(node);
   paint(node);
   try {
+    if (!panelNodes().includes(node)) throw new Error("The workflow is no longer active.");
     const p = await app.graphToPrompt();
+    if (!currentRun(node, run)) return;
+    if (!panelNodes().includes(node)) throw new Error("The workflow changed during submission.");
     const out = p?.output || {};
-    const mine = Object.keys(out).filter(
+    const key = Object.keys(out).find(
       (k) => out[k]?.class_type === NODE && isThisNode(node, k));
-    const key = mine.find((k) => k === String(node.id)) || mine[0];
     if (!key) {
       throw new Error("this node is not in the workflow that would run "
                       + "(is it bypassed or muted?)");
@@ -1900,6 +2075,21 @@ async function queue(node) {
         spec.inputs.make_movie = movie;
         // the panel's own run: the node upscales only when asked
         spec.inputs.run_upscale = true;
+        // The graph can change during serialization. Never silently run
+        // against a different folder than the panel checked.
+        for (const [name, value] of Object.entries(run.target)) {
+          const input = spec.inputs[name];
+          const actual = name === "chain_folder" && input === "" ? "h3_context" : input;
+          if (Array.isArray(actual) || actual == null || String(actual) !== String(value)) {
+            throw new Error(`Check ${name}: it does not match the selected clip.`);
+          }
+          spec.inputs[name] = value;
+        }
+      } else if (spec.class_type === PROMPT_NODE) {
+        // Change only this submission's upstream prompts. Other panels
+        // can be serializing their own workflow at the same time.
+        spec.inputs.chain_folder = run.target.chain_folder;
+        spec.inputs.clip_index = run.target.clip_index;
       }
       keep[id] = spec;
       for (const v of Object.values(spec.inputs)) {
@@ -1922,18 +2112,40 @@ async function queue(node) {
       handed.push({ id, class_type: spec.class_type, inputs });
     }
     if (handed.length) keep[key].inputs.h3mc_guards = JSON.stringify(handed);
-    await api.queuePrompt(0, { output: keep, workflow: p.workflow });
+    // Validate the serialized destination before deleting anything. A
+    // muted node or a linked folder must leave the existing clip intact.
+    if (run.mode === "redo") {
+      run.deleting = true;
+      const r = await post("/h3_motion_context/upscale_redo", run.target);
+      run.deleting = false;
+      if (ui.run !== run) return;
+      if (r.error) return stop(node, r.error);
+      if (run.stopping) {
+        stop(node, "Upscale removed. Stopped before redoing it.");
+        return refresh(node, true);
+      }
+      if (!currentRun(node, run)) return;
+      void refresh(node, true);
+    }
+    // A fast cached job can finish before the POST returns its ID.
+    run.early = new Map();
+    const result = await api.queuePrompt(0, { output: keep, workflow: p.workflow });
+    if (ui.run !== run) return;
+    if (!result?.prompt_id) throw new Error("ComfyUI did not return a prompt ID.");
+    run.id = result.prompt_id;
+    const early = run.early.get(run.id);
+    run.early = null;
+    if (early !== undefined) return finishRun(node, run, early);
+    if (run.stopping) return cancelPrompt(node, run);
   } catch (e) {
-    stop(node, `Could not queue: ${e?.message || e}`);
+    if (ui.run === run) stop(node, `Could not queue: ${e?.message || e}`);
   }
 }
 
 function stop(node, stage) {
   if (!node?._h3cu) return;
-  node._h3cu.awaiting = false;
-  node._h3cu.mode = null;
+  node._h3cu.run = null;
   if (stage !== undefined) node._h3cu.stage = stage;
-  if (live === node) live = null;
   paint(node);
 }
 
@@ -1942,85 +2154,67 @@ function disarm(node) {
   if (ui.armTimer) clearTimeout(ui.armTimer);
   ui.armTimer = null;
   ui.armed = null;
-  paint(node);
 }
 
 function closeMenu(node) {
   node._h3cu.menu.classList.remove("open");
 }
 
-async function inChain(node, index) {
-  const st = await refresh(node);
-  if (!st || st.error) return false;
-  if (!st.clips) return false;
-  if (index > st.clips) {
-    node._h3cu.stage = `The chain has clips 1 to ${st.clips}, no clip ${index}.`;
-    paint(node);
-    return false;
-  }
-  return true;
-}
-
-async function upscaleClip(node) {
+function redoClip(node) {
   const ui = node._h3cu;
-  if (ui.awaiting || following(node)) return;
-  disarm(node);
-  const index = clipIndex(node);
-  if (!await inChain(node, index)) return;
-  ui.mode = "clip";
-  ui.last = index;
-  ui.stage = stateOf(ui.status, index)?.state === "done"
-    ? `Clip ${index}: already done, checking it is current`
-    : `Clip ${index}: queued`;
-  await queue(node);
-}
-
-async function redoClip(node) {
-  const ui = node._h3cu;
-  if (ui.awaiting || following(node)) return;
-  const index = clipIndex(node);
-  if (ui.armed !== index) {
-    // first click only arms the button
-    if (ui.armTimer) clearTimeout(ui.armTimer);
-    ui.armed = index;
-    ui.armTimer = setTimeout(() => disarm(node), ARM_MS);
+  if (ui.run || ui.clearing || ui.runActive || following(node)) return;
+  if (!sameTarget(node, ui.armed)) {
+    disarm(node);
+    ui.armed = targetOf(node);
+    ui.armTimer = setTimeout(() => { disarm(node); paint(node); }, ARM_MS);
     paint(node);
     return;
   }
-  disarm(node);
   closeMenu(node);
-  if (!await inChain(node, index)) return;
-  const r = await post("/h3_motion_context/upscale_redo",
-                       { ...folders(node), clip_index: index });
-  if (r.error) {
-    ui.stage = r.error;
-    paint(node);
-    return;
-  }
-  await refresh(node);
-  ui.mode = "clip";
-  ui.last = index;
-  ui.stage = `Clip ${index}: redoing, queued`;
-  await queue(node);
+  return startRun(node, "redo", ui.armed);
 }
 
-async function upscaleWholeChain(node) {
+async function startRun(node, mode, target = targetOf(node)) {
   const ui = node._h3cu;
-  if (ui.awaiting || following(node)) return;
+  if (ui.removed || ui.run || ui.clearing || ui.runActive || (mode !== "movie" && following(node))) return;
   disarm(node);
-  const st = await refresh(node);
-  if (!st || st.error || !st.clips) return;
-  const next = nextUnfinished(st, 0);
-  if (next == null) {
-    ui.stage = allDone(st);
-    paint(node);
-    return;
+  const run = ui.run = { mode, target };
+  ui.stage = "Checking the chain…";
+  ui.progress = 0;
+  paint(node);
+  try {
+    const st = await refresh(node);
+    if (!currentRun(node, run)) return;
+    if (!st || st.error || !st.clips) return stop(node, st?.error || "No clips available. Check the chain.");
+    const index = target.clip_index;
+    if (mode === "chain") return queueNext(node, run, st, 0);
+    if (mode === "movie") {
+      if (!st.movie_ready) return stop(node, `Can't make the movie yet: ${(st.movie_reasons || []).join("; ")}.`);
+      if (st.movie_state === "current") return stop(node, "The movie is already up to date.");
+      ui.stage = st.movie_state === "stale" ? "Rebuilding the movie: queued" : "Making the movie: queued";
+    } else {
+      if (index > st.clips) return stop(node, `The chain has clips 1 to ${st.clips}, no clip ${index}.`);
+      if (mode === "redo") {
+        ui.stage = `Clip ${index}: redoing, queued`;
+      } else {
+        ui.stage = stateOf(st, index)?.state === "done"
+          ? `Clip ${index}: already done, checking it is current` : `Clip ${index}: queued`;
+      }
+    }
+    return queue(node, run);
+  } catch (e) {
+    if (ui.run === run) stop(node, String(e));
   }
-  ui.mode = "chain";
-  ui.last = next;
+}
+
+function queueNext(node, run, st, after) {
+  const next = nextUnfinished(st, after);
+  if (next == null) return stop(node, allDone(st));
+  if (next > 9999) return stop(node, "Stopped at the last supported clip, 9999.");
+  run.target = { ...run.target, clip_index: next };
   setClip(node, next);
-  ui.stage = `Clip ${next} of ${st.clips}: queued`;
-  await queue(node);
+  node._h3cu.stage = `Clip ${next} of ${st.clips}: queued`;
+  return queue(node, run);
 }
 
 function allDone(st) {
@@ -2029,40 +2223,23 @@ function allDone(st) {
   return "Every clip is upscaled. Click Create movie to join them.";
 }
 
-async function createMovie(node) {
-  const ui = node._h3cu;
-  if (ui.awaiting) return;
-  disarm(node);
-  const st = await refresh(node);
-  if (!st || st.error || !st.clips) return;
-  if (!st.movie_ready) {
-    ui.stage = `Can't make the movie yet: ${(st.movie_reasons || []).join("; ")}.`;
-    paint(node);
-    return;
-  }
-  if (st.movie_state === "current") {
-    ui.stage = "The movie is already up to date.";
-    paint(node);
-    return;
-  }
-  ui.mode = "movie";
-  ui.stage = st.movie_state === "stale" ? "Rebuilding the movie: queued"
-                                         : "Making the movie: queued";
-  await queue(node);
-}
-
 async function clearFrames(node) {
   const ui = node._h3cu;
-  if (ui.awaiting) return;
+  if (ui.run || ui.clearing || ui.runActive || ui.removed) return;
   disarm(node);
   closeMenu(node);
-  const res = await post("/h3_motion_context/upscale_clear_frames",
-                         folders(node));
+  const target = folders(node);
+  ui.clearing = true;
+  paint(node);
+  const res = await post("/h3_motion_context/upscale_clear_frames", target);
+  ui.clearing = false;
+  if (ui.removed) return;
   ui.stage = res.error
     ? res.error
     : (res.removed ? `Cleared frames from ${res.removed} clip${res.removed === 1 ? "" : "s"}.`
                    : "No frames to clear.");
-  refresh(node);
+  paint(node);
+  refresh(node, true);
 }
 
 // Save to output: a copy of the video on screen in output/video, with a
@@ -2077,85 +2254,117 @@ async function saveCopy(node) {
   ui.stage = res.error ? `Couldn't save: ${res.error}`
     : res.fresh ? `${what} saved to output as ${res.saved}.`
     : `${what} is already saved as ${res.saved}.`;
-  refresh(node);
+  refresh(node, true);
 }
 
-async function stopRun(node) {
+async function cancelPrompt(node, run) {
   const ui = node._h3cu;
-  if (!ui.awaiting) return;
-  ui.mode = null;
-  try { await api.interrupt(); } catch (err) { /* already stopped */ }
+  const id = run.id;
+  if (!id || ui.run !== run) return;
+  try {
+    // Delete first: if the pending job won the race it is now running.
+    const deleted = await post("/queue", { delete: [id] });
+    if (deleted.error) throw new Error(deleted.error);
+    if (ui.run !== run) return;
+    const r = await api.fetchApi("/queue", { cache: "no-store" });
+    if (!r.ok) throw new Error(`Queue read failed (HTTP ${r.status})`);
+    const q = await r.json();
+    if (ui.run !== run) return;
+    if (q.queue_running?.some((item) => item[1] === id)) {
+      const result = await post("/interrupt", { prompt_id: id });
+      if (result.error) throw new Error(result.error);
+      return; // the matching terminal event releases the controls
+    }
+    if (q.queue_pending?.some((item) => item[1] === id)) throw new Error("The job is still pending.");
+    stop(node, "Stopped.");
+    refresh(node, true);
+  } catch (e) {
+    if (ui.run !== run) return;
+    run.stopping = false;
+    ui.stage = `Could not stop this job: ${e.message}`;
+    paint(node);
+  }
+}
+
+function stopRun(node) {
+  const run = node._h3cu.run;
+  if (!run || run.stopping) return;
+  run.stopping = run.cancelled = true;
+  if (!run.id && !run.early && !run.deleting) {
+    // Still checking the folder, serializing, or between chain clips.
+    stop(node, "Stopped.");
+    return;
+  }
+  paint(node);
+  if (run.id) return cancelPrompt(node, run);
+  // Submission in flight: queue() cancels once ComfyUI supplies its ID.
 }
 
 // the main button does whatever the chain needs next
 function runMain(node) {
   const kind = node._h3cu.mainKind;
   if (kind === "stop") return stopRun(node);
-  if (kind === "chain") return upscaleWholeChain(node);
-  if (kind === "movie") return createMovie(node);
+  if (kind === "chain" || kind === "movie") return startRun(node, kind);
   return null;
 }
 
-async function onPromptDone(ok) {
-  // any finished run can have added low-res clips or upscaled ones, so
-  // every panel looks again, not only the one that queued
-  const node = live;
-  for (const other of panelNodes()) {
-    other._h3cu.runActive = false;
-    loadChains(other);
-    if (other !== node) refresh(other);
-  }
-  if (!node?._h3cu?.awaiting) {
-    if (node) refresh(node);
-    return;
-  }
+async function finishRun(node, run, ok) {
   const ui = node._h3cu;
-  if (!ok) {
-    stop(node, ui.stage ? `Stopped. ${ui.stage}` : "Stopped.");
-    refresh(node);
+  if (ui.run !== run) return;
+  run.id = null;
+  if (ok) ui.progress = 1;
+  if (!ok || run.cancelled || run.mode !== "chain") {
+    stop(node, !ok || run.cancelled ? "Stopped." : undefined);
+    refresh(node, true);
     return;
   }
-  ui.progress = 1;
-  if (ui.mode !== "chain") {
-    stop(node);
-    refresh(node);
-    return;
+  const st = await refresh(node, true);
+  if (!currentRun(node, run)) return;
+  if (!st || st.error) return stop(node, st?.error || "Could not read the chain.");
+  if (!st.done?.includes(run.target.clip_index)) {
+    return stop(node, `Clip ${run.target.clip_index} is not current. Check the chain before continuing.`);
   }
-  const st = await refresh(node);
-  if (!st || st.error) {
-    stop(node);
-    return;
-  }
-  const next = nextUnfinished(st, ui.last);
-  if (next != null) {
-    ui.last = next;
-    setClip(node, next);
-    ui.stage = `Clip ${next} of ${st.clips}: queued`;
-    await queue(node);
-    return;
-  }
-  stop(node, allDone(st));
+  return queueNext(node, run, st, run.target.clip_index);
 }
 
-api.addEventListener("execution_success", () => onPromptDone(true));
-api.addEventListener("execution_error", () => onPromptDone(false));
-api.addEventListener("execution_interrupted", () => onPromptDone(false));
+function onPromptDone(id, ok) {
+  if (!id) return;
+  for (const node of panelNodes()) {
+    const ui = node._h3cu, run = ui.run;
+    if (run?.id === id) {
+      finishRun(node, run, ok);
+    } else if (run?.early) {
+      run.early.set(id, ok);
+    } else if (ui.runActive === id) {
+      ui.runActive = null;
+      paint(node);
+      refresh(node, true);
+    }
+  }
+}
+
+api.addEventListener("execution_success", (e) => onPromptDone(e.detail?.prompt_id, true));
+api.addEventListener("execution_error", (e) => onPromptDone(e.detail?.prompt_id, false));
+api.addEventListener("execution_interrupted", (e) => onPromptDone(e.detail?.prompt_id, false));
 
 api.addEventListener("h3mc.upscale", (e) => {
   const d = e.detail || {};
   for (const node of panelNodes()) {
     if (!isThisNode(node, d.node)) continue;
-    node._h3cu.stage = `Clip ${d.clip} of ${d.clips}: ${d.stage}`;
-    node._h3cu.progress = 0;
-    // a run is under way until it reports done or the queue says it ended
-    node._h3cu.runActive = d.stage !== "done";
+    const ui = node._h3cu;
+    if (!ui.run && !following(node)) continue;
+    if (ui.run && (!ui.run.id || ui.run.id !== d.prompt_id)) continue;
+    ui.stage = `Clip ${d.clip} of ${d.clips}: ${d.stage}`;
+    ui.progress = 0;
+    // Follow Save Latent belongs to a workflow submission, not this panel.
+    if (!ui.run) ui.runActive = d.stage === "done" ? null : d.prompt_id;
     if (d.stage === "done" && following(node)) {
       // following Save Latent: the player moves to the clip just made
       node._h3cu.viewClip = d.clip;
       node._h3cu.playSrc = "clip";
     }
     paint(node);
-    if (d.stage === "done") refresh(node);
+    if (d.stage === "done" && !ui.run) refresh(node, true);
   }
 });
 
@@ -2163,24 +2372,25 @@ api.addEventListener("progress", (e) => {
   const d = e.detail || {};
   // a run the panel started, or, following Save Latent, one the Chain
   // node started
-  const node = live
-    || (d.node != null && panelNodes().find((n) => isThisNode(n, d.node)));
-  if (!node?._h3cu || !d.max) return;
-  if (d.node != null && !isThisNode(node, d.node)) return;
+  if (!d.max || !d.prompt_id) return;
+  const node = panelNodes().find((n) => (n._h3cu.run?.id || n._h3cu.runActive) === d.prompt_id
+    && (d.node == null || isThisNode(n, d.node)));
+  if (!node) return;
   node._h3cu.progress = Math.min(1, d.value / d.max);
   paint(node);
 });
 
 // keep the status current while the tab is in view; one small folder
 // lookup per panel, skipped while the tab is in the background
-setInterval(() => {
+function pollPanels() {
   if (document.visibilityState !== "visible") return;
-  for (const node of panelNodes()) refresh(node);
-}, POLL_MS);
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
-  for (const node of panelNodes()) refresh(node);
-});
+  for (const node of panelNodes()) {
+    const ui = node._h3cu;
+    if (!ui.run && !ui.runActive && !ui.clearing && !ui.settle && !ui.read) refresh(node);
+  }
+}
+setInterval(pollPanels, POLL_MS);
+document.addEventListener("visibilitychange", pollPanels);
 
 // ---------------------------------------------------------------------
 // building the panel
@@ -2200,6 +2410,8 @@ function buildPlayer(node) {
   ui.speed = 1;
   ui.video.addEventListener("loadedmetadata", () => {
     ui.video.playbackRate = ui.video.defaultPlaybackRate = ui.speed;
+    const back = ui.rest?.waking ? ui.rest : null;
+    if (back) { ui.rest = null; ui.resumeAt = back.t; }
     if (!ui.video.videoWidth) {
       // sound but no picture: the browser cannot decode this codec, so
       // the player asks for a browser copy, once
@@ -2212,12 +2424,20 @@ function buildPlayer(node) {
     } else {
       showFrame(ui.video);
     }
+    if (back) {
+      if (back.play && ui.video.videoWidth) ui.video.play?.();
+      back.then?.();
+    }
     paint(node);
     fit(node);
   });
+  for (const type of ["pause", "seeked", "loadeddata"]) {
+    ui.video.addEventListener(type, () => napSoon(node));
+  }
   ui.video.addEventListener("error", () => {
     // the browser could not open the file at all (ProRes in most of them)
-    if (!ui.srcNow) return;
+    if (!ui.srcNow || (ui.rest && !ui.rest.waking)) return;
+    ui.rest = null;
     if (!ui.proxy) { startPreview(node); return; }
     ui.noPicture = true;
     paint(node);
@@ -2260,6 +2480,11 @@ function buildPlayer(node) {
   ui.transport = { row: tRow, play: tPlay, seek: tSeek, time: tTime,
                    mute: tMute, vol: tVol, seeking: false };
   const seekTo = () => {
+    if (ui.rest) {
+      ui.rest.t = (Number(tSeek.value) / 1000) * lengthOf(ui);
+      wakePlayer(node, null, false);
+      return;
+    }
     const dur = ui.video.duration;
     if (Number.isFinite(dur) && dur > 0) {
       ui.video.currentTime = (Number(tSeek.value) / 1000) * dur;
@@ -2419,6 +2644,7 @@ function buildSettings(node) {
     row("Frame rate", segmented(node, "frame_rate",
                                 { 24: "24 fps", 48: "48 fps" })),
     ui.smoothRow,
+    row("Sharpen", numberBox(node, "sharpen")),
     ...ui.encodeRows,
     ui.gpuRow,
     row("Frames", toggle(node, "keep_frames", ["keep", "delete"])),
@@ -2435,9 +2661,9 @@ function build(node) {
   const root = el("div", "h3cu");
   const ui = node._h3cu = {
     root,
-    paints: [], mode: null, awaiting: false, progress: 0, stage: "",
-    status: null, chains: null, chainsKey: "", last: 0, armed: null,
-    armTimer: null, fetching: false, again: false, settle: null,
+    paints: [], run: null, progress: 0, stage: "",
+    status: null, chains: null, chainsKey: "", armed: null,
+    armTimer: null, read: null, settle: null, removed: false,
   };
 
   // chain picker, with the output size beside it
@@ -2464,7 +2690,7 @@ function build(node) {
   ui.mainBtn.append(ui.fill, ui.mainText);
   ui.mainBtn.onclick = () => runMain(node);
   ui.clipBtn = el("button");
-  ui.clipBtn.onclick = () => upscaleClip(node);
+  ui.clipBtn.onclick = () => startRun(node, "clip");
   const moreBtn = el("button", null, "⋯");
   moreBtn.title = "Redo the selected clip, or clear the PNG frames.";
   ui.menu = el("div", "h3cu-menu");
@@ -2507,8 +2733,8 @@ function build(node) {
   srcMovie.title = "The joined movie, with a marker at every join.";
   srcClip.title = "The selected clip's own video, whole, head included.";
   ui.srcSeg.append(srcMovie, srcClip);
-  srcMovie.onclick = () => { ui.playSrc = "movie"; paint(node); };
-  srcClip.onclick = () => { ui.playSrc = "clip"; paint(node); };
+  srcMovie.onclick = () => { ui.playSrc = "movie"; ui.asked = true; paint(node); };
+  srcClip.onclick = () => { ui.playSrc = "clip"; ui.asked = true; paint(node); };
   ui.paints.push(() => {
     srcMovie.classList.toggle("on", ui.playSrc === "movie");
     srcClip.classList.toggle("on", ui.playSrc === "clip");
@@ -2526,9 +2752,10 @@ function build(node) {
   swallow(root);
   // the wheel scrolls the panel, never zooms the canvas under it
   root.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
-  document.addEventListener("pointerdown", (e) => {
+  ui.outside = (e) => {
     if (!root.contains(e.target)) closeMenu(node);
-  });
+  };
+  document.addEventListener("pointerdown", ui.outside);
 
   // ComfyUI takes a panel off the page when its node leaves the screen or
   // its tab is switched away. Back on screen, a paused video can come back
@@ -2550,6 +2777,17 @@ function build(node) {
   paint(node);
 }
 
+function initialRead(node) {
+  const ui = node._h3cu;
+  if (!ui || ui.removed) return;
+  clearTimeout(ui.initial);
+  ui.initial = setTimeout(() => {
+    ui.initial = null;
+    loadChains(node);
+    refresh(node);
+  }, 300);
+}
+
 app.registerExtension({
   name: "h3_motion_context.chain_upscale",
   async beforeRegisterNodeDef(nodeType, nodeData) {
@@ -2563,12 +2801,44 @@ app.registerExtension({
         this.setSize([Math.max(this.size[0], START_SIZE[0]),
                       Math.max(this.size[1], START_SIZE[1])]);
       }
-      setTimeout(() => { loadChains(this); refresh(this); }, 300);
+      initialRead(this);
+      return r;
+    };
+    const onAdded = nodeType.prototype.onAdded;
+    nodeType.prototype.onAdded = function () {
+      const r = onAdded?.apply(this, arguments);
+      const ui = this._h3cu;
+      if (ui?.removed) {
+        ui.removed = false;
+        document.addEventListener("pointerdown", ui.outside);
+        ui.seen?.observe(ui.root);
+        initialRead(this);
+      }
       return r;
     };
     const onRemoved = nodeType.prototype.onRemoved;
     nodeType.prototype.onRemoved = function () {
-      this._h3cu?.seen?.disconnect();
+      const ui = this._h3cu;
+      if (ui) {
+        saveView(this);
+        ui.removed = true;
+        ui.run = ui.runActive = ui.read = ui.proxy = null;
+        ui.viewRestored = false;
+        disarm(this);
+        clearTimeout(ui.initial);
+        clearTimeout(ui.settle);
+        if (ui.frame) cancelAnimationFrame(ui.frame);
+        ui.frame = ui.initial = ui.settle = null;
+        ui.seen?.disconnect();
+        document.removeEventListener("pointerdown", ui.outside);
+        closeBig(this);
+        clearTimeout(ui.nap);
+        ui.rest = null;
+        ui.video.pause();
+        ui.srcNow = null;
+        ui.video.removeAttribute("src");
+        ui.video.load();
+      }
       return onRemoved?.apply(this, arguments);
     };
     const onConfigure = nodeType.prototype.onConfigure;
@@ -2577,7 +2847,10 @@ app.registerExtension({
       hideWidgets(this);
       if (value(this, "make_movie")) setValue(this, "make_movie", false);
       if (value(this, "run_upscale")) setValue(this, "run_upscale", false);
-      setTimeout(() => { paint(this); refresh(this); }, 300);
+      // Workflows from before there was a Sharpen setting end in a blank,
+      // which lands on it, and ComfyUI then refuses the node. Off instead.
+      if (!Number.isFinite(value(this, "sharpen"))) setValue(this, "sharpen", 0);
+      initialRead(this);
       return r;
     };
   },

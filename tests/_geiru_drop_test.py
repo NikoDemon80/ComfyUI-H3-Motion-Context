@@ -155,8 +155,6 @@ def nodes_part(outdir):
     sys.modules["h3gd_pkg"] = pkg
     stub_module("h3gd_pkg.layout_contract", ensure=lambda *a: None,
                 is_checked=lambda: True)
-    stub_module("h3gd_pkg.level_match", level_match=lambda a, b, top=1.0: (
-        a, (1.0, 1.0, 1.0)))
     import h3gd_pkg.nodes as nodes
 
     # the switch, and the frame count its output carries
@@ -178,7 +176,7 @@ def nodes_part(outdir):
     # the first clip has nothing to hold, but still hands the setting on
     mc = nodes.MiniMaxH3MotionContext()
     for on, want in ((True, 17), (False, 0)):
-        out = mc.apply("cond", "vae", "lat", "22", geiru_drop=on)
+        out = mc.apply("cond", "lat", "22", geiru_drop=on)
         assert out == ("cond", 0, "lat", want), out
     print("motion context: one on/off switch, handed on as 17 or 0, the "
           "first clip included")
@@ -192,24 +190,24 @@ def nodes_part(outdir):
     sr = 32000
     wave = T(np.zeros((1, 2, int(round(124 / 24.0 * sr))), np.float32))
     audio = {"waveform": wave, "sample_rate": sr}
-    out_i, out_a = trim.trim(images, 22, audio, level_first_frame=False,
+    out_i, out_a = trim.trim(images, 22, audio,
                              geiru_drop=17)
     assert out_i.shape[0] == 124 - 22 - 17, out_i.shape
     assert float(out_i.a[0, 0, 0, 0]) == 22.0
     assert float(out_i.a[-1, 0, 0, 0]) == 124 - 17 - 1
     assert out_a["waveform"].shape[-1] == int(round(85 / 24.0 * sr))
-    out_i, _ = trim.trim(images, 22, audio, level_first_frame=False)
+    out_i, _ = trim.trim(images, 22, audio)
     assert out_i.shape[0] == 102, "unwired: nothing dropped"
-    out_i, _ = trim.trim(images, 22, audio, level_first_frame=False,
+    out_i, _ = trim.trim(images, 22, audio,
                          geiru_drop=0)
     assert out_i.shape[0] == 102, "wired, switched off: nothing dropped"
     # the last clip keeps its ending; the head still comes off
-    out_i, out_a = trim.trim(images, 22, audio, level_first_frame=False,
+    out_i, out_a = trim.trim(images, 22, audio,
                              geiru_drop=17, last_clip=True)
     assert out_i.shape[0] == 102 and float(out_i.a[0, 0, 0, 0]) == 22.0
     assert float(out_i.a[-1, 0, 0, 0]) == 123.0
     assert out_a["waveform"].shape[-1] == int(round(102 / 24.0 * sr))
-    out_i, _ = trim.trim(images, 22, audio, level_first_frame=False,
+    out_i, _ = trim.trim(images, 22, audio,
                          geiru_drop=0, last_clip=True)
     assert out_i.shape[0] == 102, "last_clip changes nothing without a drop"
     assert trim_in["last_clip"][0] == "BOOLEAN" and \
@@ -311,7 +309,7 @@ def upscale_part(outdir):
          _under_output=lambda p: under_root(fp.get_output_directory(), p,
                                             "h3_context"),
          _under_root=under_root)
-    stub("refine_blend", steps_for_frames=steps_for_frames)
+    stub("frame_grid", steps_for_frames=steps_for_frames)
     stub("sigma_tools", start_noise_sigmas=lambda *a: T(np.array([0.6, 0.])))
 
     def frame_path(folder, i):

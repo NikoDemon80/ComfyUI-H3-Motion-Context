@@ -1,0 +1,820 @@
+"""The local LLM behind the prompt enhancer and the reference captions.
+
+Nexus runs llama.cpp's own server program (llama-server) for you: it starts
+it when you press Enhance or Describe, keeps it loaded while you keep
+writing, and stops it before a render so the LLM never holds memory the
+video model needs. Stopping the program gives back all of its memory,
+which unloading a model from inside ComfyUI's own Python does not always
+manage.
+
+Vision needs two files: the model and its "mmproj" (the vision projector).
+A fine-tune without its own mmproj can usually borrow its base model's.
+
+You can also point Nexus at a server you run yourself (llama-server,
+LM Studio, koboldcpp, anything that speaks the OpenAI chat API). Nexus
+cannot stop that one, so it keeps its memory during renders.
+
+The LLM setup (which program, which server, which models) is kept in this
+computer's Nexus prefs, never in a workflow: opening someone else's
+workflow can never make Nexus run a program or call an address. The only
+program Nexus runs is one called llama-server, and never one sitting in a
+folder that files can be uploaded into.
+
+Standard library only: no torch, no extra packages.
+"""
+
+import base64
+import collections
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+log = logging.getLogger("h3_motion_context")
+
+SERVER_NAMES = ("llama-server.exe", "llama-server")
+START_TIMEOUT = 300.0      # seconds a big model may take to load
+CHAT_TIMEOUT = 600.0
+MAX_TOKENS = 3072
+TEMPERATURE = 0.7
+SEARCH_DEPTH = 3           # folders below models/LLM searched for the program
+CTX_DEFAULT, CTX_MIN, CTX_MAX = 8192, 2048, 131072
+
+_THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+def llm_dirs():
+    """ComfyUI's LLM model folders (models/LLM, plus any extra paths)."""
+    try:
+        import folder_paths
+    except ImportError:
+        return []
+    dirs = []
+    try:
+        dirs = list(folder_paths.get_folder_paths("LLM"))
+    except Exception:
+        dirs = []
+    if not dirs:
+        dirs = [os.path.join(folder_paths.models_dir, "LLM")]
+    return [d for d in dirs if d]
+
+
+def is_mmproj(name):
+    return "mmproj" in os.path.basename(name).lower()
+
+
+def list_gguf(dirs=None):
+    """{"models": [...], "mmproj": [...]} as paths relative to their folder,
+    with forward slashes. Split GGUF parts after the first are skipped."""
+    models, projs, seen = [], [], set()
+    for d in (llm_dirs() if dirs is None else dirs):
+        if not os.path.isdir(d):
+            continue
+        for base, _sub, files in os.walk(d):
+            for f in files:
+                if not f.lower().endswith(".gguf"):
+                    continue
+                part = re.search(r"-(\d{5})-of-\d{5}\.gguf$", f, re.I)
+                if part and part.group(1) != "00001":
+                    continue
+                rel = os.path.relpath(os.path.join(base, f), d).replace("\\", "/")
+                if rel in seen:
+                    continue
+                seen.add(rel)
+                (projs if is_mmproj(f) else models).append(rel)
+    return {"models": sorted(models, key=str.lower),
+            "mmproj": sorted(projs, key=str.lower)}
+
+
+def resolve(rel, dirs=None):
+    """A name from the panel as a real file inside an LLM folder, or None.
+    Anything leading outside those folders is refused."""
+    rel = (rel or "").strip().replace("\\", "/").lstrip("/")
+    if not rel:
+        return None
+    for d in (llm_dirs() if dirs is None else dirs):
+        root = os.path.realpath(d)
+        p = os.path.realpath(os.path.join(root, rel))
+        if p != root and p.startswith(root + os.sep) and os.path.isfile(p):
+            return p
+    return None
+
+
+def _network(path):
+    """A Windows network path (\\\\server\\share). Checked before anything
+    touches the disk: even looking at one makes Windows contact that
+    server."""
+    return path.startswith(("\\\\", "//"))
+
+
+def _upload_dirs():
+    """ComfyUI's input, output, temp and user folders: anyone who can reach
+    the server can put files there."""
+    try:
+        import folder_paths
+    except ImportError:
+        return []
+    out = []
+    for name in ("get_input_directory", "get_output_directory",
+                 "get_temp_directory", "get_user_directory"):
+        fn = getattr(folder_paths, name, None)
+        if not callable(fn):
+            continue
+        try:
+            d = fn()
+        except Exception:
+            d = None
+        if d:
+            out.append(os.path.realpath(d))
+    return out
+
+
+def server_problem(path):
+    """Why this file may not be run as llama-server, or None when it may."""
+    path = (path or "").strip().strip('"')
+    if _network(path):
+        return "Nexus does not run programs from a network folder."
+    if os.path.basename(path).lower() not in SERVER_NAMES:
+        return ("Nexus only runs a program called llama-server "
+                "(llama-server.exe on Windows).")
+    real = os.path.realpath(path)
+    for d in _upload_dirs():
+        if real == d or real.startswith(d + os.sep):
+            return ("Nexus does not run programs from ComfyUI's input, "
+                    "output, temp or user folders.")
+    return None
+
+
+def _usable(path):
+    return os.path.isfile(path) and server_problem(path) is None
+
+
+def find_server(custom="", dirs=None):
+    """Where llama-server is: the path set under Enhancer, then the PATH,
+    then the LLM folders (a few levels down, so an unzipped llama.cpp
+    release dropped in models/LLM is found). None when it is nowhere, or
+    when the file found may not be run (see server_problem)."""
+    custom = (custom or "").strip().strip('"')
+    if custom:
+        if _network(custom):
+            return None
+        if os.path.isdir(custom):
+            for n in SERVER_NAMES:
+                p = os.path.join(custom, n)
+                if _usable(p):
+                    return p
+        elif _usable(custom):
+            return custom
+        return None
+    for n in SERVER_NAMES:
+        p = shutil.which(n)
+        if p and _usable(p):
+            return p
+    for d in (llm_dirs() if dirs is None else dirs):
+        if not os.path.isdir(d):
+            continue
+        top = d.rstrip(os.sep).count(os.sep)
+        for base, subs, files in os.walk(d):
+            if base.count(os.sep) - top >= SEARCH_DEPTH:
+                subs[:] = []
+            for n in SERVER_NAMES:
+                if n in files and _usable(os.path.join(base, n)):
+                    return os.path.join(base, n)
+    return None
+
+
+def server_status(custom=""):
+    """{"exe": path or None, "problem": why the path set under Enhancer
+    cannot be used, or ""}, for the panel."""
+    exe = find_server(custom)
+    custom = (custom or "").strip().strip('"')
+    problem = ""
+    if custom and not exe:
+        if _network(custom):
+            problem = server_problem(custom)
+        elif os.path.isdir(custom):
+            problem = "There is no llama-server program in that folder."
+        elif os.path.isfile(custom):
+            problem = server_problem(custom) or "That file cannot be run."
+        else:
+            problem = "Nothing is at that path."
+    return {"exe": exe, "problem": problem or ""}
+
+
+# ---------------------------------------------------------------------------
+# The server Nexus runs
+# ---------------------------------------------------------------------------
+
+class _Running:
+    def __init__(self, proc, port, key):
+        self.proc = proc
+        self.port = port
+        self.key = key
+        self.tail = collections.deque(maxlen=40)
+
+    @property
+    def url(self):
+        return "http://127.0.0.1:%d" % self.port
+
+    def alive(self):
+        return self.proc.poll() is None
+
+
+_LOCK = threading.RLock()
+_RUN = None
+
+
+def _free_port():
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        return s.getsockname()[1]
+
+
+def _reader(run):
+    try:
+        for raw in iter(run.proc.stdout.readline, b""):
+            line = raw.decode("utf-8", "replace").rstrip()
+            if line:
+                run.tail.append(line)
+    except Exception:
+        pass
+
+
+def _get(url, timeout=3.0):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.status, r.read()
+
+
+def gpu_layers_arg(v):
+    """What -ngl gets: "auto" (llama.cpp fits the model to free memory),
+    "all", or a layer count."""
+    if v in ("auto", "all"):
+        return v
+    try:
+        return str(max(0, min(999, int(v))))
+    except (TypeError, ValueError):
+        return "auto"
+
+
+# ---------------------------------------------------------------------------
+# tie llama-server to ComfyUI, so it never outlives it
+# ---------------------------------------------------------------------------
+# stop() runs when ComfyUI exits normally. When ComfyUI is killed instead
+# (console window closed, a crash, Task Manager), nothing runs, and the
+# server would keep its VRAM until ended by hand. So the operating system
+# is asked to end it with ComfyUI: on Windows a job object set to kill its
+# programs when its last handle closes, which happens when ComfyUI's
+# process ends however it ends; on Linux the parent-death signal.
+
+_JOB = [None]          # the Windows job handle, kept open for ComfyUI's life
+_LAUNCHER = [None]     # Linux: the one thread that starts the server
+
+
+def _win_job():
+    """The job object that ends its programs when ComfyUI ends, made once.
+    None when it cannot be made (the server then just runs untied)."""
+    if _JOB[0] is not None:
+        return _JOB[0]
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    k32.SetInformationJobObject.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in (
+            "ReadOperationCount", "WriteOperationCount",
+            "OtherOperationCount", "ReadTransferCount",
+            "WriteTransferCount", "OtherTransferCount")]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Basic),
+                    ("IoInfo", IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = Extended()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+    if not k32.SetInformationJobObject(job, 9, ctypes.byref(info),
+                                       ctypes.sizeof(info)):
+        k32.CloseHandle(job)
+        return None
+    _JOB[0] = job
+    return job
+
+
+def _tie_windows(proc):
+    """Put the server in the job, so Windows ends it with ComfyUI."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        job = _win_job()
+        if job is None:
+            raise OSError("no job object")
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE,
+                                                 wintypes.HANDLE)
+        if not k32.AssignProcessToJobObject(job, int(proc._handle)):
+            raise OSError("error %d" % ctypes.get_last_error())
+        return True
+    except Exception as e:
+        log.warning("[Nexus] The LLM is not tied to ComfyUI (%s). If "
+                    "ComfyUI is killed, end llama-server in Task Manager.", e)
+        return False
+
+
+def _launch_linux(args):
+    """Start the server through setpriv --pdeathsig, so Linux ends it when
+    the thread that started it ends. That is one long-lived thread here,
+    as long-lived as ComfyUI: the threads that handle panel requests may
+    come and go. (Setting the signal from Python between fork and start can
+    hang when other threads are running, so the small setpriv program,
+    part of util-linux, does it.) Without setpriv the server runs untied."""
+    import queue
+    tool = shutil.which("setpriv")
+    if not tool:
+        log.warning("[Nexus] setpriv was not found, so the LLM is not tied "
+                    "to ComfyUI. If ComfyUI is killed, end llama-server by "
+                    "hand.")
+        return subprocess.Popen(args, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL)
+    argv = [tool, "--pdeathsig", "TERM", "--"] + list(args)
+    if _LAUNCHER[0] is None:
+        jobs = queue.Queue()
+
+        def loop():
+            while True:
+                cmd, done = jobs.get()
+                try:
+                    done.put(subprocess.Popen(
+                        cmd, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL))
+                except Exception as e:
+                    done.put(e)
+        threading.Thread(target=loop, name="nexus-llm-launcher",
+                         daemon=True).start()
+        _LAUNCHER[0] = jobs
+    done = queue.Queue()
+    _LAUNCHER[0].put((argv, done))
+    got = done.get()
+    if isinstance(got, Exception):
+        raise got
+    return got
+
+
+def _launch(args):
+    """Start llama-server, tied to ComfyUI so it ends when ComfyUI does."""
+    if os.name == "nt":
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        _tie_windows(proc)
+        return proc
+    if sys.platform.startswith("linux"):
+        return _launch_linux(args)
+    return subprocess.Popen(args, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL)
+
+
+_HELP = {}
+
+
+def _help_text(exe):
+    """llama-server's --help, read once per program, to see which options
+    this build has."""
+    if exe not in _HELP:
+        try:
+            kw = {}
+            if os.name == "nt":
+                kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            r = subprocess.run([exe, "--help"], capture_output=True, timeout=30,
+                               stdin=subprocess.DEVNULL, **kw)
+            _HELP[exe] = (r.stdout + r.stderr).decode("utf-8", "replace")
+        except Exception as e:
+            log.warning("[Nexus] Could not read llama-server's options (%r).", e)
+            _HELP[exe] = ""
+    return _HELP[exe]
+
+
+def reasoning_off_args(exe):
+    """The option that switches thinking off for every request, in the form
+    this build has: --reasoning off on newer builds (the only switch some
+    models, Qwen4 among them, follow), --reasoning-budget 0 on older ones.
+    Empty when the build has neither."""
+    text = _help_text(exe)
+    if re.search(r"(^|[\s,])--reasoning(?![-\w])", text):
+        return ["--reasoning", "off"]
+    if "--reasoning-budget" in text:
+        return ["--reasoning-budget", "0"]
+    return []
+
+
+# ---------------------------------------------------------------------------
+# extra llama-server flags, from this computer's LLM setup only
+# ---------------------------------------------------------------------------
+
+FLAGS_MAX = 2000
+# the node needs these to pick the model and reach the server on this
+# computer; --host could also open the LLM to the network
+REFUSED = {
+    "-m": "the panel's Model", "--model": "the panel's Model",
+    "--mmproj": "the panel's vision file", "-mm": "the panel's vision file",
+    "-mu": "the panel's Model", "--model-url": "the panel's Model",
+    "-hf": "the panel's Model", "-hfr": "the panel's Model", "--hf-repo": "the panel's Model",
+    "--host": "this computer only", "--port": "a port the node picks",
+    "--api-key": "the node's own requests", "--api-key-file": "the node's own requests",
+}
+# panel settings a flag of yours replaces: your flag wins, the panel's is left off
+PANEL = {
+    "ctx": ("-c", "--ctx-size"),
+    "ngl": ("-ngl", "--gpu-layers", "--n-gpu-layers"),
+    "reasoning": ("--reasoning", "--reasoning-budget", "-rea"),
+}
+
+
+def split_flags(text):
+    """Extra flags as typed, split like a command line. Quotes group words;
+    backslashes are kept as typed, so Windows paths work."""
+    text = str(text or "").strip()
+    if not text:
+        return []
+    if len(text) > FLAGS_MAX:
+        raise ValueError("The extra flags are longer than %d characters." % FLAGS_MAX)
+    import shlex
+    lex = shlex.shlex(text, posix=True)
+    lex.whitespace_split = True
+    lex.escape = ""
+    lex.commenters = ""
+    try:
+        parts = list(lex)
+    except ValueError:
+        raise ValueError("The extra flags have a quote that isn't closed.")
+    for p in parts:
+        name = p.split("=", 1)[0]
+        if name in REFUSED:
+            raise ValueError("The extra flag %s isn't allowed: it's set by %s." % (name, REFUSED[name]))
+    return parts
+
+
+def _has(flags, names):
+    return any(p.split("=", 1)[0] in names for p in flags)
+
+
+def server_args(exe, model, mmproj, port, ctx, gpu_layers, thinking=False, flags=()):
+    """The llama-server command. Extra flags go last; where one sets
+    something the panel also sets (context, GPU layers, thinking), the
+    panel's is left off, so yours is the only one."""
+    flags = list(flags or ())
+    args = [exe, "-m", model, "--host", "127.0.0.1", "--port", str(port)]
+    if not _has(flags, PANEL["ctx"]):
+        args += ["-c", str(int(ctx))]
+    if not _has(flags, PANEL["ngl"]):
+        args += ["-ngl", gpu_layers_arg(gpu_layers)]
+    args += ["--jinja"]
+    if mmproj:
+        args += ["--mmproj", mmproj]
+    if not thinking and not _has(flags, PANEL["reasoning"]):
+        args += reasoning_off_args(exe)
+    return args + flags
+
+
+def running():
+    """{"model", "mmproj", "url"} of the server Nexus runs, or None."""
+    with _LOCK:
+        if _RUN is None or not _RUN.alive():
+            return None
+        return {"model": _RUN.key[0], "mmproj": _RUN.key[1], "url": _RUN.url}
+
+
+def stop():
+    """Stop the server Nexus runs, if any. Safe to call any time."""
+    global _RUN
+    with _LOCK:
+        run, _RUN = _RUN, None
+    if run is None:
+        return False
+    try:
+        if run.alive():
+            run.proc.terminate()
+            try:
+                run.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                run.proc.kill()
+                run.proc.wait(timeout=10)
+        log.info("[Nexus] LLM stopped")
+    except Exception as e:
+        log.warning("[Nexus] Could not stop the LLM cleanly: %r", e)
+    return True
+
+
+def start(exe, model, mmproj="", ctx=CTX_DEFAULT, gpu_layers="auto",
+          free_comfy=True, timeout=START_TIMEOUT, on_wait=None, thinking=False, flags=()):
+    """Start llama-server with this model (and vision projector), or keep
+    the one already running when it has the same files. Returns its URL.
+    Thinking is switched off for the whole server unless asked for."""
+    global _RUN
+    flags = tuple(flags or ())
+    key = (model, mmproj or "", int(ctx), gpu_layers_arg(gpu_layers), bool(thinking), flags)
+    with _LOCK:
+        if _RUN is not None and _RUN.alive() and _RUN.key == key:
+            return _RUN.url
+    stop()
+    if free_comfy:
+        free_comfy_memory()
+    port = _free_port()
+    args = server_args(exe, model, mmproj, port, ctx, gpu_layers, thinking, flags)
+    log.info("[Nexus] Starting the LLM: %s",
+             " ".join('"%s"' % a if " " in a else a for a in args))
+    proc = _launch(args)
+    run = _Running(proc, port, key)
+    threading.Thread(target=_reader, args=(run,), daemon=True).start()
+    with _LOCK:
+        _RUN = run
+    t0 = time.time()
+    while True:
+        if not run.alive():
+            with _LOCK:
+                if _RUN is run:
+                    _RUN = None
+            tail = "\n".join(list(run.tail)[-8:])
+            raise RuntimeError("The LLM program stopped while loading. Last "
+                               "lines it printed:\n" + (tail or "(nothing)"))
+        try:
+            status, _ = _get(run.url + "/health", timeout=2.0)
+            if status == 200:
+                log.info("[Nexus] LLM ready in %.1fs", time.time() - t0)
+                return run.url
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        if time.time() - t0 > timeout:
+            stop()
+            raise RuntimeError("The LLM took longer than %d seconds to "
+                               "load and was stopped." % int(timeout))
+        if on_wait:
+            on_wait(time.time() - t0)
+        time.sleep(0.5)
+
+
+def free_comfy_memory():
+    """Move ComfyUI's models off the graphics card so the LLM has it to
+    itself. Nexus's model set stays in RAM, so the next render only moves
+    it back instead of reading every file from disk again."""
+    try:
+        from .vram import free_vram_keep_ram
+        free_vram_keep_ram()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Talking to it
+# ---------------------------------------------------------------------------
+
+# held while Nexus's enhancer or Describe has a request out
+REQUEST = threading.Lock()
+
+
+class CutOff(RuntimeError):
+    """The answer ran into its length limit."""
+
+
+def image_part(png_bytes, mime="image/png"):
+    data = base64.b64encode(png_bytes).decode("ascii")
+    return {"type": "image_url",
+            "image_url": {"url": "data:%s;base64,%s" % (mime, data)}}
+
+
+def clean_reply(text):
+    """The model's answer without thinking blocks or a wrapping code fence."""
+    text = _THINK.sub("", text or "")
+    if "</think>" in text.lower():      # an opening tag the template ate
+        text = re.split(r"</think>", text, flags=re.I)[-1]
+    text = text.strip()
+    m = re.match(r"^```[a-zA-Z]*\n(.*)\n```$", text, re.S)
+    if m:
+        text = m.group(1).strip()
+    return text
+
+
+SAMPLING = ("top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty")
+
+
+def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
+         temperature=TEMPERATURE, model="", timeout=CHAT_TIMEOUT,
+         sampling=None, thinking=False, seed=None, labels=None, timings=None):
+    """One request to an OpenAI-style chat server. Returns the reply text.
+    timings: a dict to fill with llama-server's own count of the tokens read
+    and written and how fast; left empty by servers that don't say.
+
+    sampling: optional top_p, top_k, min_p, presence_penalty,
+    repeat_penalty; a missing or None one is left to the server. labels:
+    one text per picture, sent right before it (for pictures in order)."""
+    if images and labels:
+        content = []
+        for lab, b in zip(labels, images):
+            content += [{"type": "text", "text": lab + ":"}, image_part(b, "image/jpeg"
+                        if bytes(b[:2]) == b"\xff\xd8" else "image/png")]
+        content.append({"type": "text", "text": user})
+    elif images:
+        content = [{"type": "text", "text": user}] + [image_part(b) for b in images]
+    else:
+        content = user
+    body = {
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": content}],
+        "max_tokens": int(max_tokens),
+        "temperature": float(temperature),
+        "stream": False,
+        # Thinking models answer straight away unless asked to think.
+        # Qwen3 reads enable_thinking, Qwen4 reasoning_effort; servers and
+        # templates that do not know a field ignore it.
+        "chat_template_kwargs": dict({"enable_thinking": bool(thinking)},
+                                     **({} if thinking else {"reasoning_effort": "off"})),
+    }
+    for k in SAMPLING:
+        v = (sampling or {}).get(k)
+        if v is not None:
+            body[k] = v
+    if seed is not None:
+        body["seed"] = int(seed)
+    if model:
+        body["model"] = model
+    req = urllib.request.Request(
+        url.rstrip("/") + "/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:400]
+        except Exception:
+            pass
+        if images and ("image" in detail.lower() or "mmproj" in detail.lower()
+                       or "multimodal" in detail.lower()):
+            raise RuntimeError("This model cannot see pictures. Pick a "
+                               "vision file (mmproj) for it, or a model "
+                               "that has one.")
+        raise RuntimeError("The LLM answered with an error (%s): %s"
+                           % (e.code, detail or e.reason))
+    except (urllib.error.URLError, OSError) as e:
+        raise RuntimeError("Could not reach the LLM at %s (%s)." % (url, e))
+    if timings is not None and isinstance(data, dict) and isinstance(data.get("timings"), dict):
+        timings.update(data["timings"])
+    try:
+        msg = data["choices"][0]["message"]
+        reply = msg.get("content") or ""
+        thought = msg.get("reasoning_content") or ""
+        if not thought:
+            m = re.search(r"<think>(.*?)</think>", reply, re.S | re.I)
+            thought = m.group(1).strip() if m else ""
+        if thought:
+            log.info("[Nexus] The LLM thought before answering (%d characters).",
+                     len(thought))
+        if data["choices"][0].get("finish_reason") == "length":
+            raise CutOff("The LLM's answer was cut off. A bigger context "
+                         "size, or thinking off, may help.")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise RuntimeError("The LLM sent an answer Nexus could not read.")
+    reply = clean_reply(reply)
+    if not reply:
+        raise RuntimeError("The LLM sent back an empty answer. A bigger "
+                           "context size or another model may help.")
+    return reply
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+def config(setup):
+    """The LLM setup from this computer's Nexus prefs (the "llm" entry of
+    prefs.json), tidied. Never read from a workflow or a request."""
+    p = setup if isinstance(setup, dict) else {}
+
+    def text(k):
+        return str(p.get(k) or "").strip()
+
+    try:
+        ctx = max(CTX_MIN, min(CTX_MAX, int(p.get("ctx", CTX_DEFAULT))))
+    except (TypeError, ValueError):
+        ctx = CTX_DEFAULT
+    return {
+        "own_server": p.get("own_server") is True,
+        "url": text("url"),
+        "exe": text("exe").strip('"'),
+        "model": text("model"),
+        "caption_model": text("caption_model"),
+        "mmproj": text("mmproj"),
+        "ctx": ctx,
+        "gpu_layers": gpu_layers_arg(p.get("gpu_layers", "auto")),
+        "free_comfy": p.get("free_comfy", True) is not False,
+        "thinking": p.get("thinking") is True,
+        "temperature": _num(p.get("temperature"), TEMPERATURE, 0.0, 2.0),
+        "flags": str(p.get("flags") or "").strip()[:FLAGS_MAX],
+        "sampling": {k: _num(p.get(k), None, *_RANGES[k]) for k in SAMPLING},
+    }
+
+
+_RANGES = {"top_p": (0.0, 1.0), "top_k": (0, 500), "min_p": (0.0, 1.0),
+           "presence_penalty": (0.0, 2.0), "repeat_penalty": (0.0, 2.0)}
+
+
+def _num(v, default, lo, hi):
+    """A number in range, or the default for empty or unreadable values."""
+    if v is None or v == "":
+        return default
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return default
+    n = min(hi, max(lo, n))
+    return int(n) if isinstance(lo, int) and isinstance(hi, int) else n
+
+
+def server_url(cfg, for_caption=False, on_wait=None):
+    """A URL to send requests to, starting llama-server when Nexus runs it.
+
+    Captions use the caption model when one is picked, with the vision
+    file. The enhancer uses its own model; when that is the caption model
+    too, the vision file is loaded with it so switching back and forth does
+    not reload anything."""
+    if cfg["own_server"]:
+        if not cfg["url"]:
+            raise RuntimeError("Type your server's address under Enhancer, "
+                               "for example http://127.0.0.1:8080.")
+        url = cfg["url"]
+        if not re.match(r"^https?://", url):
+            url = "http://" + url
+        return url
+    exe = find_server(cfg["exe"])
+    if not exe:
+        if cfg["exe"]:
+            raise RuntimeError(
+                "llama-server was not found where you pointed under "
+                "Enhancer: %s" % server_status(cfg["exe"])["problem"])
+        raise RuntimeError(
+            "llama-server was not found. Download llama.cpp for your card "
+            "from github.com/ggml-org/llama.cpp/releases, unzip it into "
+            "models/LLM, or type where llama-server is under Enhancer.")
+    want = (cfg["caption_model"] or cfg["model"]) if for_caption else cfg["model"]
+    if not want:
+        raise RuntimeError("Pick a model under Enhancer first.")
+    model = resolve(want)
+    if not model:
+        raise RuntimeError("Model not found in models/LLM: %s" % want)
+    vision_model = cfg["caption_model"] or cfg["model"]
+    mmproj = ""
+    if cfg["mmproj"] and want == vision_model:
+        mmproj = resolve(cfg["mmproj"])
+        if not mmproj:
+            raise RuntimeError("Vision file not found in models/LLM: %s"
+                               % cfg["mmproj"])
+    if for_caption and not mmproj:
+        raise RuntimeError("Describing pictures needs a vision file "
+                           "(mmproj). Pick one under Enhancer.")
+    try:
+        flags = split_flags(cfg.get("flags"))
+    except ValueError as e:
+        raise RuntimeError(str(e) + " Fix it under the LLM's Extra flags.")
+    return start(exe, model, mmproj, cfg["ctx"], cfg["gpu_layers"],
+                 free_comfy=cfg["free_comfy"], on_wait=on_wait,
+                 thinking=cfg.get("thinking", False), flags=flags)
+
+
+def shutdown_at_exit():
+    import atexit
+    atexit.register(stop)

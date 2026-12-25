@@ -3,7 +3,6 @@ import { api } from "../../scripts/api.js";
 
 const LOAD = "MiniMaxH3MotionContextLoadLatent";
 const SAVE = "MiniMaxH3MotionContextSaveLatent";
-const REFINE = "MiniMaxH3RefineBlend";
 const CHAIN = "MiniMaxH3MotionContextChain";
 const MAX = 9999;
 
@@ -90,18 +89,21 @@ function findPair(ctrl) {
   const nodes = graphNodes(graph);
   const loads = nodes.filter((n) => n.comfyClass === LOAD);
   const saves = nodes.filter((n) => n.comfyClass === SAVE);
+  let pair = null;
   for (const g of groupList(graph)) {
     if (!inGroup(g, ctrl)) continue;
     const members = groupMembers(g);
     const pool = members.length ? members : nodes.filter((n) => inGroup(g, n));
-    const load = pool.find((n) => n.comfyClass === LOAD);
-    const save = pool.find((n) => n.comfyClass === SAVE);
-    if (load && save) {
-      return { load, save, refines: pool.filter((n) => n.comfyClass === REFINE) };
-    }
+    const ll = loads.filter((n) => pool.includes(n));
+    const ss = saves.filter((n) => pool.includes(n));
+    if (!ll.length || !ss.length) continue;
+    if (ll.length !== 1 || ss.length !== 1) return null;
+    if (pair && (pair.load !== ll[0] || pair.save !== ss[0])) return null;
+    pair = { load: ll[0], save: ss[0] };
   }
+  if (pair) return pair;
   if (loads.length === 1 && saves.length === 1) {
-    return { load: loads[0], save: saves[0], refines: nodes.filter((n) => n.comfyClass === REFINE) };
+    return { load: loads[0], save: saves[0] };
   }
   // no group in this graph holds the pair: look in every graph, main
   // canvas and subgraphs alike, for exactly one Load and one Save
@@ -109,22 +111,9 @@ function findPair(ctrl) {
   const allLoads = every.filter((n) => n.comfyClass === LOAD);
   const allSaves = every.filter((n) => n.comfyClass === SAVE);
   if (allLoads.length === 1 && allSaves.length === 1) {
-    return { load: allLoads[0], save: allSaves[0],
-             refines: every.filter((n) => n.comfyClass === REFINE) };
+    return { load: allLoads[0], save: allSaves[0] };
   }
   return null;
-}
-
-// Refine Blend needs to know when it is on the first clip, because there
-// is no previous clip to hold its head against and the whole thing should
-// be refined instead. Load does output its clip_index now, but Refine
-// Blend predates that and saved graphs have no wire for it, so keep
-// mirroring Load's index into any Refine Blend sharing the group, the same
-// way Load and Save are driven.
-function syncRefines(pair) {
-  if (!pair || !Array.isArray(pair.refines)) return;
-  const index = readClip(pair.load);
-  for (const node of pair.refines) writeClip(node, index);
 }
 
 function clipWidget(node) {
@@ -139,39 +128,30 @@ function widgetValue(node, name) {
   return node?.widgets?.find((w) => w.name === name)?.value;
 }
 
-function loadPath(pair) {
-  const p = widgetValue(pair.load, "latent_path");
-  return (p == null || p === "") ? "h3_context" : p;
+function linked(node, name) {
+  return node.inputs?.some((i) => i.name === name && i.link != null);
 }
 
-async function firstClipExists(pair) {
-  try {
-    const r = await api.fetchApi("/h3_motion_context/slot_exists", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ latent_path: loadPath(pair), clip_index: 1 }),
-    });
-    if (!r.ok) return false;
-    const j = await r.json();
-    return !!j.exists;
-  } catch (e) {
-    return false;
+function loadTarget({ load }) {
+  const folder = widgetValue(load, "folder");
+  const path = widgetValue(load, "latent_path");
+  if (folder !== "output" || linked(load, "folder") || linked(load, "latent_path")
+      || typeof path !== "string" || !path.trim() || path !== path.trim()
+      || /^[./\\]+$/.test(path) || /\.safetensors$/i.test(path)) {
+    throw Error("Select an explicit output folder on Load Latent.");
   }
+  return { folder, latent_path: path };
 }
 
-async function clearLatents(pair) {
-  try {
-    const r = await api.fetchApi("/h3_motion_context/clear_latents", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ latent_path: loadPath(pair) }),
-    });
-    if (!r.ok) return 0;
-    const j = await r.json();
-    return j.removed | 0;
-  } catch (e) {
-    return 0;
-  }
+async function post(route, body) {
+  const r = await api.fetchApi(`/h3_motion_context/${route}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => null);
+  if (!r.ok || !data || data.error) throw Error(data?.error || `HTTP ${r.status}: ${route} failed.`);
+  return data;
 }
 
 function writeClip(node, value) {
@@ -189,6 +169,45 @@ function coerceSegments(node) {
   const v = Number.isFinite(n) && n >= 0 ? n : 0;
   w.value = v;
   return v;
+}
+
+// The node at the other end of an input's link, through any reroutes, or
+// null. Works with links kept as a Map (new frontend) or a plain object.
+function linkSource(node, name) {
+  let input = node.inputs?.find((i) => i.name === name && i.link != null);
+  let graph = node.graph || app.graph;
+  for (let hops = 0; input && hops < 20; hops++) {
+    const links = graph?.links;
+    const link = links?.get ? links.get(input.link) : links?.[input.link];
+    if (!link) return null;
+    const id = link.origin_id;
+    const from = graph.getNodeById?.(id) ?? graphNodes(graph).find((n) => n.id === id);
+    if (!from) return null;
+    if (from.type !== "Reroute") return from;
+    input = from.inputs?.find((i) => i.link != null);
+  }
+  return null;
+}
+
+// How many clips Chain makes. The Chain button runs here, in the browser,
+// before anything is queued, so a number plugged into segments has to be
+// read from the node it comes from: the box on this node keeps its own old
+// value underneath the link. A node that holds its number in a box (Easy
+// Int, ComfyUI's Int and primitive nodes) is read; one that only works its
+// number out during a run cannot be, and Chain refuses rather than running
+// without an end.
+function readSegments(node) {
+  if (!linked(node, "segments")) return coerceSegments(node);
+  const from = linkSource(node, "segments");
+  const boxes = (from?.widgets || []).filter((w) =>
+    typeof w.value === "number" || (typeof w.value === "string" && /^\s*\d+\s*$/.test(w.value)));
+  const box = boxes.find((w) => w.name === "value") || (boxes.length === 1 ? boxes[0] : null);
+  const n = box ? parseInt(box.value, 10) : NaN;
+  if (!Number.isFinite(n) || n < 0) {
+    throw Error("segments comes from a node whose number isn't known until it runs. "
+      + "Type the number on the Chain node instead.");
+  }
+  return n;
 }
 
 function wireSegments(node) {
@@ -210,129 +229,235 @@ function wireSegments(node) {
   coerceSegments(node);
 }
 
-function readSegments(ctrl) {
-  return coerceSegments(ctrl);
-}
+// Queueing executes the full workflow. Only one controller can own it.
+let live = null;
+let armed = null;
 
-function paint(ctrl) {
-  const meta = ctrl._h3mc?.meta;
-  if (!meta) return;
+function paint(ctrl, message) {
+  const ui = ctrl._h3mc;
+  if (!ui || ui.removed) return;
+  const { meta, chainBtn } = ui;
+  const run = live?.ctrl === ctrl ? live : null;
+  chainBtn.textContent = run?.chaining ? "Stop" : "Chain";
+  chainBtn.classList.toggle("on", !!run?.chaining);
+  if (message) {
+    meta.textContent = message;
+    return;
+  }
   const pair = findPair(ctrl);
   if (!pair) {
-    meta.textContent = "Load, Save, and Chain must share one canvas group, "
-      + "or the workflow must hold just one Load and one Save.";
+    meta.textContent = "Group Chain with exactly one Load and one Save.";
     return;
   }
-  const a = readClip(pair.load);
-  const b = readClip(pair.save);
-  const left = ctrl._h3mc.remaining | 0;
-  if (ctrl._h3mc.chaining) {
-    meta.textContent = left
-      ? `Chaining  Load ${a} / Save ${b}  ·  ${left} left`
-      : `Chaining  Load ${a} / Save ${b}`;
-  } else {
-    meta.textContent = `Load ${a} / Save ${b}`;
-  }
-  const chainBtn = ctrl._h3mc.chainBtn;
-  if (chainBtn) {
-    chainBtn.textContent = ctrl._h3mc.chaining ? "Stop" : "Chain";
-    chainBtn.classList.toggle("on", !!ctrl._h3mc.chaining);
-  }
+  const slots = `Load ${readClip(pair.load)} / Save ${readClip(pair.save)}`;
+  const note = run?.note ? ` · ${run.note}` : "";
+  meta.textContent = (run?.chaining
+    ? `Chaining  ${slots}${run.remaining ? ` · ${run.remaining} left` : ""}`
+    : slots) + note;
 }
 
-let live = null;
-
-function stopChain(ctrl) {
-  if (ctrl) {
-    ctrl._h3mc.chaining = false;
-    ctrl._h3mc.awaiting = false;
-    ctrl._h3mc.remaining = 0;
-    paint(ctrl);
-  }
-  if (live === ctrl) live = null;
+function finish(run, message) {
+  if (live !== run) return;
+  live = null;
+  paint(run.ctrl, message);
 }
 
-function advance(ctrl) {
-  const pair = findPair(ctrl);
-  if (!pair) return false;
-  const load = readClip(pair.load) + 1;
-  let save = readClip(pair.save) + 1;
-  if (save < 1) save = 1;
-  writeClip(pair.load, Math.min(load, MAX));
-  writeClip(pair.save, Math.min(save, MAX));
-  syncRefines(pair);
-  app.graph?.setDirtyCanvas?.(true, true);
+function disarm() {
+  if (!armed) return;
+  const { ctrl, timer } = armed;
+  armed = null;
+  clearTimeout(timer);
+  ctrl._h3mc.clearBtn.textContent = "Clear latents";
   paint(ctrl);
-  return true;
 }
 
-function resetFirst(ctrl) {
-  const pair = findPair(ctrl);
-  if (!pair) return false;
-  writeClip(pair.load, 0);
-  writeClip(pair.save, 1);
-  syncRefines(pair);
+function canSetSlots(run) {
+  return [run.load, run.save].every((n) => clipWidget(n) && !linked(n, "clip_index"));
+}
+
+function checkPair(run) {
+  const pair = findPair(run.ctrl);
+  if (live !== run || !pair || pair.load !== run.load || pair.save !== run.save
+      || !allNodes().includes(run.ctrl)
+      || readClip(run.load) !== run.a || readClip(run.save) !== run.b
+      || widgetValue(run.load, "latent_path") !== run.path
+      || widgetValue(run.load, "folder") !== run.folder) {
+    throw Error("Chain stopped: workflow or slots changed.");
+  }
+  if (run.chaining && !canSetSlots(run)) throw Error("Keep clip_index as a widget on Load and Save.");
+  if (run.chaining && run.a === 0 && run.b <= 1) loadTarget(run);
+}
+
+function setSlots(run, a, b) {
+  if (a > MAX || b > MAX) throw Error(`Reached clip limit (${MAX}).`);
+  if (!canSetSlots(run)) throw Error("Keep clip_index as a widget on Load and Save.");
+  writeClip(run.load, a);
+  writeClip(run.save, b);
+  run.a = a;
+  run.b = b;
   app.graph?.setDirtyCanvas?.(true, true);
-  paint(ctrl);
-  return true;
+  paint(run.ctrl);
 }
 
-async function startChain(ctrl) {
-  const pair = findPair(ctrl);
-  if (!pair) return false;
-  const load = readClip(pair.load);
-  const save = readClip(pair.save);
-  const atFirst = load === 0 && save <= 1;
-  if (atFirst && !(await firstClipExists(pair))) {
-    await queueOnce(ctrl);
-    return true;
-  }
-  if (!advance(ctrl)) return false;
-  await queueOnce(ctrl);
-  return true;
+// ComfyUI runs the outputs that are fine and lists the ones it dropped.
+// A dropped Save means no latent for the next clip to continue from.
+function saveDropped(run, prompt, errors) {
+  return Object.values(errors || {}).some((e) => (e?.dependent_outputs || []).some((id) =>
+    prompt?.output?.[id]?.class_type === SAVE
+      && String(id).split(":").pop() === String(run.save.id)));
 }
 
-async function queueOnce(ctrl) {
-  const pair = findPair(ctrl);
-  if (!pair) return;
-  ctrl._h3mc.awaiting = true;
-  live = ctrl;
-  await app.queuePrompt(0, 1);
-}
-
-function onPromptDone(ok) {
-  const ctrl = live;
-  if (!ctrl?._h3mc?.awaiting) return;
-  ctrl._h3mc.awaiting = false;
-  if (!ok) {
-    stopChain(ctrl);
-    return;
+// The installed app returns a boolean and promptQueued has a requestId,
+// not a prompt_id. QueueSubmission forwards queueNodeIds by identity.
+// An empty list keeps before/afterQueued in full-graph mode; strip it
+// before HTTP (the server treats [] as *no* outputs). Never claim the
+// next global queue/start event: other extensions can submit concurrently.
+// The boolean is also false when the prompt was accepted but some other
+// output in the workflow has an error, so only a missing id is a refusal.
+async function submit(run) {
+  const ticket = [];
+  const original = api.queuePrompt;
+  const own = Object.hasOwn(api, "queuePrompt");
+  let id, dropped = false;
+  run.note = "";
+  function restore() {
+    if (api.queuePrompt !== capture) return;
+    if (own) api.queuePrompt = original;
+    else delete api.queuePrompt;
   }
-  if (!ctrl._h3mc.chaining) {
-    live = null;
-    paint(ctrl);
-    return;
+  async function capture(number, prompt, options, ...rest) {
+    if (options?.partialExecutionTargets !== ticket) return original.apply(this, arguments);
+    restore();
+    checkPair(run);
+    const result = await original.call(this, number, prompt,
+      { ...options, partialExecutionTargets: undefined }, ...rest);
+    id = result?.prompt_id;
+    dropped = saveDropped(run, prompt, result?.node_errors);
+    return result;
   }
-  const left = ctrl._h3mc.remaining | 0;
-  if (left > 0) {
-    ctrl._h3mc.remaining = left - 1;
-    if (ctrl._h3mc.remaining === 0) {
-      ctrl._h3mc.chaining = false;
-      live = null;
-      paint(ctrl);
-      return;
+  if (typeof original === "function") {
+    run.restore = restore;
+    api.queuePrompt = capture;
+  }
+  try {
+    const result = await app.queuePrompt(0, 1, { queueNodeIds: ticket });
+    if (dropped) throw Error("Save Latent can't run: a node it needs has an error.");
+    if (result === false) {
+      if (!id) throw Error("Prompt submission refused.");
+      run.note = "another node has an error";
     }
+    id ??= result?.prompt_id;
+    if (typeof id !== "string" || !id) throw Error("Cannot identify submitted prompt. Chain stopped.");
+    return id;
+  } finally {
+    restore();
+    run.restore = null;
   }
-  if (!advance(ctrl)) {
-    stopChain(ctrl);
-    return;
-  }
-  queueOnce(ctrl);
 }
 
-api.addEventListener("execution_success", () => onPromptDone(true));
-api.addEventListener("execution_error", () => onPromptDone(false));
-api.addEventListener("execution_interrupted", () => onPromptDone(false));
+async function queueOnce(run, advance) {
+  const { a, b } = run;
+  try {
+    checkPair(run);
+    if (app.queueSubmission?.processingQueue) throw Error("Queue busy. Try again.");
+    if (advance) setSlots(run, a + 1, b + 1);
+    // A cached graph can finish before the HTTP response or afterQueued.
+    run.early = new Map();
+    run.id = await submit(run);
+    if (live !== run) return;
+    if (run.note) paint(run.ctrl);
+    const terminal = run.early.get(run.id);
+    run.early = null;
+    if (terminal) onTerminal(terminal, run.id);
+  } catch (e) {
+    if (live !== run) return;
+    if (advance && run.early && canSetSlots(run)
+        && readClip(run.load) === run.a && readClip(run.save) === run.b) {
+      setSlots(run, a, b);
+    }
+    finish(run, e.message || "Queue failed.");
+  }
+}
+
+function onTerminal(type, id) {
+  const run = live;
+  if (!run || !id) return;
+  if (run.early) {
+    if (!run.early.has(id)) run.early.set(id, type);
+    return;
+  }
+  if (run.id !== id) return;
+  run.id = null;
+  if (type !== "execution_success") return finish(run, "Render failed or interrupted.");
+  if (!run.chaining || (run.remaining > 0 && --run.remaining === 0)) return finish(run);
+  void queueOnce(run, true);
+}
+
+for (const type of ["execution_success", "execution_error", "execution_interrupted"]) {
+  api.addEventListener(type, (e) => onTerminal(type, e.detail?.prompt_id));
+}
+
+async function clearSlots(run, confirmation) {
+  const { ctrl, load, save } = run;
+  const body = loadTarget(run);
+  if (confirmation?.ctrl === ctrl && confirmation.load === load && confirmation.save === save
+      && confirmation.path === run.path && Date.now() < confirmation.expires) {
+    const { removed } = await post("clear_latents", { ...body, confirm: confirmation.target });
+    if (!Number.isSafeInteger(removed) || removed < 0) throw Error("Invalid Clear response.");
+    finish(run, removed ? `Removed ${removed} numbered slot${removed === 1 ? "" : "s"}.`
+      : "No numbered chain slots to remove.");
+    return;
+  }
+  const { target } = await post("clear_target", body);
+  checkPair(run);
+  loadTarget(run);
+  if (typeof target !== "string" || !target) throw Error("Invalid Load folder.");
+  armed = { ctrl, load, save, path: run.path, target, expires: Date.now() + 8000,
+    timer: setTimeout(disarm, 8000) };
+  ctrl._h3mc.clearBtn.textContent = "Confirm Clear";
+  finish(run, `Delete numbered slots in output/${target}?`);
+}
+
+async function action(ctrl, mode) {
+  if (ctrl._h3mc.removed) return;
+  if (live) {
+    if (mode === "chain" && live.ctrl === ctrl && live.chaining) {
+      live.chaining = false;
+      if (!live.id && !live.early) finish(live); // cancel lookup immediately
+      else paint(ctrl, "Stopped. Waiting for current render.");
+    } else if (live.ctrl !== ctrl) paint(ctrl, "Another Chain controller is busy.");
+    return;
+  }
+  const confirmation = armed;
+  disarm();
+  const pair = findPair(ctrl);
+  if (!pair) return paint(ctrl);
+  const run = { ctrl, ...pair, chaining: mode === "chain",
+    a: readClip(pair.load), b: readClip(pair.save),
+    path: widgetValue(pair.load, "latent_path"), folder: widgetValue(pair.load, "folder"),
+    remaining: 0 };
+  live = run;
+  try {
+    if (run.chaining) run.remaining = readSegments(ctrl);
+    checkPair(run);
+    paint(ctrl);
+    if (mode === "clear") return await clearSlots(run, confirmation);
+    if (mode === "reset") {
+      setSlots(run, 0, 1);
+      return finish(run);
+    }
+    let advance = mode !== "reroll";
+    if (run.chaining && run.a === 0 && run.b <= 1) {
+      const { exists } = await post("slot_exists", { ...loadTarget(run), clip_index: 1 });
+      if (live !== run) return;
+      if (typeof exists !== "boolean") throw Error("Cannot check clip 1. Chain stopped.");
+      advance = exists;
+    }
+    await queueOnce(run, advance);
+  } catch (e) {
+    finish(run, `${mode === "clear" ? "Clear" : "Chain"} failed: ${e.message || e}`);
+  }
+}
 
 app.registerExtension({
   name: "h3_motion_context.chain",
@@ -365,7 +490,7 @@ app.registerExtension({
       resetBtn.title = "Go back to the first clip. Nothing is deleted or run.";
       const clearBtn = document.createElement("button");
       clearBtn.textContent = "Clear latents";
-      clearBtn.title = "Delete this chain's saved clip files. Files you named yourself are kept.";
+      clearBtn.title = "Click twice to delete numbered saves in the displayed Load folder.";
       row.append(approve, reroll);
       row2.append(chainBtn, resetBtn);
       row3.append(clearBtn);
@@ -374,61 +499,38 @@ app.registerExtension({
       root.append(row, row2, row3, meta);
       swallow(root);
       this.addDOMWidget("h3mc_chain", "CHAIN", root, { serialize: false });
-      this._h3mc = { chaining: false, awaiting: false, remaining: 0, meta, chainBtn };
-      approve.onclick = async (e) => {
-        e.stopPropagation();
-        if (this._h3mc.awaiting) return;
-        stopChain(this);
-        if (!advance(this)) return;
-        await queueOnce(this);
-      };
-      reroll.onclick = async (e) => {
-        e.stopPropagation();
-        if (this._h3mc.awaiting) return;
-        stopChain(this);
-        await queueOnce(this);
-      };
-      chainBtn.onclick = async (e) => {
-        e.stopPropagation();
-        if (this._h3mc.chaining) {
-          stopChain(this);
-          return;
-        }
-        if (this._h3mc.awaiting) return;
-        if (!findPair(this)) {
-          paint(this);
-          return;
-        }
-        this._h3mc.chaining = true;
-        this._h3mc.remaining = readSegments(this);
-        paint(this);
-        if (!await startChain(this)) stopChain(this);
-      };
-      resetBtn.onclick = (e) => {
-        e.stopPropagation();
-        if (this._h3mc.awaiting) return;
-        stopChain(this);
-        resetFirst(this);
-      };
-      clearBtn.onclick = async (e) => {
-        e.stopPropagation();
-        if (this._h3mc.awaiting || this._h3mc.chaining) return;
-        const pair = findPair(this);
-        if (!pair) {
-          paint(this);
-          return;
-        }
-        const n = await clearLatents(pair);
-        paint(this);
-        if (this._h3mc?.meta) {
-          this._h3mc.meta.textContent = n
-            ? `Removed ${n} numbered slot${n === 1 ? "" : "s"}. Custom names kept.`
-            : "No numbered chain slots to remove.";
-        }
-      };
+      this._h3mc = { meta, chainBtn, clearBtn };
+      for (const [button, mode] of [[approve, "approve"], [reroll, "reroll"],
+        [chainBtn, "chain"], [resetBtn, "reset"], [clearBtn, "clear"]]) {
+        button.onclick = (e) => {
+          e.stopPropagation();
+          return action(this, mode);
+        };
+      }
       paint(this);
       this.setSize?.([270, 168]);
       return r;
+    };
+    const onAdded = nodeType.prototype.onAdded;
+    nodeType.prototype.onAdded = function () {
+      const r = onAdded?.apply(this, arguments);
+      // Undo can reinsert the same instance. Restore the controls but
+      // never resume a run or a pending Clear confirmation.
+      if (this._h3mc?.removed) {
+        this._h3mc.removed = false;
+        paint(this);
+      }
+      return r;
+    };
+    const onRemoved = nodeType.prototype.onRemoved;
+    nodeType.prototype.onRemoved = function () {
+      if (this._h3mc) this._h3mc.removed = true;
+      if (armed?.ctrl === this) disarm();
+      if (live?.ctrl === this) {
+        live.restore?.();
+        live = null;
+      }
+      return onRemoved?.apply(this, arguments);
     };
     const onConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function () {

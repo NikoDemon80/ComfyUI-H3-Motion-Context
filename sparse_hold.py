@@ -5,13 +5,11 @@ WHY
 ComfyUI's Model Sparse Attention lets each block of tokens attend only the
 key blocks it scores as relevant; the rest of the picture reaches it only
 as a summary. On MiniMax H3 its sink_conditioning setting keeps everything
-packed in front of the picture exact: the text, references, pinned
-keyframes and the sound. The picture itself is left to the sparse
-selection.
+packed in front of the picture exact: the text, references, keyframes
+and the sound. The picture itself is left to the sparse selection.
 
 A chained clip's head is in the picture: the frames Motion Context holds
-there with a noise mask of 0 (masked hold), or the model's redraw of the
-pinned frames (pinned hold). The frames right after the join are built
+there with a noise mask of 0. The frames right after the join are built
 from that head, and under sparse attention they see it only in part, so
 the join is what suffers.
 
@@ -38,11 +36,14 @@ the picture, so this widens it on to the end of the join.
 
 WHICH ATTENTION
 
-ComfyUI's own Model Sparse Attention node, method sol-attn or sla. Its
-vsa method reorders the picture into 3D cubes before attention, so the
-join is not one stretch any more, and is refused. Other sparse packs have
-their own code and are not touched. Dense attention (flash, sage and the
-like) already sees every frame and needs nothing.
+ComfyUI's own Model Sparse Attention node, method sol-attn, spark-attn or
+sla. Its vsa method reorders the picture into 3D cubes before attention,
+so the join is not one stretch any more, and is refused. Its
+sink_conditioning text_and_audio works out its ranges on its own when the
+clip has references, without the question this node answers (see below), so
+it is refused as well. Other sparse packs have their own code and are not
+touched. Dense attention (flash, sage and the like) already sees every
+frame and needs nothing.
 
 USING IT
 
@@ -56,6 +57,16 @@ H3 Chain Upscale can take this node's model too. It ignores hold_frames
 and sets the join itself for each clip it refines, from that clip's own
 held frames (the pin plus any Geiru drop; none for clip 1), keeping
 dense_after.
+
+SPARK
+
+spark-attn regroups each head's picture rows by likeness before it picks
+blocks, and counts its dense rows after that. Left alone, the rows asked
+for here would be whatever landed in that place, not the join. Rows before
+a given point stay where they are, so this moves that point from the start
+of the picture to the end of the join: the join stays put and runs dense,
+and the frames after it are regrouped as stock Spark does. The exact
+range every frame sees is not changed, for the reason above.
 
 HOW IT HOOKS IN
 
@@ -81,6 +92,7 @@ OPTION_KEY = "h3_motion_context_dense_join_steps"
 # each clip it refines from that clip's own held frames
 AFTER_KEY = "h3_motion_context_dense_after"
 WRAPPED = "_h3_motion_context_original_sinks"
+WAITING = "_h3_motion_context_join_waiting"
 DEFAULT_BLOCK = 64
 
 
@@ -150,6 +162,33 @@ def join_range(transformer_options, tokens, steps):
     return int(video[0]) + min(int(steps), latent_t) * per_step, int(video[0])
 
 
+def keep_join_in_place(patch, block):
+    """Wrap a Spark patch's kernel call once, so regrouping starts after the
+    rows that run dense. Stock calls already start there, so this changes
+    nothing for a model that did not come out of this node."""
+    call, reset = patch.sol_attn_chunked, patch.reset
+
+    def sol_attn_chunked(key, chunks, n, *args, **kwargs):
+        setattr(patch, WAITING, False)
+        start = kwargs.get("key_order_from")
+        rows = kwargs.get("sink_q")
+        if start is not None and rows and rows[1] > rows[0]:
+            # the kernel wants a start inside the clip. With less than a
+            # block left after it, it regroups nothing.
+            last = (int(n) - 1) // block * block
+            kwargs["key_order_from"] = max(
+                int(start), min(int(rows[1]) * block, last))
+        return call(key, chunks, n, *args, **kwargs)
+
+    def clean():
+        setattr(patch, WAITING, False)
+        return reset()
+
+    setattr(patch, WAITING, False)
+    patch.sol_attn_chunked = sol_attn_chunked
+    patch.reset = clean
+
+
 def wrap_sinks(patch):
     """Wrap patch.sinks once. The wrap does nothing unless the model being
     sampled carries this node's join, so it is inert for any model that
@@ -160,6 +199,9 @@ def wrap_sinks(patch):
     block = int(getattr(sys.modules.get(type(patch).__module__), "BLOCK_SIZE",
                         DEFAULT_BLOCK))
     logged = set()
+    spark = bool(getattr(patch, "spark_attn", False))
+    if spark:
+        keep_join_in_place(patch, block)
 
     def sinks(transformer_options, tokens):
         exact, rows = original(transformer_options, tokens)
@@ -169,6 +211,17 @@ def wrap_sinks(patch):
         found = join_range(transformer_options, tokens, steps)
         if found is None:
             return exact, rows
+        if spark:
+            # the kernel call comes right after this question. Asked again
+            # without one, ComfyUI took its general route (RTX 20 cards),
+            # which cannot be told to leave the join in place.
+            if getattr(patch, WAITING):
+                setattr(patch, WAITING, False)
+                raise RuntimeError(
+                    "%s: spark-attn cannot keep the join at full attention "
+                    "on this graphics card. Use sol-attn in Model Sparse "
+                    "Attention instead." % PREFIX)
+            setattr(patch, WAITING, True)
         join_end, video_start = found
         end = (join_end + block - 1) // block
         # one dense stretch: from the sound's dense rows when the sparse
@@ -194,7 +247,7 @@ class MiniMaxH3SparseHold:
             "required": {
                 "model": ("MODEL", {
                     "tooltip": "From ComfyUI's Model Sparse Attention node, "
-                               "set to sol-attn or sla."}),
+                               "set to sol-attn, spark-attn or sla."}),
                 "hold_frames": ("INT", {
                     "default": 22, "min": 0, "max": 56, "step": 1,
                     "tooltip": "Wire from Motion Context's trim_frames, so "
@@ -229,7 +282,22 @@ class MiniMaxH3SparseHold:
             raise ValueError(
                 "%s: Model Sparse Attention is set to vsa, which reorders the "
                 "picture into cubes, so the join cannot be kept as one "
-                "range. Use sol-attn or sla, or bypass this node." % PREFIX)
+                "range. Use sol-attn, spark-attn or sla, or bypass this "
+                "node." % PREFIX)
+        if any(getattr(p, "sink_conditioning", "") == "text_and_audio"
+               for p in patches):
+            raise ValueError(
+                "%s: Model Sparse Attention's sink_conditioning is set to "
+                "text_and_audio, which leaves the join unprotected when the "
+                "clip has references. Set it to exact_kv_and_rows, or bypass "
+                "this node." % PREFIX)
+        if any(getattr(p, "spark_attn", False)
+               and not (callable(getattr(p, "sol_attn_chunked", None))
+                        and callable(getattr(p, "reset", None)))
+               for p in patches):
+            raise ValueError(
+                "%s: ComfyUI's Spark code has changed and this node needs an "
+                "update. Use sol-attn until then." % PREFIX)
         for p in patches:
             wrap_sinks(p)
         m = model.clone()
@@ -249,5 +317,5 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxH3SparseHold": MiniMaxH3SparseHold,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "MiniMaxH3SparseHold": "H3 Sparse Hold (experimental)",
+    "MiniMaxH3SparseHold": "H3 Sparse Hold",
 }

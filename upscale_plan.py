@@ -26,11 +26,13 @@ audio on both sides. Nothing is reversed or invented, which is what
 VOV's Create Movie has to do when all it has is two finished files.
 """
 
+import functools
 import hashlib
 import json
 import os
 import re
 import struct
+import time
 
 import numpy as np
 
@@ -120,10 +122,17 @@ def chain_clips(folder):
 
 def chain_kind(folder):
     """("lowres" | "upscale" | None, {clip number: latent path})."""
-    found = _slot_clips(folder)
+    if not folder or not os.path.isdir(folder):
+        return None, {}
+    names = os.listdir(folder)
+    return _kind_from_names(folder, names, names)
+
+
+def _kind_from_names(folder, files, dirs):
+    found = _slot_clips(folder, files)
     if found:
         return "lowres", found
-    found = _upscale_clips(folder)
+    found = _upscale_clips(folder, dirs)
     if found:
         return "upscale", found
     return None, {}
@@ -142,21 +151,29 @@ def list_chains(output_dir, depth=LIST_DEPTH):
     """
     out = []
     root = os.path.realpath(output_dir)
-    for here, dirs, _ in os.walk(root):
+    for here, dirs, files in os.walk(root):
         rel = os.path.relpath(here, root)
         level = 0 if rel == "." else rel.count(os.sep) + 1
+        if rel != ".":
+            kind, found = _kind_from_names(here, files, dirs)
+            n = chain_length(found)
+            if kind and n:
+                out.append({"path": rel.replace(os.sep, "/"), "kind": kind,
+                            "clips": n})
         dirs[:] = sorted(d for d in dirs
                          if d not in SKIP_DIRS and not CLIP_DIR.match(d))
         if level >= depth:
             dirs[:] = []
-        if rel == ".":
-            continue
-        kind, found = chain_kind(here)
-        n = chain_length(found)
-        if kind and n:
-            out.append({"path": rel.replace(os.sep, "/"), "kind": kind,
-                        "clips": n})
     return sorted(out, key=lambda c: c["path"].lower())
+
+
+@functools.lru_cache(maxsize=1024)
+def _frame_bytes(folder, inode, modified, interval):
+    # The decoder writes each PNG under a temporary name and renames it,
+    # which changes the folder's date, so a new frame clears this. Another
+    # program could change a file without that, so 30 seconds is the limit.
+    with os.scandir(folder) as entries:
+        return sum(e.stat().st_size for e in entries if e.is_file())
 
 
 def frames_bytes(root):
@@ -164,22 +181,22 @@ def frames_bytes(root):
     total = 0
     if not os.path.isdir(root):
         return 0
+    interval = int(time.monotonic() // 30)
     for name in os.listdir(root):
-        frames = os.path.join(root, name, "frames")
-        if not CLIP_DIR.match(name) or not os.path.isdir(frames):
+        if not CLIP_DIR.match(name):
             continue
-        with os.scandir(frames) as entries:
-            for entry in entries:
-                if entry.is_file():
-                    total += entry.stat().st_size
+        frames = os.path.join(root, name, "frames")
+        try:
+            st = os.stat(frames)
+            total += _frame_bytes(frames, st.st_ino, st.st_mtime_ns, interval)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # frames may go away during a poll
     return total
 
 
-def _upscale_clips(folder):
+def _upscale_clips(folder, names):
     found = {}
-    if not folder or not os.path.isdir(folder):
-        return found
-    for name in os.listdir(folder):
+    for name in names:
         m = CLIP_DIR.match(name)
         if not m or int(m.group(1)) < 1:
             continue
@@ -198,11 +215,9 @@ def _upscale_clips(folder):
     return found
 
 
-def _slot_clips(folder):
+def _slot_clips(folder, names):
     found = {}
-    if not folder or not os.path.isdir(folder):
-        return found
-    for name in os.listdir(folder):
+    for name in names:
         m = SLOT.search(name)
         if not m:
             continue
@@ -239,12 +254,14 @@ def clip_latent(root, index):
     return os.path.join(clip_dir(root, index), "latent.safetensors")
 
 
-def clip_video(root, index, ext=None):
+def clip_video(root, index, ext=None, manifest=None):
     """A clip's own video file. Without ext, the one its manifest names
     (clip_00001.mov for ProRes), or the .mp4 when there is none yet."""
     if ext is None:
-        named = read_json(os.path.join(clip_dir(root, index),
-                                       "manifest.json")).get("file")
+        if manifest is None:
+            manifest = read_json(os.path.join(clip_dir(root, index),
+                                              "manifest.json"))
+        named = manifest.get("file")
         if named:
             return os.path.join(clip_dir(root, index), named)
         ext = "mp4"

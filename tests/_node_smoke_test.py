@@ -1,10 +1,10 @@
 """Smoke test: run MiniMaxH3MotionContext.apply() end to end with fakes.
 
 Fakes ComfyUI's modules and tensor ops (numpy-backed) and drives the node
-exactly as a graph would: a 124-frame clip at 480x864, 22 context frames,
-audio from the previous clip's LATENT. Checks the produced conditioning
-values: keyframe count and indices, the audio ref's step count, and the
-fractional end_frame carrying the grid-overhang compensation.
+exactly as a graph would: a 124-frame clip at 480x864 held from the
+previous clip's latent. Checks the held picture and sound bit for bit,
+the noise masks, the Geiru drop and its sound release, the voice
+reference, the keyframes it keeps and drops, Trim, and Save/Load.
 """
 
 import sys
@@ -61,6 +61,17 @@ class T:
     def numpy(self):
         return self.a
 
+    def __setitem__(self, idx, value):
+        self.a[idx] = value.a if isinstance(value, T) else value
+
+    def squeeze(self, d):
+        return T(np.squeeze(self.a, d))
+
+    device = "cpu"
+
+    def to(self, device=None, dtype=None):
+        return T(self.a.astype(dtype) if dtype is not None else self.a)
+
 
 class Nested:
     def __init__(self, parts):
@@ -79,7 +90,14 @@ def main():
     sys.modules["comfy"].ldm = sys.modules["comfy.ldm"]
     sys.modules["comfy.ldm"].minimax = sys.modules["comfy.ldm.minimax"]
     sys.modules["comfy.ldm.minimax"].model = mm
-    sys.modules["torch"] = make_torch()
+    torch = make_torch()
+    torch.float32 = np.float32
+    torch.ones = lambda shape, dtype=None: T(np.ones(shape, dtype=dtype))
+    sys.modules["torch"] = torch
+    nt = types.ModuleType("comfy.nested_tensor")
+    nt.NestedTensor = Nested
+    sys.modules["comfy.nested_tensor"] = nt
+    sys.modules["comfy"].nested_tensor = nt
 
     cu = types.ModuleType("comfy.utils")
     cu.common_upscale = lambda s, w, h, m, c: T(
@@ -165,23 +183,6 @@ def main():
     pkg.NODE_CLASS_MAPPINGS = dict(nodes.NODE_CLASS_MAPPINGS)
     pkg.NODE_CLASS_MAPPINGS.update(probe_node.NODE_CLASS_MAPPINGS)
 
-    def audio_kf():
-        """The one keyframe carrying pinned audio, from the last apply()."""
-        got = [k for k in captured["minimax_keyframes"]
-               if k.get("audio_latent") is not None]
-        assert len(got) == 1, "expected 1 pinned audio keyframe, got %d" % len(got)
-        return got[0]
-
-    def audio_end():
-        """Target frame the pinned audio window ends at.
-
-        Stock places the window STARTING at the anchor index and running
-        forward, so the end is the index plus the window's own width in
-        pixel frames. That is the number the node solved for.
-        """
-        kf = audio_kf()
-        return (kf["resolved_frame_index"]
-                + kf["audio_latent"].shape[-1] / nodes.FRAME_RESCALE)
     assert pkg.NODE_CLASS_MAPPINGS
     # importing the pack must not have touched ComfyUI yet
     assert not nodes._layout_checked(), \
@@ -204,251 +205,184 @@ def main():
         T(np.arange(1 * 32 * 2 * audio_t, dtype=np.float32
                     ).reshape(1, 32, 2, audio_t)),
     ])}
-    context = T(np.zeros((124, 480, 864, 3), dtype=np.float32))
-
-    class VAE:
-        def encode(self, x):
-            n = x.shape[0]
-            steps = max(1, (n - 5) // 17 * 5 + 2)
-            return T(np.zeros((1, 16, steps, h, w), dtype=np.float32))
 
     node = nodes.MiniMaxH3MotionContext()
 
     def run(**kw):
-        """apply(), capturing the conditioning it returns.
-
-        The node used to reach node_helpers to append its audio reference,
-        which is where these assertions used to read the result from. It
-        now builds the conditioning itself and touches no reference list,
-        so read what it actually hands the sampler.
-        """
-        # these checks are of the pinned hold; masked is the default
-        kw.setdefault("hold", "pinned")
+        """apply(), capturing the conditioning it returns."""
         got = node.apply(**kw)
         captured.clear()
         captured.update(got[0][0][1])
         return got
-    out, trim, *_ = run(
-        conditioning=[["c", {}]], vae=VAE(), latent=target,
-        context_frames=context, context_length="22",
-        audio_context_length=22, context_latent=prev)
 
-    # ... and running one must have checked the layout, and left it alone
+    def masks(latent):
+        vm, am = latent["noise_mask"].unbind()
+        return vm.a, am.a
+
+    def streams(latent):
+        v, a = latent["samples"].unbind()
+        return v.a, a.a
+
+    pv, pa = prev["samples"].parts[0].a, prev["samples"].parts[1].a
+
+    # 22 frames held, Geiru drop off: the previous clip's last 7 latent
+    # steps (30..36, a cycle start) go into this clip's steps 0..6
+    out, trim, lat, drop = run(
+        conditioning=[["c", {}]], latent=target, context_length="22",
+        audio_context_length=18, context_latent=prev)
     assert nodes._layout_checked(), "the layout checks did not run"
     assert mm.PackedLayout.__init__ is stock_init, \
         "ComfyUI's constructor was modified"
+    assert trim == 22 and drop == 0, (trim, drop)
+    v, a = streams(lat)
+    vm, am = masks(lat)
+    assert np.array_equal(v[:, :, :7], pv[:, :, 30:37])
+    assert not v[:, :, 7:].any(), "only the head is written"
+    assert not vm[:, :, :7].any() and vm[:, :, 7:].min() == 1.0
+    # sound from the first held frame (frame 102, audio step 170) to the
+    # previous clip's end: 37 steps, locked
+    assert np.array_equal(a[..., :37], pa[..., 170:207])
+    assert not am[..., :37].any() and am[..., 37:].min() == 1.0
+    assert not a[..., 37:].any()
+    # nothing pinned: no keyframes added, no reference list touched
+    assert captured["minimax_keyframes"] == [], captured
+    assert "minimax_refs" not in captured
+    note = lat["h3mc"]
+    assert note["hold"] == "masked" and note["held"] == [0, 7] and \
+        note["context"] is True and note["geiru_drop"] == 0, note
+    print("hold: 7 latent steps held bit for bit at a noise mask of 0, 37 "
+          "audio steps of sound held to the previous clip's end, no "
+          "keyframes")
 
-    kfs = captured["minimax_keyframes"]
-    # video keyframes carry a latent, the pinned audio is one more
-    # keyframe carrying only an audio latent, and it goes last
-    vid = [kf for kf in kfs if kf.get("latent") is not None]
-    aud = [kf for kf in kfs if kf.get("audio_latent") is not None]
-    assert len(kfs) == 8 and len(vid) == 7 and len(aud) == 1, len(kfs)
-    assert kfs[-1] is aud[0], "the audio keyframe is not last"
-    assert "minimax_refs" not in captured, \
-        "the pinned audio went out as a reference, not a keyframe"
-    idx = [kf["resolved_frame_index"] for kf in vid]
-    assert idx == [0, 1, 5, 9, 13, 17, 18], idx
-    assert "minimax_frame_count" not in captured
-    assert trim == 22
+    # Geiru drop on: the previous clip is treated as ending 17 frames (5
+    # steps) early, so steps 25..31 are held; the sound runs on to the
+    # real end and is released over its last 12 steps, never before the
+    # join (audio step 37)
+    out, trim, lat, drop = run(
+        conditioning=[["c", {}]], latent=target, context_length="22",
+        audio_context_length=18, geiru_drop=True, sound_release=12,
+        context_latent=prev)
+    assert trim == 22 and drop == 17
+    v, a = streams(lat)
+    vm, am = masks(lat)
+    assert np.array_equal(v[:, :, :7], pv[:, :, 25:32])
+    assert np.array_equal(a[..., :65], pa[..., 142:207])
+    assert not am[..., :53].any()
+    ramp = [float(am[0, 0, 0, 53 + k]) for k in range(12)]
+    assert all(abs(r - (k + 1) / 13.0) < 1e-6 for k, r in enumerate(ramp)), \
+        ramp
+    assert am[..., 65:].min() == 1.0
+    assert lat["h3mc"]["geiru_drop"] == 17
+    print("Geiru drop: steps 25..31 held, sound held to the real end and "
+          "released over 12 steps after the join")
 
-    # the index is rt / FRAME_RESCALE frames before the end coordinate, so
-    # the window ENDS at the join rather than starting there. Here the
-    # audio and video windows are both 22 frames, so it starts exactly at
-    # frame 0; the 24-frame audio case below is the one that goes negative.
-    a_idx = aud[0]["resolved_frame_index"]
-    assert a_idx <= 0, a_idx
-    ref = {"ref_audio_t": aud[0]["audio_latent"].shape[-1],
-           "audio_latent": aud[0]["audio_latent"]}
-    assert ref["ref_audio_t"] == 37, ref["ref_audio_t"]  # round(22/24*40)
-    tail = ref["audio_latent"]
-    assert tuple(tail.shape) == (1, 32, 2, 37), tail.shape
-    # tail must be the LAST 37 steps of the source
-    assert float(tail.a[0, 0, 0, -1]) == float(prev["samples"].parts[1]
-                                               .a[0, 0, 0, -1])
-    # the window must land on the target's own integer audio grid: the
-    # end coordinate is FRAME_RESCALE * end_frame and the target's audio
-    # rows sit on integers, so a fractional end coordinate would place
-    # the pinned content between them (a third of a step is 8.3 ms)
-    got_end = a_idx + ref["ref_audio_t"] / nodes.FRAME_RESCALE
-    end_coord = nodes.FRAME_RESCALE * got_end
-    assert abs(end_coord - round(end_coord)) < 1e-9, end_coord
-    assert abs(end_coord - 37.0) < 1e-9, end_coord
-    assert abs(got_end - 22.2) < 1e-6, got_end
-    # the pinned VIDEO must have come out of the latent too, not the VAE.
-    # The fake VAE returns zeros, so any nonzero block proves the source,
-    # and each block must equal the matching step of the source latent.
-    kf_blocks = [kf["latent"] for kf in vid]
-    src = prev["samples"].parts[0].a
-    start = latent_t - len(kf_blocks)          # 37 - 7 = 30, cycle pos 0
-    assert start % 5 == 0, start
-    for k, blk in enumerate(kf_blocks):
-        assert tuple(blk.shape) == (1, 16, 1, h, w), blk.shape
-        assert np.array_equal(blk.a[0, :, 0], src[0, :, start + k]), k
-    # masked hold voices: a 141-frame previous clip, 22 frames held with
-    # Geiru drop (frames 102..140 held, so the held sound starts at audio
-    # step 170). audio_context_length counts back from the clip's end.
+    # voices: 100 frames of sound reach back past the held sound, so the
+    # part before it rides as a reference ending exactly at audio step 0
+    run(conditioning=[["c", {}]], latent=target, context_length="22",
+        audio_context_length=100, geiru_drop=True, context_latent=prev)
+    voice = [k for k in captured["minimax_keyframes"]
+             if k.get("audio_latent") is not None]
+    assert len(voice) == 1, captured["minimax_keyframes"]
+    vfirst = int(round(nodes.FRAME_RESCALE * (124 - 100)))
+    assert vfirst == 40
+    assert np.array_equal(voice[0]["audio_latent"].a, pa[:1, ..., 40:142])
+    idx = voice[0]["resolved_frame_index"]
+    assert abs(nodes.FRAME_RESCALE * idx + (142 - 40)) < 1e-9, idx
+    assert idx < 0 and idx != int(idx), "negative and fractional"
+    print("voices: audio steps 40..141 as a reference, anchor %.3f, ending "
+          "at this clip's audio step 0" % idx)
+
     vw = nodes._voice_window
     assert vw(141, 170, 18) is None, "18 is inside the held sound"
     assert vw(141, 170, 39) is None, "exactly the held sound: nothing extra"
     assert vw(141, 170, 0) is None
     assert vw(141, 170, 120) == (35, 170), vw(141, 170, 120)
     assert vw(141, 170, 240) == (0, 170), "never before the clip's start"
-    vfirst, vend = vw(141, 170, 120)
-    # pinned so it ends exactly at this clip's audio step 0
-    vidx = -(vend - vfirst) / nodes.FRAME_RESCALE
-    assert abs(nodes.FRAME_RESCALE * vidx + (vend - vfirst)) < 1e-9
-    print("masked hold voices: 120 frames gives audio steps %d..%d "
-          "(%.2fs) as a reference" % (vfirst, vend - 1,
-                                      (vend - vfirst) / nodes.AUDIO_HZ))
 
     assert nodes._steps_for_frames(22) == 7
     assert nodes._steps_for_frames(5) == 2
     assert nodes._steps_for_frames(39) == 12
     assert nodes._steps_for_frames(1) == 1
     assert nodes._steps_for_frames(3) is None    # not a whole step boundary
-    print("latent path: 7 cond blocks at %s sliced from the latent tail "
-          "(bit-identical to the source steps), audio 37 steps, end_frame "
-          "%.4f (overhang-compensated)" % (idx, got_end))
 
-    # the recommended config pins 22 frames of picture and 24 of sound, so
-    # the audio window reaches back past the start of the clip. That index
-    # is negative AND fractional, which no stock node can produce and
-    # nothing upstream tests, so it is worth asserting here as well as in
-    # the layout contract.
-    run(conditioning=[["c", {}]], vae=VAE(), latent=target,
-        context_frames=context, context_length="22",
-        audio_context_length=24, context_latent=prev)
-    wide = audio_kf()
-    assert wide["audio_latent"].shape[-1] == 40, wide["audio_latent"].shape
-    w_idx = wide["resolved_frame_index"]
-    assert w_idx < 0 and w_idx != int(w_idx), w_idx
-    assert abs(w_idx - (37 - 40) / nodes.FRAME_RESCALE) < 1e-9, w_idx
-    w_end = nodes.FRAME_RESCALE * audio_end()
-    assert abs(w_end - round(w_end)) < 1e-9, w_end
-    print("wide audio window: 24 frames of sound against 22 of picture, "
-          "anchor index %.3f, still ending on the audio grid at %.1f"
-          % (w_idx, w_end))
+    # every window on every clip length from the sync list holds from a
+    # cycle start, with and without the Geiru drop
+    for f in (73, 124, 175, 226, 277, 328, 379):
+        lt = (f - 5) // 17 * 5 + 2
+        at = round(nodes.FRAME_RESCALE * f)
+        assert nodes._pixel_frames(lt) == f
+        tgt = {"samples": Nested([
+            T(np.zeros((1, 16, lt, 2, 2), dtype=np.float32)),
+            T(np.zeros((1, 32, 2, at), dtype=np.float32))])}
+        src = {"samples": Nested([
+            T(np.ones((1, 16, lt, 2, 2), dtype=np.float32)),
+            T(np.ones((1, 32, 2, at), dtype=np.float32))])}
+        for wnd in ("5", "22", "39", "56"):
+            for gd in (False, True):
+                if nodes._steps_for_frames(int(wnd)) * 2 >= lt:
+                    continue
+                try:
+                    _, tr, lat2, _ = node.apply(
+                        [["c", {}]], tgt, wnd, geiru_drop=gd,
+                        context_latent=src)
+                except ValueError as e:
+                    # a short clip cannot hold this much sound: refused
+                    # by name, never held wrong
+                    assert "too short" in str(e), (f, wnd, gd, str(e))
+                    continue
+                assert tr == int(wnd)
+                assert lat2["h3mc"]["held"] == [
+                    0, nodes._steps_for_frames(int(wnd))]
+    print("cycle check: sync-list lengths 73..379 x windows 5/22/39/56 x "
+          "Geiru drop on and off all hold from a cycle start")
 
-    # no latent wired: the pixel path, same offsets, and the fake VAE
-    # returns zeros so the blocks must now be zero rather than sliced.
-    # No audio either, so node_helpers is never called: read the
-    # conditioning the node returns rather than the capture hook
-    res, *_ = run(
-        conditioning=[["c", {}]], vae=VAE(), latent=target,
-        context_frames=context, context_length="22",
-        audio_context_length=22)
-    px = res[0][1]["minimax_keyframes"]
-    assert [kf["resolved_frame_index"] for kf in px] == idx, \
-        "offsets differ by source"
-    assert float(px[0]["latent"].a.max()) == 0.0, "did not use the VAE"
-    print("pixels path: same %d blocks at the same offsets, encoded rather "
-          "than sliced" % len(px))
-
-    # a resolution change cannot slice a latent and must refuse, not
-    # quietly take the lossy path
+    # a resolution change cannot hold a latent and must refuse
     small = {"samples": Nested([
         T(np.zeros((1, 16, latent_t, h // 2, w // 2), dtype=np.float32)),
         T(np.zeros((1, 32, 2, audio_t), dtype=np.float32)),
     ])}
     try:
-        run(
-            conditioning=[["c", {}]], vae=VAE(), latent=target,
-            context_frames=context, context_length="22",
-            audio_context_length=22, context_latent=small)
+        run(conditioning=[["c", {}]], latent=target, context_length="22",
+            context_latent=small)
     except ValueError as e:
         assert "cannot be resized" in str(e), str(e)
-        print("resolution change: refused, with the reason and the two "
-              "resolutions named")
+        print("resolution change: refused, with both resolutions named")
     else:
         raise AssertionError("mismatched latent did not refuse")
 
     # nothing wired: first clip of a chain. Pass the conditioning
     # through and report trim_frames 0 so Trim is a no-op.
     cond = [["c", {"untouched": True}]]
-    res, trim, *_ = run(
-        conditioning=cond, vae=VAE(), latent=target,
-        context_length="22", audio_context_length=22)
-    assert trim == 0, trim
-    assert res is cond
-    assert captured.get("untouched") is True
-    assert "minimax_keyframes" not in captured
+    res, trim, lat0, _ = run(conditioning=cond, latent=target,
+                             context_length="22")
+    assert trim == 0 and res is cond
+    assert lat0["h3mc"] == {"hold": "masked", "held": None,
+                            "context": False, "geiru_drop": 0}
+    assert "noise_mask" not in lat0
     print("nothing wired: original conditioning passed through, "
           "trim_frames 0")
 
-    # the constants that replaced the widgets must be on the good values
-    assert nodes.ENCODE_MODE == "video"
-    assert nodes.ANCHOR_MODE == "head"
-    assert nodes.AUDIO_MODE == "timeline"
-    assert nodes.CROP == "disabled"
+    # The trim node's match_tail: a long tail is truncated, a short one is
+    # padded, both to exactly frames/fps.
+    trimmer = nodes.MiniMaxH3MotionContextTrim()
+    assert "level_first_frame" not in \
+        nodes.MiniMaxH3MotionContextTrim.INPUT_TYPES()["optional"]
+    for f, direction in ((124, "long"), (243, "exact"), (260, "short")):
+        sr = 32000
+        steps = round(nodes.FRAME_RESCALE * f)
+        have = int(round(steps / nodes.AUDIO_HZ * sr))
+        want = int(round((f - 22) / 24.0 * sr))
+        imgs = T(np.zeros((f, 8, 8, 3), dtype=np.float32))
+        wav = T(np.zeros((1, 2, have), dtype=np.float32))
+        _, out = trimmer.trim(
+            images=imgs, trim_frames=22,
+            audio={"waveform": wav, "sample_rate": sr}, fps=24.0,
+            match_tail=True)
+        got = int(out["waveform"].shape[-1])
+        assert got == want, (f, direction, got, want)
+    print("match_tail check: long tail trimmed, short tail padded, all "
+          "three residues land on the exact sample count")
 
-    # the cycle-position property the whole latent video path rests on,
-    # checked across every clip length and window rather than argued for
-    for g in range(1, 40):
-        steps_total = 5 * g + 2
-        frames_total = nodes._pixel_frames(steps_total)
-        assert (frames_total - 5) % 17 == 0, (g, frames_total)
-        for wnd in (5, 22, 39, 56):
-            st = nodes._steps_for_frames(wnd)
-            if st is None or st > steps_total:
-                continue
-            begin = steps_total - st
-            assert begin % 5 == 0, (frames_total, wnd, begin % 5)
-            assert nodes._pixel_frames(st) == wnd
-            # offsets computed for a fresh run must match the sliced run
-            assert (nodes._step_offsets(st)
-                    == [nodes._pixel_frames(k) for k in range(st)])
-    print("cycle check: every clip length 22..%d x windows 5/22/39/56 "
-          "slices from cycle position 0" % nodes._pixel_frames(5 * 39 + 2))
-
-    # decoded-audio path must still work and carry integer end_frame
-    captured.clear()
-
-    class AudioVAE:
-        audio_sample_rate = 32000
-
-        def encode(self, x):
-            steps = int(round(x.shape[-2] / 32000 * 40))
-            return T(np.zeros((1, 32, 2, steps), dtype=np.float32))
-
-    audio = {"waveform": T(np.zeros((1, 2, 32000), dtype=np.float32)),
-             "sample_rate": 32000}
-    run(
-        conditioning=[["c", {}]], vae=VAE(), latent=target,
-        context_frames=context, context_length="22",
-        audio_context_length=22, audio_vae=AudioVAE(), context_audio=audio)
-    # no overhang to compensate on this path, but the same grid rule
-    # applies: 22 frames is 36.667 steps, which must snap to 37
-    end2 = nodes.FRAME_RESCALE * audio_end()
-    assert abs(end2 - 37.0) < 1e-9, end2
-    print("vae path: window snapped to the audio grid, end coord %.1f" % end2)
-
-    # every clip length on the ladder, every window, both paths: the
-    # pinned window must always end on an integer audio coordinate
-    for g in range(2, 13):
-        f = 17 * g + 5
-        # nearest, not ceil: ceil would simulate +2/3 on the lengths that
-        # actually run -1/3, so this loop used to exercise a value the
-        # model never produces
-        at = round(nodes.FRAME_RESCALE * f)
-        oh = at - nodes.FRAME_RESCALE * f
-        for span in (5, 22, 39, 56):
-            for ohv in (0.0, oh):
-                ef = span + ohv / nodes.FRAME_RESCALE
-                ec = round(nodes.FRAME_RESCALE * ef)
-                ef = ec / nodes.FRAME_RESCALE
-                c = nodes.FRAME_RESCALE * ef
-                assert abs(c - round(c)) < 1e-9, (f, span, ohv, c)
-    print("grid check: every ladder length x window 5/22/39/56 x both "
-          "audio paths ends on an integer audio coordinate")
-
-    # All three frame-count residues, latent path, 22-frame window. The
-    # 124-frame case above is frames % 3 == 1, the one residue where
-    # rounding up and rounding to nearest agree, so on its own it cannot
-    # tell the two rules apart. 260 frames is the negative-overhang case:
-    # compensation moves the end coordinate to 36.33, which rounds to 36,
-    # where failing open would leave it at 36.67 and round to 37, a whole
-    # audio step (25 ms) late.
     import logging as _logging
 
     class _Catcher(_logging.Handler):
@@ -459,146 +393,50 @@ def main():
         def emit(self, record):
             self.msgs.append(record.getMessage())
 
-    catcher = _Catcher()
-    catcher.setLevel(_logging.WARNING)
-    nodes._LOG.addHandler(catcher)
-    try:
-        for lt, f, at, want_coord, want_end in (
-                (37, 124, 207, 37, 22.2),   # +1/3, reaches past
-                (72, 243, 405, 37, 22.2),   #    0, exact
-                (77, 260, 433, 36, 21.6)):  # -1/3, falls short
-            assert nodes._pixel_frames(lt) == f, (lt, f)
-            assert at == round(nodes.FRAME_RESCALE * f), (f, at)
-            captured.clear()
-            del catcher.msgs[:]
-            tgt = {"samples": Nested([
-                T(np.zeros((1, 16, lt, h, w), dtype=np.float32)),
-                T(np.zeros((1, 32, 2, at), dtype=np.float32)),
-            ])}
-            src = {"samples": Nested([
-                T(np.arange(1 * 16 * lt * h * w, dtype=np.float32
-                            ).reshape(1, 16, lt, h, w)),
-                T(np.arange(1 * 32 * 2 * at, dtype=np.float32
-                            ).reshape(1, 32, 2, at)),
-            ])}
-            run(
-                conditioning=[["c", {}]], vae=VAE(), latent=tgt,
-                context_frames=T(np.zeros((f, 480, 864, 3),
-                                          dtype=np.float32)),
-                context_length="22", audio_context_length=22,
-                context_latent=src)
-            got = audio_end()
-            coord = nodes.FRAME_RESCALE * got
-            assert abs(coord - round(coord)) < 1e-9, (f, coord)
-            assert abs(coord - want_coord) < 1e-9, (f, coord, want_coord)
-            assert abs(got - want_end) < 1e-6, (f, got, want_end)
-            # the grid is legal on all three, so nothing may warn about it
-            assert not [m for m in catcher.msgs if "audio grid" in m], \
-                (f, catcher.msgs)
-    finally:
-        nodes._LOG.removeHandler(catcher)
-    print("residue check: frames % 3 in 0/1/2 all accepted, end coords "
-          "37/37/36 (the -1/3 case would be 37 if it failed open)")
-
-    # The trim node's match_tail: a long tail is truncated, a short one is
-    # padded, both to exactly frames/fps. The short case only occurs on
-    # frames % 3 == 2 clips, which is why it went unexercised.
-    trimmer = nodes.MiniMaxH3MotionContextTrim()
-    for f, direction in ((124, "long"), (243, "exact"), (260, "short")):
-        sr = 32000
-        # what H3 actually ships: the audio grid at nearest rounding,
-        # decoded back to samples
-        steps = round(nodes.FRAME_RESCALE * f)
-        have = int(round(steps / nodes.AUDIO_HZ * sr))
-        want = int(round((f - 22) / 24.0 * sr))
-        imgs = T(np.zeros((f, 8, 8, 3), dtype=np.float32))
-        wav = T(np.zeros((1, 2, have), dtype=np.float32))
-        _, out = trimmer.trim(
-            images=imgs, trim_frames=22,
-            audio={"waveform": wav, "sample_rate": sr}, fps=24.0,
-            match_tail=True, level_first_frame=False)
-        got = int(out["waveform"].shape[-1])
-        assert got == want, (f, direction, got, want)
-        # and the drift the node reports must be under half a sample
-        assert abs(got / sr - (f - 22) / 24.0) * 1000.0 < 0.02, (f, got)
-    print("match_tail check: long tail trimmed, short tail padded, all "
-          "three residues land on the exact sample count")
-
-    # Ref2VA: a graph whose conditioning already carries reference blocks
-    # must keep every one of them, with the motion context audio block
-    # appended rather than replacing the lot. Before this, the node
-    # assigned minimax_refs outright and an R2V graph silently lost its
-    # references at the moment chaining was switched on.
-    captured.clear()
+    # Ref2VA: the graph's reference blocks are left alone entirely
     existing = [
         {"kind": "image", "latent_h": 8, "latent_w": 12},
-        {"kind": "video_audio", "latent_h": 8, "latent_w": 12,
-         "latent_t": 3, "ref_audio_t": 5},
         {"kind": "audio", "ref_audio_t": 9},
     ]
     r2v_cond = [["c", {"minimax_refs": [dict(r) for r in existing]}]]
-    out_cond, *_ = run(
-        conditioning=r2v_cond, vae=VAE(), latent=target,
-        context_frames=context, context_length="22",
-        audio_context_length=22, context_latent=prev)
-    refs_out = captured["minimax_refs"]
-    assert len(refs_out) == 3, len(refs_out)
-    for got, want in zip(refs_out, existing):
-        assert got["kind"] == want["kind"], (got, want)
-    # the pinned audio is a keyframe now, so the graph's reference list is
-    # not touched at all. Its blocks still push the target origin along,
-    # and the anchors follow it, which is stock's arithmetic and not ours.
-    assert captured["minimax_keyframes"], "keyframes lost on the R2V path"
-    assert audio_kf()["audio_latent"].shape[-1] == 37
-    assert len(r2v_cond[0][1]["minimax_refs"]) == 3
-    print("R2V path: 3 incoming references untouched, motion context audio "
-          "rides as a keyframe, keyframes intact")
+    run(conditioning=r2v_cond, latent=target, context_length="22",
+        context_latent=prev)
+    assert [r["kind"] for r in captured["minimax_refs"]] == ["image",
+                                                            "audio"]
+    print("R2V path: incoming references untouched")
 
-    # last_frame passthrough: an fl2va graph's own anchors used to be
-    # replaced outright. The last-frame anchor must survive untouched,
-    # because every keyframe now carries its real index and stock
-    # compensates them all the same way. The first-frame anchor sits
-    # inside the pinned head, which the pinned run already decides, so it
-    # is dropped with a warning.
-    captured.clear()
+    # keyframes already on the conditioning: a last-frame anchor is kept,
+    # one inside the held head is dropped, incoming sound-only keyframes
+    # are dropped (the held sound decides how this clip's sound starts),
+    # and one past this clip's end is refused
     up_kf = [{"resolved_frame_index": 0, "latent": "FF"},
-             {"resolved_frame_index": frames - 1, "latent": "LF"}]
+             {"resolved_frame_index": frames - 1, "latent": "LF"},
+             {"resolved_frame_index": 30, "audio_latent": "AA"}]
     fl_cond = [["c", {"minimax_keyframes": [dict(k) for k in up_kf]}]]
-    catcher2 = _Catcher()
-    nodes._LOG.addHandler(catcher2)
+    catcher = _Catcher()
+    nodes._LOG.addHandler(catcher)
     try:
-        run(
-            conditioning=fl_cond, vae=VAE(), latent=target,
-            context_frames=context, context_length="22",
-            audio_context_length=22, context_latent=prev)
+        run(conditioning=fl_cond, latent=target, context_length="22",
+            context_latent=prev)
     finally:
-        nodes._LOG.removeHandler(catcher2)
+        nodes._LOG.removeHandler(catcher)
     merged = captured["minimax_keyframes"]
-    # kept anchor + 7 pinned steps + the pinned audio keyframe
-    assert len(merged) == 1 + 7 + 1, len(merged)
-    assert merged[0]["latent"] == "LF"
-    assert merged[0]["resolved_frame_index"] == frames - 1
+    assert [k["latent"] for k in merged] == ["LF"], merged
     assert merged[0] is not fl_cond[0][1]["minimax_keyframes"][1], \
         "the caller's dict was passed through by reference"
-    assert [kf["resolved_frame_index"] for kf in merged[1:8]] == idx
-    assert any("dropped 1 keyframe anchor" in m for m in catcher2.msgs), \
-        catcher2.msgs
-    # an anchor past the end of this clip is a wiring error: the
-    # conditioning was resolved against a longer clip, so the anchor would
-    # land at the wrong frame. Refuse rather than render it.
+    assert any("dropped 1 keyframe anchor" in m for m in catcher.msgs)
+    assert any("dropped 1 audio keyframe" in m for m in catcher.msgs)
     bad_cond = [["c", {"minimax_keyframes": [
         {"resolved_frame_index": frames + 17, "latent": "LF"}]}]]
     try:
-        run(conditioning=bad_cond, vae=VAE(), latent=target,
-                   context_frames=context, context_length="22",
-                   audio_context_length=22, context_latent=prev)
+        run(conditioning=bad_cond, latent=target, context_length="22",
+            context_latent=prev)
     except ValueError as e:
         assert "only %d frames" % frames in str(e), str(e)
     else:
         raise AssertionError("out-of-range anchor did not refuse")
-    print("last_frame path: upstream last-frame anchor kept unmodified, "
-          "first-frame anchor dropped from the pinned head, out-of-range "
-          "anchor refused")
+    print("keyframes: last-frame anchor kept, head anchor and incoming "
+          "sound dropped with a warning, out-of-range anchor refused")
 
     # save -> load -> context_latent roundtrip across "runs"
     import time
@@ -626,16 +464,11 @@ def main():
     loaded = loader.load(p2, clip_index=1)[0]  # specific file
     parts = loaded["samples"]
     assert isinstance(parts, list) and len(parts) == 2
-    captured.clear()
-    run(
-        conditioning=[["c", {}]], vae=VAE(), latent=target,
-        context_frames=context, context_length="22",
-        audio_context_length=22, context_latent=loaded)
-    kf3 = audio_kf()
+    _, _, lat3, _ = run(conditioning=[["c", {}]], latent=target,
+                        context_length="22", context_latent=loaded)
+    got = float(lat3["samples"].unbind()[1].a[0, 0, 0, 36])
     want = float(prev2["samples"].parts[1].a[0, 0, 0, -1])
-    got = float(kf3["audio_latent"].a[0, 0, 0, -1])
     assert got == want, (got, want)
-    assert abs(audio_end() - 22.2) < 1e-6
     ic1 = loader.IS_CHANGED(p2, clip_index=1)
     # cache keys on the real file: "<path>:<mtime_ns>:owned"
     assert isinstance(ic1, str) and ic1.endswith(":owned"), ic1
@@ -643,8 +476,8 @@ def main():
     assert loader.IS_CHANGED("h3_context", clip_index=0) == "disabled"
     empty = loader.load("h3_context", clip_index=0)[0]
     assert empty is None
-    print("save/load roundtrip: file loaded, pinned, end_frame %.4f, "
-          "index 0 is first-clip/no-context" % audio_end())
+    print("save/load roundtrip: file loaded and held, "
+          "index 0 is first-clip/no-context")
 
     # retry safety with indexed slots: generating clip 3, re-rolling it
     # must overwrite slot 3 and always load slot 2, never its own save
@@ -704,6 +537,25 @@ def main():
         assert nodes._clip_slot_exists(td, 1)
         assert nodes._clip_slot_exists(td, 2)
         assert not nodes._clip_slot_exists(td, 3)
+        assert not nodes._clip_slot_exists("brand_new_chain", 1)
+        for invalid in ("", ".", outdir, indir, os.path.join(td, "keep_me.txt"),
+                        os.path.join(td, "clip_00001.safetensors")):
+            try:
+                nodes._clear_clip_slots(invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Clear accepted a non-folder target: %r" % invalid)
+        from unittest.mock import patch
+        for operation, call in (("listdir", nodes._clip_slot_exists),
+                                ("remove", nodes._clear_clip_slots)):
+            with patch.object(os, operation, side_effect=PermissionError("locked")):
+                try:
+                    call(td)
+                except PermissionError:
+                    pass
+                else:
+                    raise AssertionError("Chain ignored failed " + operation)
         n = nodes._clear_clip_slots(td)
         assert n == 2, n
         assert not nodes._clip_slot_exists(td, 1)

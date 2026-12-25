@@ -15,6 +15,7 @@ import sys
 import tempfile
 import types
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -155,6 +156,42 @@ def test_sol_vae_writes_every_frame_and_resumes():
                 os.remove(nodes._frame_path(folder, index))
             run_disk(model, latent, folder, trim)
             assert np.array_equal(load(folder, kept), first)
+
+
+def test_resume_requires_matching_video_vae():
+    model = FakeVAE()
+    model.register_buffer("weight", torch.ones(4))
+    vae = SimpleNamespace(first_stage_model=model, vae_dtype=torch.float32)
+    latent = {"samples": SimpleNamespace(
+        is_nested=True, tensors=(torch.zeros(1, 24, 2, 2, 2),
+                                 torch.zeros(1, 32, 2, 2)))}
+    node = nodes.MiniMaxH3DiskDecode()
+
+    def interrupted(vae, video, folder, trim):
+        with open(nodes._frame_path(folder, 0), "wb") as f:
+            f.write(b"first frame")
+        raise InterruptedError
+
+    with tempfile.TemporaryDirectory() as root, \
+            patch.object(nodes.folder_paths, "get_output_directory", return_value=root), \
+            patch.object(nodes, "_decode_video_to_disk", interrupted), \
+            patch.dict(sys.modules, {"comfy_api.input_impl": SimpleNamespace(
+                VideoFromFile=None)}):
+        for _ in range(2):
+            try:
+                node.decode(latent, vae, "resume")
+            except InterruptedError:
+                pass
+            model.weight = model.weight.clone()  # identical reload
+        model.weight[0] += 1
+        for other in (model, FakeSolVAE()):
+            vae.first_stage_model = other
+            try:
+                node.decode(latent, vae, "resume")
+            except ValueError as error:
+                assert "video VAE" in str(error)
+            else:
+                raise AssertionError("mixed video VAEs in one frame set")
 
 
 def test_tiled_upscale_is_seamless_on_a_fake_model():
