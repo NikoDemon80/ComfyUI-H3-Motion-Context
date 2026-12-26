@@ -353,11 +353,14 @@ class MiniMaxH3MotionContext:
             return (conditioning, 0,
                     _with_note(latent, hold=HOLD, held=None, context=False,
                                geiru_drop=drop), drop)
-        if graph and unique_id is not None \
+        if graph and str(unique_id) in graph \
                 and not _output_linked(graph, unique_id, 2):
             # the held frames travel in the latent output. With it unwired
             # the sampler gets the empty latent, and the chain loses its
             # join with no error anywhere.
+            # Only checked for a node in the queued prompt: a loop runs its
+            # later rounds on copies of its nodes, under ids the prompt
+            # does not have, so their wiring cannot be seen from here.
             raise ValueError(
                 "h3_motion_context: this node's latent output is not wired. "
                 "It carries the previous clip's held frames: wire it into "

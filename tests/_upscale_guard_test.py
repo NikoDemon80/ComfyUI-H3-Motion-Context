@@ -188,6 +188,18 @@ def nodes_part(outdir):
                                    "inputs": {"latent": ["5", 2]}}})
     assert nodes._output_linked(wired, "5", 2)
     assert not nodes._output_linked(unwired, "5", 2)
+    # a loop runs its later rounds on copies of its nodes, which the queued
+    # prompt does not list: nothing to check, so the hold goes on
+    hold = mc._hold
+    mc._hold = lambda *a: ("held", 5, "latent")
+    try:
+        for graph, node in ((wired, "5"), (wired, "9.0.0.5"), (wired, None),
+                            (None, "5")):
+            assert mc.apply("cond", {"samples": "s"}, "22",
+                            context_latent={"samples": "p"}, graph=graph,
+                            unique_id=node)[0] == "held", (graph, node)
+    finally:
+        mc._hold = hold
 
     # Load Latent names the chain folder only when it is a folder
     folder = os.path.join(outdir, "h3_context")
@@ -209,7 +221,8 @@ def nodes_part(outdir):
     assert note["chain_folder"] is None, note
     print("nodes: h3mc note on the latent says masked, no hold setting, Save Latent "
           "records the protection record (off too) and refuses a bad one; "
-          "the hold stops with its output unwired; a single file is "
+          "the hold stops with its output unwired, but not in a loop's "
+          "copies, which the prompt does not list; a single file is "
           "not named as a chain folder")
 
 
