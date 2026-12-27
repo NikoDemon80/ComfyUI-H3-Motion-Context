@@ -19,6 +19,11 @@ layout. Each entry below says which of the two it works with.
   so nothing changes for anyone who doesn't use it. See Which LLM in the
   README.
 
+- **Thinking off now works with Ollama.** As a server of your own, Ollama
+  ignored the switch and thought before every answer, which made Enhance
+  and Story several times slower and could cut answers off. Nexus now
+  recognises Ollama and tells it in its own way.
+
 ## 1.1.0 - 2026-12-27
 
 Works with the same ComfyUI versions as 1.0.0.

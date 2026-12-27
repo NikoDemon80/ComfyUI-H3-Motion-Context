@@ -108,7 +108,12 @@ def addresses():
     try:
         answer["say"] = (302, b"")
         said = raises(llm.chat, url, "s", "u")
-        check("a redirect isn't followed", heard == ["/v1/chat/completions"] and "another address" in said, (heard, said))
+        check("a redirect isn't followed", heard == ["/api/version", "/v1/chat/completions"]
+              and "another address" in said, (heard, said))
+        heard.clear()
+        said = raises(llm.chat, url, "s", "u", thinking=True)
+        check("nor with Thinking on, when only the chat is asked", heard == ["/v1/chat/completions"]
+              and "another address" in said, (heard, said))
         answer["say"] = (500, b"INTERNAL-SECRET")
         said = raises(llm.chat, url, "s", "u")
         check("what another service says isn't shown", "INTERNAL" not in said and "(500)" in said, said)

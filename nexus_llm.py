@@ -919,6 +919,24 @@ def answer_room(cfg, base, thinking):
 
 SAMPLING = ("top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty")
 
+_OLLAMA = {}           # server address -> whether Ollama answered there
+
+
+def is_ollama(url, api_key=""):
+    """Whether the server at this address is Ollama, by its /api/version.
+    Asked once for each address; a server that is off is asked again."""
+    url = str(url or "").rstrip("/")
+    if url not in _OLLAMA:
+        try:
+            _, body = _get(url + "/api/version", timeout=1.5, api_key=api_key)
+            told = json.loads(body.decode("utf-8"))
+            _OLLAMA[url] = isinstance(told, dict) and list(told) == ["version"]
+        except urllib.error.HTTPError:
+            _OLLAMA[url] = False        # it answered, and it isn't Ollama
+        except (urllib.error.URLError, OSError, ValueError):
+            return False
+    return _OLLAMA[url]
+
 
 def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
          temperature=TEMPERATURE, model="", timeout=CHAT_TIMEOUT,
@@ -964,6 +982,10 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
         "chat_template_kwargs": dict({"enable_thinking": bool(thinking)},
                                      **({} if thinking else {"reasoning_effort": "off"})),
     }
+    if not thinking and is_ollama(url, api_key):
+        # Ollama doesn't read chat_template_kwargs. This is its own way to
+        # be told not to think, and it lets models that can't think be
+        body["reasoning_effort"] = "none"
     for k in SAMPLING:
         v = (sampling or {}).get(k)
         if v is not None:

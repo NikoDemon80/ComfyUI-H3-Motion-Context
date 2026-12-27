@@ -1240,6 +1240,14 @@ needed. Switch that off under the address if Basalt runs on another card or
 computer. Any other server of your own works too, but keeps its memory
 during renders.
 
+**Ollama** is one of those: type its address, such as
+`http://127.0.0.1:11434`, and under Model name the model as `ollama list`
+shows it. Nexus recognises Ollama and, with Thinking off, tells it not to
+think in the way Ollama understands. Ollama decides the context size
+itself, so give it 24576 or more for Story (`OLLAMA_CONTEXT_LENGTH`, or
+`num_ctx` in a Modelfile). On another computer, Ollama has to listen on
+the network (`OLLAMA_HOST=0.0.0.0`).
+
 The address has to be plain: `http://` or `https://`, a name or number, a
 port and a path if your server has one. Nexus doesn't follow a server that
 sends it on to another address, so type the final one.

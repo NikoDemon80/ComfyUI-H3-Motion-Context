@@ -4458,7 +4458,7 @@ app.registerExtension({
               <input class="nx-in num" type="number" data-ln="max_tokens" value="${esc(C.max_tokens ?? "")}" min="256" max="131072" step="256" placeholder="Auto"/></div>
             <span class="nx-note">Claude runs at Anthropic and is billed to your Anthropic account. It takes no memory here, so nothing is unloaded for it or before renders, and it can describe pictures. It needs Anthropic's package in ComfyUI's Python: pip install anthropic. Temperature, the other sampling settings and the seed are not used.</span>`
           : own ? `
-            <div class="nx-field" title="Any server that speaks the OpenAI chat API: llama-server, LM Studio, koboldcpp, Basalt."><span class="nx-lbl">Server address</span>
+            <div class="nx-field" title="Any server that speaks the OpenAI chat API: llama-server, Ollama, LM Studio, koboldcpp, Basalt."><span class="nx-lbl">Server address</span>
               <input class="nx-in" data-lf="url" value="${esc(C.url || "")}" placeholder="http://127.0.0.1:8080" spellcheck="false"/></div>
             <div class="nx-field" title="Only for a server that asks for one. Kept on this computer, sent only to the address above, and never in a workflow."><span class="nx-lbl">API key</span>
               <div class="nx-row"><input class="nx-in" type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${C.api_key_set ? "Saved. Type a new one to replace it" : "Only if your server asks for one"}"/>
