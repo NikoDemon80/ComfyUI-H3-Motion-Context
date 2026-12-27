@@ -40,7 +40,7 @@ import re
 
 from . import nexus_llm as llm
 from . import nexus_presets as store
-from .safe_paths import open_media
+from .safe_paths import open_media, open_picture
 
 log = logging.getLogger("h3_motion_context")
 
@@ -333,8 +333,7 @@ def enhance(st, user_root, refmods=None, on_wait=None):
 
 def picture_bytes(path, edge=CAPTION_EDGE):
     """A picture file as PNG bytes, its longest side at most `edge`."""
-    from PIL import Image
-    with Image.open(path) as im:
+    with open_picture(path) as im:
         im = im.convert("RGB")
         im.thumbnail((edge, edge))
         buf = io.BytesIO()

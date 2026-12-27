@@ -32,7 +32,7 @@ import re
 import time
 
 from . import story_engine as eng
-from .safe_paths import is_network, open_media, outside
+from .safe_paths import is_network, open_media, open_picture, outside
 
 log = logging.getLogger("h3_motion_context")
 
@@ -294,14 +294,14 @@ def jpeg(img):
 def input_jpeg(name):
     """An input-folder picture as JPEG bytes, or None when it's not there."""
     import folder_paths
-    from PIL import Image, ImageOps
+    from PIL import ImageOps
     try:
         path = folder_paths.get_annotated_filepath(name)
     except Exception:
         return None
     if not path or not os.path.isfile(path):
         return None
-    with Image.open(path) as im:
+    with open_picture(path) as im:
         return jpeg(ImageOps.exif_transpose(im))
 
 

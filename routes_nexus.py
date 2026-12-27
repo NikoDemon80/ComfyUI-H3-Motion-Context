@@ -21,6 +21,8 @@
                        where each sits on its audio track
   GET  song            an audio track's length, waveform and a copy the
                        browser can jump around in exactly
+  GET  thumb           a small copy of a picture in the input folder, or of
+                       a video's first frame, for the panels to show
   GET  llm             LLM model files, where llama-server is, what is
                        running, and the system prompt library
   POST llm/stop        stop the LLM Nexus runs
@@ -403,6 +405,7 @@ def register_nexus_routes():
         import asyncio
         gpu = await asyncio.get_running_loop().run_in_executor(
             None, gpu_codecs)
+        from .nexus_preview import decoder_file
         spec = reg.client_spec()
         offered(spec["model_patches"])
         return web.json_response({
@@ -413,6 +416,7 @@ def register_nexus_routes():
             "installed": {p["node"]: has_node(p["node"])
                           for p in reg.MODEL_PATCHES},
             "plugins": plugins(),
+            "taeh3": decoder_file() is not None,
             "gguf_ready": has_node("UnetLoaderGGUF"),
             "refmods": refs.refmod_names(),
             "refmods_ready": refs.refmods_installed(),
@@ -721,6 +725,26 @@ def register_nexus_routes():
             return _bad(str(e))
         return web.Response(body=body, content_type="image/png",
                             headers={"Cache-Control": "no-store"})
+
+    @routes.get(PREFIX + "/thumb")
+    async def _thumb(request):
+        # read only, input folder only
+        import folder_paths
+        from . import thumbs
+        path = refs.input_path(request.rel_url.query.get("name"))
+        if not path:
+            return _bad("That file is not in the input folder.", 404)
+        try:
+            tag = '"%s"' % thumbs.key(path)
+            # no-cache: the browser keeps it, and asks if it is still right
+            headers = {"Cache-Control": "no-cache", "ETag": tag}
+            if request.headers.get("If-None-Match") == tag:
+                return web.Response(status=304, headers=headers)
+            data = await _off(thumbs.get, path, folder_paths.get_temp_directory())
+        except (OSError, ValueError) as e:
+            return _bad(str(e))
+        return web.Response(body=data, content_type=thumbs.kind(data),
+                            headers=headers)
 
     # ---- the enhancer, captions and system prompts (nexus_enhance.py) ----
     from . import nexus_enhance as enh

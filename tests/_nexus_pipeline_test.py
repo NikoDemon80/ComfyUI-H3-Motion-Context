@@ -1211,6 +1211,52 @@ def song_checks(P, make):
     P.clear_stages()
 
 
+def preview_checks(P, make):
+    """The live preview watches both passes, and never changes a run."""
+    P.clear_stages()
+    import nxpipe_pkg.nexus_preview as pv
+    seen = []
+
+    class Watch:
+        def __init__(self, show, trim, drop):
+            seen.append(("made", trim, drop))
+            self.show = show
+
+        def ready(self, model):
+            seen.append(("ready", model))
+
+        def guider(self, guider, refine=False):
+            seen.append(("guider", refine))
+            self.show(step=1)
+            return guider
+
+        def close(self):
+            seen.append(("closed",))
+    real, pv.Watch = pv.Watch, Watch
+    said = []
+    send = lambda **kw: said.append(kw)
+    try:
+        make(base(lr_refine=True), graph=None, send=send)
+        check("no live preview unless it's switched on", not seen)
+        make(base(lr_refine=True, live_preview=True), graph=None, send=send)
+        check("switching it on samples nothing again", not seen, str(seen))
+        P.clear_stages()
+        make(base(lr_refine=True, live_preview=True, clip_index=2), graph=None, send=send)
+        check("it watches the main pass and the refine, then lets go",
+              [e[0] for e in seen] == ["made", "ready", "guider", "guider", "closed"]
+              and seen[0][1] > 0 and [e[1] for e in seen[2:4]] == [False, True], str(seen))
+        check("and its loops reach the panel", any(k.get("stage") == "preview" and k.get("step") == 1 for k in said))
+    finally:
+        pv.Watch = real
+    P.clear_stages()
+    del CALLS[:]
+    make(base(lr_refine=False, live_preview=True), graph=None)
+    check("a model it can't read is sampled all the same",
+          len([c for c in of("node") if c[1] == "SamplerCustomAdvanced"]) == 1)
+    P.clear_stages()
+    del CALLS[:]
+
+
 def lowres_refine_checks(P):
     s = P.settings({})
     check("low-res refine is on by default at 63% and 4 steps",
@@ -1414,6 +1460,7 @@ def main(output):
     memory_checks(P)
     between_steps_checks(P)
     sigma_checks(P, make)
+    preview_checks(P, make)
     lowres_refine_checks(P)
     stage_checks(P, make)
     song_checks(P, make)

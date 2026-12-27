@@ -49,7 +49,14 @@ def send(io_id, payload):
         return
     try:
         from server import PromptServer
-        PromptServer.instance.send_sync(EVENT, dict(payload, io_id=io_id))
+        server = PromptServer.instance
+        body = dict(payload, io_id=io_id)
+        if payload.get("stage") != "preview":
+            server.send_sync(EVENT, body)
+        elif server.client_id is not None:
+            # pictures go to the browser that queued the run and no other,
+            # like ComfyUI's own previews
+            server.send_sync(EVENT, body, server.client_id)
     except Exception:
         pass
 

@@ -97,6 +97,16 @@ export const HELP = [
     ],
   },
   {
+    id: "live", title: "Live preview",
+    keys: "live preview watch progress sampling rough sharp blurry taeh3 vae_approx tae",
+    points: [
+      "The switch above the low-res player shows the clip being made while it samples: the new part so far, looping at its real speed. It applies from the next run, and never changes the clip.",
+      "It is rough and blurry on its own, and costs next to nothing.",
+      "For a sharp one, put madebyollin's taeh3.safetensors (about 23 MB) in ComfyUI/models/vae_approx. Kijai's older 2D file of the same name does not work here.",
+      "The first steps are mostly noise. The x hides the preview for that run.",
+    ],
+  },
+  {
     id: "files", title: "Where files go",
     keys: "folder folders output files save saved kept cuts movies upscale output folder chain folder where",
     points: [

@@ -8,6 +8,25 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.1.0 - 2026-12-27
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Live preview in Nexus.** Switch it on above the low-res player and watch
+  the new clip take shape there while it samples: the whole new part,
+  looping at its real speed, step by step. It starts off, needs no other
+  pack, and never changes the clip. It is rough and blurry by default; with
+  `taeh3.safetensors` in `models/vae_approx` it is sharp (see the README).
+  Thanks to crombobularBoop for asking and Witsfool, whose own version
+  showed how well it works.
+- **Less stutter when you drag the workflow with big references loaded.**
+  The reference pictures and videos in Nexus and Story, and Nexus's first and
+  last frame, are now shown as small copies instead of the full-size files.
+  H3 still gets the originals. Thanks to Roycho for finding the cause and the
+  fix.
+- **Security: reference pictures have to be ordinary picture files.** Nexus and
+  Story no longer open formats that make another program run.
+
 ## 1.0.2 - 2026-12-27
 
 Works with the same ComfyUI versions as 1.0.0.

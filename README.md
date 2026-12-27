@@ -126,6 +126,8 @@ Ctrl K searches settings and help together.
   files are saved: 16 unless you change it, 10 to 14 if they go to an
   editor. It applies to new takes, and never changes the chain or the
   upscale, which work from the saved latent.
+- **Live preview:** the switch above the low-res player. See
+  [Live preview](#live-preview).
 - **Refine, upscale, 48 fps and sharpen** are built in, with the same code
   as the separate nodes.
 - **Story:** switch the Prompt tab from Single clip to Story and an LLM writes
@@ -153,6 +155,28 @@ Some options need another pack:
 | RefMods | ComfyUI-MiniMaxH3Mod |
 | Spark in Sparse Attention | ComfyUI 0.48.0 or newer |
 | Geiru protection | Roycho's Geiru Context Suite |
+
+### Live preview
+
+Switch on **Live preview** above the low-res player, and the clip being made
+shows there while it samples. After every step you see the whole new part so
+far, looping at its real speed, through the main pass and the low-res refine.
+The finished clip then takes its place. The x hides it for that run.
+
+- **Rough** is what you get by default: small and blurry, but enough to see
+  the motion and stop a bad clip early. It is worked out on the CPU and
+  costs next to nothing.
+- **Sharp** needs `taeh3.safetensors` (about 23 MB), madebyollin's tiny H3
+  decoder, in `ComfyUI/models/vae_approx`. Get it from
+  [madebyollin/taehv](https://github.com/madebyollin/taehv/tree/main/safetensors).
+  Kijai's older 2D file has the same name and does not work here. Sharp
+  shows up to 12 frames, and fewer when making them takes more than a tenth
+  of a step. On an 8 GB card it added about half a second a step to a 192
+  frame, 0.41 MP clip (about 4%). If the graphics card runs out of memory for it, the rest of
+  that clip's preview is rough.
+- The first steps are mostly noise. That is what the clip looks like then.
+- It never changes the clip: the same seed gives the same result with it on
+  or off, and an error in the preview never stops a run.
 
 ### Plugins
 
@@ -1563,11 +1587,13 @@ python tests/_separate_test.py       # 1x, clips made on their own, copies saved
 python tests/_csrf_test.py           # the panel's requests pass over https and proxies, other sites refused
 python tests/_safety_test.py         # what a browser or a shared workflow must not be able to do
 python tests/_work_dirs_test.py      # working folders get normal permissions and are cleaned up
+python tests/_thumbs_test.py         # the small copies the panels show, and the route that sends them
 python tests/_clip_record_test.py    # conditioning round trip, LoRAs read from a workflow, LoRAs swapped on a copy
 python tests/_clip_record_node_test.py # chain upscale with clips that carry their conditioning and LoRAs
 python tests/_sharpen_test.py        # sharpening, and that off changes nothing
 python tests/_nexus_models_test.py   # Nexus: loading, LoRAs, speed patches
 python tests/_nexus_pipeline_test.py # Nexus: a clip from prompt to saved take, plugins, upscale
+python tests/_live_preview_test.py   # Nexus: which frames the live preview shows and when, and that it never stops a clip
 python tests/_nexus_song_test.py     # Nexus: which part of the audio track each clip gets
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
 python tests/_nexus_view_test.py     # Nexus: takes, players, movies
@@ -1686,6 +1712,10 @@ node, from
 [ComfyUI-PlagueKind-Nodes](https://github.com/PlagueKind/ComfyUI-PlagueKind-Nodes)
 1.6.0 (MIT), which added auto tiling and joint steps.
 
+The sharp live preview uses **madebyollin**'s
+[TAEH3](https://github.com/madebyollin/taehv) (MIT), through ComfyUI's own
+copy of its code.
+
 If you build something long with this, numbers are more useful than praise.
 Open an issue.
 
@@ -1709,6 +1739,7 @@ Open an issue.
 | `video_out.py` | Writes clip and movie videos (H.264, H.265, ProRes) at 24 or 48 fps, on the GPU when it can with a CPU fallback, joins clips into the movie by copying their video, and makes the player's browser copies and dragged frames. No torch. |
 | `safe_paths.py` | Keeps paths and media from a browser or workflow in bounds, and this computer's folders out of messages. |
 | `work_dirs.py` | Working folders with the output folder's normal permissions, so finished clips aren't locked to one user. |
+| `thumbs.py` | Small copies of the reference pictures and videos, for the panels to show. |
 | `clip_record.py` | What each clip carries for Chain Upscale: its conditioning, stored as tensors plus JSON, and its LoRAs, read from the workflow. Also swaps the wired model's LoRAs for the clip's, on a copy. |
 | `frame_smooth.py` | 48 fps: hands frames to ComfyUI's own frame interpolation nodes a few at a time and stitches what comes back. Checks the nodes still work the way it expects. |
 | `upscale_join_blend.py` | The fade from the previous clip's upscale into this clip's head, with refine off. |
@@ -1719,6 +1750,7 @@ Open an issue.
 | `vram.py` | Clears the graphics card between steps, by how much memory the card has. No torch. |
 | `nexus_node.py`, `nexus_pipeline.py` | H3 Motion Context Nexus, and what one run does, step by step. |
 | `nexus_registry.py`, `nexus_models.py`, `nexus_refs.py` | What Nexus knows about H3, its model loading and speed patches, and its references. |
+| `nexus_preview.py` | The live preview: each step's frames, rough or with taeh3, for the panel to loop. |
 | `nexus_song.py` | The audio track: each clip's part, and the original sound put back. |
 | `nexus_enhance.py`, `nexus_llm.py`, `prompts/` | The enhancer, the llama.cpp server it runs, and its built in system prompts. |
 | `nexus_story.py` | Story inside Nexus: what Story reads from Nexus's panel instead of a workflow, and following takes. |

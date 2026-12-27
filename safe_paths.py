@@ -4,8 +4,9 @@
     tidy(text)              a message without this computer's own folders
     shown(path)             a path under output/ the way the panel names it
     open_media(path)        PyAV, for reading one local media file
+    open_picture(path)      Pillow, for reading one local picture
 
-Standard library only (PyAV is imported when a file is opened).
+Standard library only (PyAV and Pillow are imported when a file is opened).
 """
 
 import os
@@ -91,3 +92,16 @@ def open_media(path):
     import av
     return av.open(path, container_options={
         "format_whitelist": _CONTAINERS, "protocol_whitelist": "file"})
+
+
+# The pictures a file may be. Pillow goes by what is in a file too, and for
+# EPS it starts another program (Ghostscript) to draw it.
+_PICTURES = ("PNG", "JPEG", "MPO", "WEBP", "GIF", "BMP", "TIFF", "AVIF", "HEIF",
+             "JPEG2000", "TGA", "PPM", "ICO")
+
+
+def open_picture(path):
+    """One local picture, opened for reading with Pillow."""
+    from PIL import Image
+    Image.init()
+    return Image.open(path, formats=[f for f in _PICTURES if f in Image.OPEN])

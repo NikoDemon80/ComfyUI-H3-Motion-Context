@@ -7,9 +7,11 @@
   address that is no LLM server answered
 - make Windows contact another computer with a \\\\server\\share path
 - read this computer's folders out of a message
-- open a playlist dressed up as a video
+- open a playlist dressed up as a video, or a picture that makes Pillow start
+  another program
+- see another browser's live preview
 
-Needs PyAV for the last one. Everything runs on this computer.
+Needs PyAV and Pillow. Everything runs on this computer.
 
     python tests/_safety_test.py
 """
@@ -200,9 +202,49 @@ def media():
         pass
 
 
+def pictures():
+    from PIL import Image
+    d = tempfile.mkdtemp()
+    ok = os.path.join(d, "ok.png")
+    Image.new("RGB", (8, 8), "red").save(ok)
+    with sp.open_picture(ok) as im:
+        check("a real picture opens", im.size == (8, 8))
+    eps = os.path.join(d, "photo.png")
+    Image.new("RGB", (8, 8)).save(eps, "EPS")
+    with Image.open(eps) as im:
+        check("(plain Pillow takes an EPS named .png)", im.format == "EPS")
+    check("an EPS dressed up as a picture doesn't", bool(raises(sp.open_picture, eps)))
+    import safe_pkg.thumbs as thumbs
+    check("nor does a tile's small copy", bool(raises(thumbs.make, eps)))
+
+
+def previews():
+    from safe_pkg.nexus_node import send as tell
+    sent = []
+    server = types.ModuleType("server")
+    inst = types.SimpleNamespace(client_id="mine", send_sync=lambda *a: sent.append(a))
+    server.PromptServer = types.SimpleNamespace(instance=inst)
+    old = sys.modules.get("server")
+    sys.modules["server"] = server
+    try:
+        tell("io", {"stage": "preview", "sheet": "x"})
+        check("a live preview goes to the browser that queued it", sent and sent[-1][2:] == ("mine",))
+        inst.client_id = None
+        tell("io", {"stage": "preview", "sheet": "x"})
+        check("and to nobody when that isn't known", len(sent) == 1)
+        tell("io", {"stage": "started"})
+        check("the rest reaches every open panel, as before", len(sent) == 2 and len(sent[-1]) == 2)
+    finally:
+        sys.modules.pop("server")
+        if old is not None:
+            sys.modules["server"] = old
+
+
 flags()
 addresses()
 paths()
 media()
+pictures()
+previews()
 print("\n%d failed: %s" % (len(FAILS), ", ".join(FAILS)) if FAILS else "\nall passed")
 sys.exit(bool(FAILS))

@@ -466,7 +466,8 @@ def _sigma_tensor(levels):
     return torch.tensor(levels, dtype=torch.float32)
 
 
-def sample(model, positive, latent, s, on_refine=None, main=None):
+def sample(model, positive, latent, s, on_refine=None, main=None,
+           watch=None):
     """The main pass, then the low-res refine when it is on: the example
     workflows' Refine Pass. The finished clip is noised back to start
     noise and finished again in lr_refine_steps steps (Start Noise splits
@@ -476,7 +477,8 @@ def sample(model, positive, latent, s, on_refine=None, main=None):
     sound, as the workflow does.
 
     main: a main pass kept from an earlier run with the same fingerprint;
-    then only the refine runs. Returns (main pass, finished clip)."""
+    then only the refine runs. watch: the live preview (nexus_preview), or
+    None. Returns (main pass, finished clip)."""
     noise = first("RandomNoise", noise_seed=s["seed"])
     guider = first("BasicGuider", model=model, conditioning=positive)
     sampler = first("KSamplerSelect", sampler_name=s["sampler"])
@@ -491,7 +493,8 @@ def sample(model, positive, latent, s, on_refine=None, main=None):
             sigmas = first("BasicScheduler", model=model,
                            scheduler=s["scheduler"], steps=s["steps"],
                            denoise=1.0)
-        out = call_node("SamplerCustomAdvanced", noise=noise, guider=guider,
+        out = call_node("SamplerCustomAdvanced", noise=noise,
+                        guider=watch.guider(guider) if watch else guider,
                         sampler=sampler, sigmas=sigmas, latent_image=latent)[0]
     if not s.get("lr_refine"):
         return out, out
@@ -502,7 +505,8 @@ def sample(model, positive, latent, s, on_refine=None, main=None):
     from .sigma_tools import start_noise_sigmas
     tail = start_noise_sigmas(model, s["lr_start_noise"], s["lr_refine_steps"],
                               "[Nexus] low-res refine")
-    refined = call_node("SamplerCustomAdvanced", noise=noise, guider=guider,
+    refined = call_node("SamplerCustomAdvanced", noise=noise,
+                        guider=watch.guider(guider, True) if watch else guider,
                         sampler=sampler, sigmas=tail, latent_image=out)[0]
     picture = call_node("LTXVSeparateAVLatent", av_latent=refined)[0]
     sound = call_node("LTXVSeparateAVLatent", av_latent=out)[1]
@@ -774,8 +778,13 @@ def _sample_stages(st, s, cfg, ready, positive, latent, record, main_key,
     earlier run with the same fingerprint kept it. Returns (finished clip,
     names of the plugins that ran) and keeps both stages for later runs."""
     main = recall_stage(main_key) if s["lr_refine"] else None
-    _, trim, _ = record
+    _, trim, drop = record
     marks = {}
+    watch = None
+    if st.get("live_preview") is True:
+        from . import nexus_preview
+        watch = nexus_preview.Watch(
+            lambda **loop: stage("preview", "live", **loop), trim, drop)
 
     def refining():
         marks["refine"] = time.perf_counter()
@@ -789,6 +798,8 @@ def _sample_stages(st, s, cfg, ready, positive, latent, record, main_key,
     try:
         model = _sampler_model(ready, cfg, s, trim)
         model, latent, protected = protect(st, model, latent)
+        if watch:
+            watch.ready(model)
         t0 = time.perf_counter()
         if main is not None:
             stage("sample", "done", "reused")
@@ -799,8 +810,11 @@ def _sample_stages(st, s, cfg, ready, positive, latent, record, main_key,
             stage("sample", "live", "0 of %d" % s["steps"], total=s["steps"])
         first_pass, out = sample(model, positive, latent, s,
                                  on_refine=refining,
-                                 main=main[0] if main is not None else None)
+                                 main=main[0] if main is not None else None,
+                                 watch=watch)
     finally:
+        if watch:
+            watch.close()
         # the speed-patched copy goes as soon as sampling ends, error or not;
         # this run's own name for it has to go too, or nothing is freed
         model = None

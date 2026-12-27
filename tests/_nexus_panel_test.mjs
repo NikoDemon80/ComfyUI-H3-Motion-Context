@@ -539,10 +539,21 @@ async function test(app, api) {
   sn.id = 9; sn.onNodeCreated();
   const n1 = calls.length;
   sn.widget.setValue(JSON.stringify({ io_id: "story-io", execState: { chain_folder: "demo", mode: "ref", clip_index: 1, segments: 0,
-    ref_images: [{ name: "a.png", role: "scene" }], enhanced_versions: ["kept"], story: { clips: 2, idea: 7 } } }));
+    ref_images: [{ name: "a.png", role: "scene" }, { name: "sub/it's \"b\".png" }], ref_videos: [{ name: "v.mp4" }], enhanced_versions: ["kept"], story: { clips: 2, idea: 7 } } }));
   sn.onAdded();
   await new Promise((r) => setTimeout(r, 700));
   check(sn.state().prompt_mode === "single" && !sn.field("[data-single]").hidden && sn.field("[data-story]").hidden, "Single clip to start with");
+  // tiles show small copies, never the full-size file
+  const tiles = [...sn.root.querySelectorAll(".nx-ref .nx-thumb")];
+  const shows = tiles.map((t) => new URL(t.style.backgroundImage.slice(5, -2), "https://example.invalid"));
+  check(shows.length === 3 && shows.every((u) => u.pathname.endsWith("/nexus/thumb")), "reference tiles ask for small copies");
+  check(shows[1].searchParams.get("name") === "sub/it's \"b\".png" && shows[2].searchParams.get("name") === "v.mp4", "and name their file");
+  check(!sn.root.querySelector(".nx-ref video"), "no video player in a tile");
+  tiles[0].click();
+  const peek = document.querySelector('img[src*="/view?"]');
+  check(!!peek, "a closer look is the original");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  peek.closest(".h3nx")?.remove();
   check(sn.state().story.clips === 2 && sn.state().story.idea === "", "story settings are checked on the way in");
   check(!calls.slice(n1).some(([p]) => p.includes("/story/")), "Single clip never asks for a story");
   check(!sn.field(".nx-strip").textContent.includes("Story"), "no Story step in Single clip");
@@ -670,6 +681,64 @@ async function test(app, api) {
   await wait(100);
   check(sn.state().scheduler === "bong_tangent" && sched().value === "bong_tangent"
     && sched().selectedOptions[0].textContent.includes("(missing)") && warns().includes("scheduler bong_tangent isn't in this ComfyUI"), "a missing one stays picked and is said");
+  // ---- live preview ----
+  // a page nobody sees draws no frames: a timer stands in. The panel is
+  // one of its own, with nothing queued.
+  window.requestAnimationFrame = (fn) => setTimeout(() => fn(performance.now()), 16);
+  window.cancelAnimationFrame = clearTimeout;
+  const pn = new Node();
+  for (const n of nodes) n.onRemoved();
+  nodes.length = 0; nodes.push(pn); queue.length = 0;
+  pn.id = 21; pn.onNodeCreated();
+  pn.widget.setValue(JSON.stringify({ io_id: "live-io", execState: { chain_folder: "demo", mode: "t2v", user_prompt: "a", clip_index: 1, seed_control: "fixed" } }));
+  pn.onAdded(); await wait(300);
+  const pf = (q) => pn.field(q);
+  const lsw = pf("[data-livetog]");
+  check(!pn.state().live_preview && !lsw.classList.contains("on"), "live preview starts off");
+  check(lsw.title.includes("taeh3.safetensors"), "and says how to make it sharp");
+  const sheetOf = (cells) => {
+    const c = document.createElement("canvas"); c.width = 32 * 2; c.height = 16 * Math.ceil(cells.length / 2);
+    const g = c.getContext("2d");
+    cells.forEach((col, i) => { g.fillStyle = col; g.fillRect((i % 2) * 32, Math.floor(i / 2) * 16, 32, 16); });
+    return c.toDataURL("image/jpeg", 0.95).split(",")[1];
+  };
+  const loop = (step, cells, extra = {}) => ({ stage: "preview", state: "live", sheet: sheetOf(cells), cols: 2, width: 32, height: 16,
+    times: cells.map((_, i) => i * 0.05), seconds: cells.length * 0.05, step, total: 8, refine: false, sharp: false, ...extra });
+  const begin = async () => {
+    pf("[data-cb=reroll]").click(); await wait(150);
+    const ui = JSON.parse(queue.at(-1)[2][21].inputs.nexus_ui);
+    const r = { io_id: ui.io_id, request_id: ui.job.request_id, prompt_id: queue.at(-1)[1] };
+    emit("execution_start", { prompt_id: r.prompt_id });
+    emit("h3mc-nexus/status", { stage: "started", ...r });
+    return r;
+  };
+  const showing = () => pf("[data-lowcard] .nv-live");
+  let lr = await begin();
+  emit("h3mc-nexus/status", { ...loop(1, ["#f00", "#f00"]), ...lr }); await wait(60);
+  check(!showing(), "off: a loop is not shown");
+  api.dispatchEvent(new CustomEvent("execution_error", { detail: { prompt_id: lr.prompt_id, node_id: String(pn.id), exception_message: "x" } })); await wait(20);
+  lsw.click();
+  check(pn.state().live_preview === true && lsw.classList.contains("on"), "switched on");
+  lr = await begin();
+  emit("h3mc-nexus/status", { ...loop(3, ["#f00", "#00f", "#0f0"]), ...lr }); await wait(100);
+  check(showing() && showing().textContent.includes("step 3 of 8"), "the loop covers the low-res player");
+  const px = () => { const c = showing().querySelector("canvas"), p = c.getContext("2d").getImageData(16, 8, 1, 1).data; return [0, 1, 2].find((i) => p[i] > 180); };
+  const hues = new Set();
+  for (let i = 0; i < 60 && hues.size < 3; i++) { await wait(17); hues.add(px()); }
+  check(hues.size === 3, `it plays every frame: ${[...hues]}`);
+  emit("h3mc-nexus/status", { ...loop(1, ["#f00", "#f00"], { refine: true, total: 4 }), ...lr }); await wait(60);
+  check(showing().textContent.includes("refine step 1 of 4"), "the refine is named");
+  emit("h3mc-nexus/status", { stage: "decode", state: "live", ...lr });
+  check(showing().textContent.includes("Decoding"), "it stays up while decoding");
+  showing().querySelector(".nv-live-x").click();
+  emit("h3mc-nexus/status", { ...loop(2, ["#f00", "#f00"]), ...lr }); await wait(60);
+  check(!showing(), "x hides it for this run");
+  api.dispatchEvent(new CustomEvent("execution_error", { detail: { prompt_id: lr.prompt_id, node_id: String(pn.id), exception_message: "x" } })); await wait(20);
+  lr = await begin();
+  emit("h3mc-nexus/status", { ...loop(1, ["#f00", "#f00"]), ...lr }); await wait(60);
+  check(showing(), "and it is back on the next");
+  api.dispatchEvent(new CustomEvent("execution_error", { detail: { prompt_id: lr.prompt_id, node_id: String(pn.id), exception_message: "x" } })); await wait(20);
+  check(!showing(), "an error takes it away");
   for (const n of nodes) n.onRemoved();
 }
 
@@ -696,7 +765,7 @@ try {
     </script>`);
   const html = execFileSync(browser, ["--headless", "--disable-gpu", "--no-first-run",
     "--disable-background-networking", `--user-data-dir=${join(dir, "profile")}`,
-    "--virtual-time-budget=12000", "--dump-dom", pathToFileURL(file).href],
+    "--virtual-time-budget=20000", "--dump-dom", pathToFileURL(file).href],
     { encoding: "utf8", timeout: 30000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   const result = /<pre id="result">([\s\S]*?)<\/pre>/.exec(html)?.[1];
   if (result !== "PASS") throw Error(result?.slice(0, 700) || "No browser result");

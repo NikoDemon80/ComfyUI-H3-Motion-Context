@@ -38,6 +38,10 @@ export const VIEWER_CSS = `
 .h3nx .nv-empty{color:#8A9099;font-size:.85em;text-align:center;padding:16px;line-height:1.5;max-width:340px;}
 .h3nx .nv-badge{position:absolute;top:8px;left:8px;background:rgba(0,0,0,.65);color:#E8EAED;padding:2px 8px;border-radius:999px;font-family:var(--mono);font-size:.72em;pointer-events:none;transition:opacity .4s;}
 .h3nx .nv-badge.nv-hide{opacity:0;}
+.h3nx .nv-live{position:absolute;inset:0;z-index:5;background:var(--stage);}
+.h3nx .nv-live canvas{width:100%;height:100%;object-fit:contain;display:block;}
+.h3nx .nv-live .nv-badge{pointer-events:auto;}
+.h3nx .nv-live-x{position:absolute;top:8px;right:8px;}
 .h3nx .nv-toast{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:rgba(16,17,20,.94);color:#E8EAED;border:1px solid #3a3f46;padding:5px 12px;border-radius:var(--rs);font-size:.8em;max-width:92%;text-align:center;opacity:0;transition:opacity .25s;pointer-events:none;}
 .h3nx .nv-toast.nv-show{opacity:1;}
 .h3nx .nv-scrub{display:flex;align-items:center;gap:8px;flex-shrink:0;}
@@ -977,6 +981,58 @@ export function createPlayer(opts) {
       closeLightbox?.();
       resetPix();
       video.pause();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// live preview: the clip being sampled, looping over a player
+// ---------------------------------------------------------------------------
+// show(d) takes one step's loop: every frame side by side in one JPEG, and
+// when each is shown (nexus_preview.py). The loop's clock runs on across
+// steps, so the motion carries on while the picture clears up.
+export function createLive(player) {
+  const box = el("div", "nv-live");
+  const cv = document.createElement("canvas");
+  const tag = el("div", "nv-badge");
+  let sheet = null, d = null, tok = 0, raf = 0, drawn = -1, shut = false;
+  const hide = () => {
+    tok++; sheet = d = null; drawn = -1;
+    cancelAnimationFrame(raf); raf = 0;
+    box.remove();
+  };
+  const x = btn("×", "Hide the preview for this run", () => { hide(); shut = true; }, "nv-b nv-live-x");
+  box.append(cv, tag, x);
+  const paint = () => {
+    raf = requestAnimationFrame(paint);
+    if (!sheet) return;
+    const t = (performance.now() / 1000) % Math.max(0.04, d.seconds || 0);
+    let i = 0;
+    while (i + 1 < d.times.length && d.times[i + 1] <= t) i++;
+    if (i === drawn) return;
+    drawn = i;
+    if (cv.width !== d.width || cv.height !== d.height) { cv.width = d.width; cv.height = d.height; }
+    cv.getContext("2d").drawImage(sheet, (i % d.cols) * d.width, Math.floor(i / d.cols) * d.height,
+      d.width, d.height, 0, 0, d.width, d.height);
+  };
+  return {
+    hide,
+    // a new run: the last one's picture goes, and a hidden preview is back
+    reset: () => { shut = false; hide(); },
+    note: (text) => { tag.textContent = text; },
+    on: () => box.isConnected,
+    show: (next) => {
+      if (shut || !next?.sheet || !next.times?.length) return;
+      const mine = ++tok, pic = new Image();
+      pic.onload = () => {
+        if (mine !== tok) return;
+        sheet = pic; d = next; drawn = -1;
+        tag.textContent = `LIVE · ${d.refine ? "refine " : ""}step ${d.step} of ${d.total}`;
+        tag.title = d.sharp ? "Sharp, with taeh3" : "Rough: small and blurry until the clip is decoded";
+        if (!box.isConnected) { player.pause(); player.stage.appendChild(box); }
+        if (!raf) paint();
+      };
+      pic.src = `data:image/jpeg;base64,${next.sheet}`;
     },
   };
 }

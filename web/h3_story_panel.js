@@ -197,6 +197,8 @@ const viewUrl = (name, type = "input") => {
   const q = new URLSearchParams({ filename: i >= 0 ? name.slice(i + 1) : name, subfolder: i >= 0 ? name.slice(0, i) : "", type });
   return api.apiURL(`/view?${q.toString()}`);
 };
+// a small copy: the browser unpacks a full-size picture whole to draw it
+const thumbUrl = (name) => api.apiURL(`/h3_motion_context/nexus/thumb?${new URLSearchParams({ name })}`);
 
 export async function post(path, body) {
   const r = await api.fetchApi(path, { timeoutMs: null, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -681,7 +683,7 @@ export function createStoryPanel(host) {
     const kf = view?.keyframes || {};
     const NAMES = { ref: "Reference", fl: "First / Last", t2v: "Text" };
     const row = (name, removable, label = "", key = name) => `
-      <div class="st-ref">${name ? `<img src="${viewUrl(name)}" alt="">` : ""}<input data-note="${esc(key)}" value="${esc(st.ref_notes[key] || "")}" placeholder="${esc(label || name)}: note (${name ? "empty = the LLM describes it" : "write what it shows"})">${name ? `<button data-again="${esc(name)}" title="Have the LLM describe this picture again. Its description is kept for every story until then.">\u21BB</button>` : ""}${removable ? `<button data-drop="${esc(name)}" title="Remove">✕</button>` : ""}</div>`;
+      <div class="st-ref">${name ? `<img src="${esc(thumbUrl(name))}" data-full="${esc(viewUrl(name))}" alt="">` : ""}<input data-note="${esc(key)}" value="${esc(st.ref_notes[key] || "")}" placeholder="${esc(label || name)}: note (${name ? "empty = the LLM describes it" : "write what it shows"})">${name ? `<button data-again="${esc(name)}" title="Have the LLM describe this picture again. Its description is kept for every story until then.">\u21BB</button>` : ""}${removable ? `<button data-drop="${esc(name)}" title="Remove">✕</button>` : ""}</div>`;
     const mediaRow = (m) => {
       const what = `${m.kind} ${m.n}${m.name ? `, ${m.name}` : ""}`;
       const hint = m.kind === "Video"
@@ -706,6 +708,8 @@ export function createStoryPanel(host) {
         + (view?.media || []).map((m) => mediaRow(m)).join("");
     }
     box.innerHTML = head + body;
+    // no small copy (a linked folder, say): the picture itself, once
+    box.querySelectorAll("img[data-full]").forEach((el) => el.onerror = () => { el.onerror = null; el.src = el.dataset.full; });
     box.querySelectorAll("[data-note]").forEach((el) => el.oninput = () => { st.ref_notes[el.dataset.note] = el.value; });
     box.querySelectorAll("[data-again]").forEach((b) => b.onclick = () => act("describe", { name: b.dataset.again }));
     box.querySelectorAll("[data-drop]").forEach((b) => b.onclick = () => {

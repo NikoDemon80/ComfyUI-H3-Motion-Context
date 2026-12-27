@@ -348,6 +348,12 @@ async function test() {
   check(root.querySelector('[data-note="video: dance.mp4"]').placeholder.includes("the LLM watches it")
         && root.querySelector('[data-note="audio: song.mp3"]').placeholder.includes("the song")
         && root.querySelectorAll("[data-again]").length === 2, "reference video and sound rows");
+  // reference pictures: a small copy, or the picture itself when there is none
+  emit({ view: { ...VIEW, refs: [{ n: 1, name: "sub/natalie.png", key: "sub/natalie.png" }] } });
+  const pic1 = root.querySelector(".st-ref img");
+  check(pic1.getAttribute("src").includes("/nexus/thumb?name=sub%2Fnatalie.png"), "references show small copies");
+  pic1.onerror();
+  check(pic1.getAttribute("src").startsWith("/view?filename=natalie.png&subfolder=sub"), "or the picture itself");
   songBox.checked = false; songBox.dispatchEvent(new Event("change"));
   check(root.querySelector("[data-songstart]").hidden, "back to dialogue");
   // a change to the workflow: only one the panel shows makes it reload

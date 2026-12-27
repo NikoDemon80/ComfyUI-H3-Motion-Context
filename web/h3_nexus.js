@@ -18,7 +18,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { VIEWER_CSS, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
+import { VIEWER_CSS, createLive, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
 import { HELP } from "./h3_nexus_help.js";
 import { DEFAULTS as STORY, LOOKS, THEME_VARS, createStoryPanel, dragTaller, flagProblem, onLook, post as storyPost, shareLook, themeVars } from "./h3_story_panel.js";
 
@@ -393,7 +393,6 @@ const CSS = `
 .h3nx .nx-reflist{display:flex;flex-wrap:wrap;gap:8px;}
 .h3nx .nx-ref{position:relative;width:112px;display:flex;flex-direction:column;gap:3px;}
 .h3nx .nx-ref .nx-thumb{width:112px;height:80px;cursor:zoom-in;position:relative;padding:0;}
-.h3nx .nx-thumb video{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;}
 .h3nx .nx-thumb .nx-aud{display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px;}
 .h3nx .nx-thumb{width:76px;height:56px;border-radius:var(--rs);border:1px solid var(--line);background:var(--panel2) center/cover no-repeat;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:.72em;text-align:center;padding:4px;overflow:hidden;word-break:break-all;}
 .h3nx .nx-thumb.drop{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);}
@@ -404,6 +403,12 @@ const CSS = `
 .h3nx .nx-ref .nx-role{position:absolute;bottom:22px;left:2px;height:18px;padding:0 5px;border-radius:4px;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:.68em;cursor:pointer;}
 .h3nx .nx-ref .nx-role.set{background:var(--accent);color:#0A0B0D;font-weight:700;}
 /* reference and RefMod on/off, and dragging a reference to a new place */
+.h3nx .nx-live-sw{margin-left:auto;display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--dim);font:inherit;font-size:.8em;cursor:pointer;padding:0;}
+.h3nx .nx-live-sw:hover,.h3nx .nx-live-sw.on{color:var(--text);}
+.h3nx .nx-live-sw .nx-track{width:26px;height:16px;}
+.h3nx .nx-live-sw .nx-knob{top:3px;left:3px;width:10px;height:10px;}
+.h3nx .nx-live-sw.on .nx-track{background:var(--accent);}
+.h3nx .nx-live-sw.on .nx-knob{left:13px;background:var(--ink);}
 .h3nx .nx-ref .nx-mini-sw{position:absolute;top:2px;left:2px;z-index:1;background:rgba(0,0,0,.55);border-radius:var(--rs);}
 .h3nx .nx-ref.off .nx-thumb,.h3nx .nx-ref.off .nx-sound{opacity:.35;}
 .h3nx .nx-ref.off .nx-reftag{color:var(--dim);}
@@ -568,7 +573,7 @@ async function loadLists(force) {
       const d = await r.json();
       LISTS = { diffusion: d.diffusion || [], gguf: d.gguf || [], clip: d.clip || [],
                 vae: d.vae || [], loras: d.loras || [], refmods: d.refmods || [],
-                refmods_ready: !!d.refmods_ready, upscale_models: d.upscale_models || [],
+                refmods_ready: !!d.refmods_ready, taeh3: !!d.taeh3, upscale_models: d.upscale_models || [],
                 smooth_models: d.smooth_models || [], gpu_codecs: d.gpu_codecs || [],
                 vram_room: d.vram_room || null };
       if (d.spec) SPEC = d.spec;
@@ -736,7 +741,7 @@ api.addEventListener(EVENT, ({ detail }) => {
   if (!detail?.io_id) return;
   const h = HANDLERS.get(detail.io_id);
   if (h) h(detail);
-  else {
+  else if (detail.stage !== "preview") {      // the next step brings another
     // parked until the panel is ready; a few panels' worth at most
     const q = (PENDING.get(detail.io_id) || []).concat([detail]).slice(-64);
     PENDING.delete(detail.io_id);
@@ -805,7 +810,7 @@ app.registerExtension({
         enhanced: "", enhanced_versions: [], enhanced_index: 0, use_enhanced: false,
         sys_prompts: {},
         llm_auto_describe: true,
-        lr_refine: true, lr_start_noise: 63, lr_refine_steps: 4, lr_crf: 16,
+        lr_refine: true, lr_start_noise: 63, lr_refine_steps: 4, lr_crf: 16, live_preview: false,
         auto_upscale: "off", upscale_model: "", scale: "2x", custom_scale: 2.0,
         frame_rate: "24", smooth_model: "",
         refine: true, start_noise: 63, upscale_steps: 4, token_budget: memBudget(memClass("auto")),
@@ -975,7 +980,7 @@ app.registerExtension({
       viewers.className = "nx-viewers";
       viewers.innerHTML = `
         <div class="nx-card nx-viewer" aria-label="Low-res viewer" data-lowcard>
-          <div class="nx-panel-h"><b>Low-res</b><span class="nx-tag">staging</span></div>
+          <div class="nx-panel-h"><b>Low-res</b><button class="nx-live-sw" data-livetog><span class="nx-track"><span class="nx-knob"></span></span>Live preview</button><span class="nx-tag">staging</span></div>
         </div>
         <div class="nx-card nx-viewer" aria-label="Upscaled viewer" data-upcard>
           <div class="nx-panel-h"><b>Upscaled</b><span class="nx-tag">chain</span></div>
@@ -1415,6 +1420,22 @@ app.registerExtension({
         busy: () => busy(),
       });
       viewers.querySelector("[data-lowcard]").appendChild(low.root);
+      // the clip being sampled, in the low-res player's place until it's done
+      const live = createLive(low.player);
+      const liveSw = viewers.querySelector("[data-livetog]");
+      const paintLiveSw = () => {
+        liveSw.classList.toggle("on", st.live_preview === true);
+        liveSw.setAttribute("aria-pressed", String(st.live_preview === true));
+        liveSw.title = "Watch the new clip take shape here while it samples: the new part, looping at its real speed. Applies from the next run. "
+          + (LISTS.taeh3 ? "Sharp, with taeh3."
+            : "It is rough and blurry. For a sharp one, put taeh3.safetensors (madebyollin's, about 23 MB) in ComfyUI/models/vae_approx.");
+      };
+      liveSw.onclick = (e) => {
+        e.stopPropagation();
+        st.live_preview = st.live_preview !== true;
+        if (!st.live_preview) live.hide();
+        paintLiveSw();
+      };
       viewers.querySelector("[data-upcard]").appendChild(up.root);
       // Coming back to this browser tab or window: files may have been
       // deleted or made outside the panel (by hand, another tab), so both
@@ -1473,12 +1494,15 @@ app.registerExtension({
         if (d.stage === "skipped" || (job && d.request_id !== job.request_id)) return;
         if (d.stage === "started") { startRun(d); return; }
         if (myPrompt && d.prompt_id && myPrompt !== d.prompt_id) return;
+        if (d.stage === "preview") { if (running && st.live_preview === true) live.show(d); return; }
+        if (d.stage === "decode" && d.state === "live" && live.on()) live.note("Decoding");
         if (d.stage === "clip" && d.state === "done") {
           lastClip = d.result; lastUp = null; running = false; hooks.timerDone();
           for (const k of Object.keys(stageState)) if (stageState[k].kind === "live") stageState[k] = { kind: "done", note: "" };
           setModelStatus(d.status);
           if (d.result) {
             low.addResult(d.result);
+            live.hide();
             if (d.result.take != null) picks.set(takeKey(d.result.chain, d.result.clip), d.result.take);
           }
           loadTakes(true); up.refresh();
@@ -3401,6 +3425,7 @@ app.registerExtension({
         storyPoke();
       };
       const renderRail = () => {
+        paintLiveSw();
         const kept = keepFocus();
         const top = railScroll.scrollTop, top2 = railScroll2.scrollTop, top3 = work.scrollTop;
         const q = query.trim();
@@ -3722,6 +3747,9 @@ app.registerExtension({
                                         subfolder: i >= 0 ? name.slice(0, i) : "", type });
         return api.apiURL(`/view?${q.toString()}`);
       };
+      // what a tile shows: a small copy, or a video's first frame. The browser
+      // unpacks a full-size file whole to draw it, and dragging stutters.
+      const thumbBg = (name) => `background-image:url('${esc(api.apiURL(`${BASE}/thumb?${new URLSearchParams({ name })}`))}')`;
       const leaf = (n) => String(n || "").split("/").pop();
       const upload = async (file) => {
         const body = new FormData();
@@ -3808,9 +3836,9 @@ app.registerExtension({
         const on = refOn(it);
         const isVid = k === "ref_videos" || (k === "ref_audios" && VIDEO_RE.test(name));
         const thumb = k === "ref_images"
-          ? `<div class="nx-thumb" data-peek="${esc(name)}" data-kind="image" style="background-image:url('${esc(viewURL(name))}')" title="${esc(name)}\nClick to look closer"></div>`
+          ? `<div class="nx-thumb" data-peek="${esc(name)}" data-kind="image" style="${thumbBg(name)}" title="${esc(name)}\nClick to look closer"></div>`
           : isVid
-            ? `<div class="nx-thumb" data-peek="${esc(name)}" data-kind="video" title="${esc(name)}\nClick to look closer"><video src="${esc(viewURL(name))}#t=0.1" muted preload="metadata" playsinline></video></div>`
+            ? `<div class="nx-thumb" data-peek="${esc(name)}" data-kind="video" style="${thumbBg(name)}" title="${esc(name)}\nClick to look closer"></div>`
             : `<div class="nx-thumb" data-peek="${esc(name)}" data-kind="audio" title="${esc(name)}\nClick to listen"><span class="nx-aud">${ICON.sound || "♪"}<span>${esc(leaf(name))}</span></span></div>`;
         const snd = k === "ref_videos"
           ? `<button class="nx-sound${it.use_audio === false ? " off" : ""}" data-refsnd="${i}" title="Use this video's own sound">sound</button>` : "";
@@ -3850,7 +3878,7 @@ app.registerExtension({
         const name = st[k];
         const dim = k === "start_image" && holding();
         return `<div class="nx-slot${dim ? " dim" : ""}">
-          <div class="nx-thumb" data-slot="${k}" tabindex="0" title="Click to pick, or drop or paste a picture"${name ? ` style="background-image:url('${esc(viewURL(name))}')"` : ""}>${name ? "" : label}</div>
+          <div class="nx-thumb" data-slot="${k}" tabindex="0" title="Click to pick, or drop or paste a picture"${name ? ` style="${thumbBg(name)}"` : ""}>${name ? "" : label}</div>
           <div class="nx-field" style="flex:1"><b style="font-size:.9em">${label}</b>
             <span class="nx-note">${name ? esc(leaf(name)) : "None"}${dim ? " · not used while continuing a chain" : ""}</span>
             ${name ? `<div class="nx-row"><button class="nx-btn sm" data-peek="${esc(name)}" data-kind="image">View</button><button class="nx-btn sm" data-slotclear="${k}">Remove</button></div>` : ""}</div>
@@ -4636,6 +4664,7 @@ app.registerExtension({
         out.dense_after = num(out.dense_after, d.dense_after, 0, 120, true);
         out.lr_start_noise = num(out.lr_start_noise, d.lr_start_noise, ...(LRL("lr_start_noise") || [5, 100]));
         out.lr_refine_steps = num(out.lr_refine_steps, d.lr_refine_steps, ...(LRL("lr_refine_steps") || [1, 20]), true);
+        out.live_preview = out.live_preview === true;
         out.lr_crf = num(out.lr_crf, d.lr_crf, ...(LRL("lr_crf") || [0, 51]), true);
         out.custom_scale = num(out.custom_scale, d.custom_scale, ...(U.custom || [null, null]));
         out.start_noise = num(out.start_noise, d.start_noise, ...range("start_noise"));
@@ -4964,14 +4993,14 @@ app.registerExtension({
       };
       const startRun = (d) => {
         myPrompt = d.prompt_id || myPrompt || lastStarted;
-        running = true; errorText = ""; resetStages(); timerStart(); songHooks.progress = 0;
+        running = true; errorText = ""; resetStages(); timerStart(); songHooks.progress = 0; live.reset();
         if ((!job || job.kind === "clip") && Number(st.clip_index) <= 1) stageState.hold = { kind: "done", note: "clip 1" };
         renderHead(); renderStrip(); renderRail(); up.repaint();
       };
       const onError = ({ detail }) => {
         if (!isMine(detail)) return;
         myPrompt = null;
-        chainFailed();
+        chainFailed(); live.hide();
         running = false; timerStop(false);
         for (const k of Object.keys(stageState)) if (stageState[k].kind === "live") stageState[k] = { kind: "fail", note: "stopped" };
         // an error in another node of this panel's prompt (a plugin
@@ -4983,7 +5012,7 @@ app.registerExtension({
       const onInterrupted = ({ detail } = {}) => {
         if (!isMine(detail)) return;
         myPrompt = null;
-        chainFailed(); running = false; timerStop(false); errorText = "Stopped."; renderHead(); renderStrip(); renderRail(); };
+        chainFailed(); live.hide(); running = false; timerStop(false); errorText = "Stopped."; renderHead(); renderStrip(); renderRail(); };
       const onProgress = ({ detail }) => {
         if (!running || !mine(detail) || (detail.prompt_id && !isMine(detail))) return;
         // the step count belongs to whichever sampler is running: the clip's
@@ -5221,7 +5250,7 @@ app.registerExtension({
       node.onRemoved = function () {
         handOver();
         try { saveView(); songAudio.pause(); } catch { /* the strip was never set up */ }
-        removed = true;
+        removed = true; live.hide();
         if (registered) { HANDLERS.delete(registered); registered = null; }
         clearInterval(tTick); tTick = null;
         clearInterval(vueTick);
