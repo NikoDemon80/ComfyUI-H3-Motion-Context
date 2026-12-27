@@ -1,0 +1,19 @@
+name: Feature request
+description: An idea for something new, or a way to make something easier to use.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What it should do, and which node or panel it belongs in.
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it help you with?
+      description: What you do now without it. A screenshot helps if it is about the panel.
+    validations:
+      required: false

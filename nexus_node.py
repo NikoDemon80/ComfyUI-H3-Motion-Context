@@ -87,7 +87,6 @@ class MiniMaxH3MotionContextNexus:
     def run(self, nexus_ui="{}", prompt=None, extra_pnginfo=None,
             unique_id=None):
         from . import nexus_pipeline as pipeline
-        from . import nexus_llm
         io_id, st, job, queued_by = parse_ui(nexus_ui)
         # Another Nexus panel in this graph queued the run: this node steps
         # aside. A run queued with ComfyUI's own Queue button runs them all.
@@ -108,11 +107,12 @@ class MiniMaxH3MotionContextNexus:
 
         report(stage="started")
         # The enhancer's LLM gives its memory back before the video model
-        # loads. A server you run yourself is yours to manage.
+        # loads. A server you run yourself is yours to manage, apart from
+        # Basalt, which is told to unload.
         # One being used by a story written from a panel finishes first.
         from . import nexus_story, story_node
         story_node.let_writing_finish()
-        nexus_llm.stop()
+        story_node.stop_llm()
         kind = job.get("kind") or "clip"
         if kind in ("upscale", "movie"):
             result = pipeline.run_upscale(

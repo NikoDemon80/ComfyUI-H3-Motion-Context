@@ -100,11 +100,34 @@ def upscale_rel(chain, out=""):
         return "%s/%s" % (ROOT, out)
     return "%s/%s" % (chain_rel(chain), UPSCALE_SUB)
 
+# Listed first. The rest of ComfyUI's own lists follow, with whatever other
+# packs added to them (see sampling_lists).
 SAMPLERS = ("res_multistep", "euler", "euler_ancestral", "dpmpp_2m",
             "dpmpp_2m_sde", "ddim", "uni_pc", "lcm")
 SCHEDULERS = ("simple", "normal", "karras", "exponential", "sgm_uniform",
               "beta", "linear_quadratic")
 SEED_MAX = 2 ** 50
+
+
+def sampling_lists():
+    """(samplers, schedulers) this ComfyUI has, ours first. Read on every
+    use: packs such as RES4LYF add theirs to ComfyUI's lists."""
+    try:
+        import comfy.samplers as cs
+        live = (list(cs.SAMPLER_NAMES), list(cs.SCHEDULER_NAMES))
+    except (ImportError, AttributeError):      # outside ComfyUI, for the tests
+        return list(SAMPLERS), list(SCHEDULERS)
+    return tuple([n for n in ours if n in have] + [n for n in have if n not in ours]
+                 for ours, have in zip((SAMPLERS, SCHEDULERS), live))
+
+
+def sampling_problem(sampler, scheduler=None):
+    """Why this sampler or scheduler can't be used here, or ""."""
+    for what, name, have in zip(("sampler", "scheduler"), (sampler, scheduler), sampling_lists()):
+        if name is not None and name not in have:
+            return ("The %s %s isn't in this ComfyUI. Install the node pack it comes from, "
+                    "or pick another under Clip, More settings." % (what, name))
+    return ""
 
 # Reference mode limits, the same as ComfyUI's Reference to Video node,
 # plus RefMods (Luisacaotica's ComfyUI-MiniMaxH3Mod, optional).
@@ -347,8 +370,11 @@ def snap_hold(frames):
 # Low-res refine: the example workflows' Refine Pass. After the main pass,
 # the clip is noised back to start_noise and finished again in a few steps
 # (Start Noise's even split of the last step). Picture refined, sound kept.
-LR_DEFAULTS = {"lr_refine": True, "lr_start_noise": 63.0, "lr_refine_steps": 4}
-LR_LIMITS = {"lr_start_noise": (5.0, 100.0), "lr_refine_steps": (1, 20)}
+# lr_crf is the quality of the low-res clip's own video file.
+LR_DEFAULTS = {"lr_refine": True, "lr_start_noise": 63.0, "lr_refine_steps": 4,
+               "lr_crf": 16}
+LR_LIMITS = {"lr_start_noise": (5.0, 100.0), "lr_refine_steps": (1, 20),
+             "lr_crf": (0, 51)}
 
 # Upscale, Refine and Video: the Chain Upscale node's settings that have a
 # real choice in Nexus. Everything else Nexus sets itself (see
@@ -414,6 +440,7 @@ def _detected_memory():
 
 def client_spec():
     """Everything the panel needs to shape itself, as plain JSON types."""
+    samplers, schedulers = sampling_lists()
     return {
         "modes": list(MODES),
         "mode_labels": dict(MODE_LABELS),
@@ -445,8 +472,8 @@ def client_spec():
                    "budgets": dict(MEMORY_BUDGETS),
                    "smooth_bytes": dict(SMOOTH_BYTES_PER_PIXEL),
                    "detected": _detected_memory()},
-        "samplers": list(SAMPLERS),
-        "schedulers": list(SCHEDULERS),
+        "samplers": samplers,
+        "schedulers": schedulers,
         "seed_max": SEED_MAX,
         "refs": {"limits": dict(REF_LIMITS), "sizes": list(REF_SIZES),
                  "refmod_slots": REFMOD_SLOTS,

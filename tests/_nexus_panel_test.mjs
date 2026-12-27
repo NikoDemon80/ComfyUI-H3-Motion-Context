@@ -29,6 +29,7 @@ async function test(app, api) {
   const emit = (name, detail) => api.dispatchEvent(new CustomEvent(name, { detail }));
   const spec = {
     modes: ["t2v", "ref", "i2v"], memory: { detected: "24" },
+    samplers: ["res_multistep", "euler", "res_2m"], schedulers: ["simple", "beta", "beta57"],
     model_patches: [{ id: "shift", customizable: true, label: "Shift", params: { video: 12, audio: 3 } },
       { id: "sparse", label: "Sparse Attention", node: "BlockSparseAttention", default_enabled: false,
         params: { method: "sol-attn", tau: 1.3, spark_keep: 20, extra_tokens: 256 },
@@ -74,7 +75,8 @@ async function test(app, api) {
         if (i >= 0) queue.splice(i, 1);
       }
       data = { queue_pending: queue };
-    } else if (path.endsWith("/models")) data = { spec, plugins, refmods_ready: true, status: { loaded: true } };
+    } else if (path.endsWith("/models")) data = { spec, plugins, refmods_ready: true, status: { loaded: true },
+      loras: ["turbo.safetensors", "Style/Fine_Detail.safetensors", "Style/anime.safetensors"] };
     else if (url.pathname.endsWith("/patch_schema")) data = schemas[url.searchParams.get("node")] || { installed: false, params: [] };
     else if (path.endsWith("/presets/save")) saved.push(body.config);
     else if (url.pathname.startsWith("/history/")) data = history[url.pathname.slice(9)] ? { [url.pathname.slice(9)]: history[url.pathname.slice(9)] } : {};
@@ -347,6 +349,28 @@ async function test(app, api) {
   await tick();
   check(finishCaption && calls.filter(([p]) => p.endsWith("/prefs")).at(-1)[1].llm.mmproj === "vision.gguf",
     "save vision settings before Describe");
+  // your own server: its key goes straight to the server, never into the page's settings
+  b.field("[data-llmown='1']").click();
+  b.change("[data-lf=url]", "http://box:8080");
+  b.change("[data-ln=max_tokens]", "8000");
+  b.change("[data-lkey]", "sk-secret");
+  await tick(); await tick();
+  const saves = calls.filter(([p]) => p.endsWith("/prefs")).map(([, d]) => d);
+  const keyAt = saves.findIndex((d) => d.llm?.api_key);
+  check(saves[keyAt]?.llm.api_key === "sk-secret" && saves.slice(0, keyAt).at(-1)?.llm.url === "http://box:8080"
+    && saves.slice(0, keyAt).at(-1)?.llm.max_tokens === 8000, "address and length are saved before the key");
+  check(!saves.some((d, i) => i !== keyAt && JSON.stringify(d).includes("sk-secret"))
+    && b.field("[data-lkey]").value === "" && !JSON.stringify(b.state()).includes("sk-secret"), "the key is not kept in the page");
+  b.change("[data-ln=max_tokens]", "");
+  // Thinking: off to start with, on both kinds of server
+  const think = () => b.field('[data-lpt="thinking"]').getAttribute("aria-pressed");
+  check(think() === "false", "Thinking starts off");
+  b.field('[data-lpt="thinking"]').click();
+  b.field("[data-llmown='0']").click();
+  check(think() === "true", "Thinking stays on with Nexus's own LLM");
+  await new Promise((r) => setTimeout(r, 400));
+  check(calls.filter(([p]) => p.endsWith("/prefs")).at(-1)[1].llm.thinking === true, "Thinking is saved");
+  b.field('[data-lpt="thinking"]').click();
   frame("replacement.png");
   finishCaption({ text: "Description of the original frame" });
   await tick();
@@ -595,9 +619,67 @@ async function test(app, api) {
   f("[data-sigtog]").click();
   await wait(60);
   check(f("[data-sigmas]").value === "1, 0.4, 0", "on again: the list is as it was left");
+  f("[data-sigtog]").click();
+  // ---- low-res video quality ----
+  if (!f("[data-un=lr_crf]")) f('[data-sec="video"]').click();
+  check(f("[data-un=lr_crf]")?.value === "16" && sn.state().lr_crf === 16, "low-res quality starts at 16");
+  for (const [text, want] of [["11", 11], ["99", 51]]) {
+    const el = f("[data-un=lr_crf]");
+    el.value = text; el.dispatchEvent(new Event("change"));
+    check(sn.state().lr_crf === want && sn.state().crf !== want, `low-res quality ${text} saved as ${want}, the upscale's left alone`);
+  }
+  // ---- LoRAs: type to search ----
+  if (!f("[data-ladd]")) f('[data-sec="loras"]').click();
+  f("[data-ladd]").click();
+  const hitNames = () => [...sn.root.querySelectorAll("[data-lhit]")].map((b) => b.dataset.lhit);
+  const search = (q) => { const el = f("[data-lfind]"); el.value = q; el.dispatchEvent(new Event("input")); };
+  const press = (key) => f("[data-lfind]").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  check(f("[data-lfind]") && hitNames().length === 3, `Add LoRA opens the list: ${hitNames()}`);
+  search("DETAIL style");
+  check(hitNames().join() === "Style/Fine_Detail.safetensors", `every word, any order, any case, folders too: ${hitNames()}`);
+  sn.widget.setValue(sn.widget.getValue ? sn.widget.getValue() : JSON.stringify({ execState: JSON.parse(JSON.stringify(sn.state())) }));
+  await wait(50);
+  if (f("[data-lfind]")) check(f("[data-lfind]").value === "DETAIL style" && hitNames().length === 1, "a redraw keeps the search");
+  else { f("[data-lname='0']").click(); }
+  search("safetensors"); press("ArrowDown"); press("Enter");
+  check(sn.state().loras[0].name === "Style/Fine_Detail.safetensors" && !f("[data-lfind]")
+    && f("[data-lname='0']").textContent.includes("Fine_Detail"), `arrow and Enter pick: ${sn.state().loras[0].name}`);
+  check(!f("[data-lcivit='0']").disabled, "CivitAI follows the pick");
+  f("[data-lname='0']").click(); search("zzz");
+  check(!hitNames().length && f("[data-lhits]").textContent.includes("No LoRA matches"), "no match is said");
+  f("[data-lname='0']").click();
+  check(!f("[data-lfind]") && sn.state().loras[0].name === "Style/Fine_Detail.safetensors", "clicking the name again keeps the pick");
+  f("[data-lname='0']").click(); f("[data-lhit='turbo.safetensors']").click();
+  check(sn.state().loras[0].name === "turbo.safetensors", "a click picks");
+  // a workflow saved with LoRAs comes back whole, a file that's gone included
+  const rows = [{ name: "turbo.safetensors", strength_model: 0.65, strength_clip: 0.65, enabled: true, trigger_words: "neon city" },
+    { name: "gone.safetensors", strength_model: 1.2, strength_clip: 1.2, enabled: false, trigger_words: "" }];
+  sn.widget.setValue(JSON.stringify({ execState: { ...JSON.parse(JSON.stringify(sn.state())), loras: rows } }));
+  await wait(50);
+  check(JSON.stringify(sn.state().loras.map((l) => [l.name, l.strength_model, l.enabled, l.trigger_words]))
+    === JSON.stringify(rows.map((l) => [l.name, l.strength_model, l.enabled, l.trigger_words])), `LoRAs come back: ${JSON.stringify(sn.state().loras)}`);
+  check(f("[data-lname='0']").textContent === "turbo.safetensors" && f("[data-lstr='0']").value === "0.65"
+    && f("[data-ltrig='0']").value === "neon city" && f("[data-lname='1']").textContent.includes("gone.safetensors (not found)"), "and show");
+  // ---- samplers and schedulers from other packs ----
+  const sched = () => f('[data-c="scheduler"]');
+  check([...sched().options].some((o) => o.value === "beta57"), "a pack's scheduler is listed");
+  const warns = () => [...sn.root.querySelectorAll('.nx-warn')].map((w) => w.textContent).join(" ");
+  check(!warns().includes("isn't in this ComfyUI"), "nothing missing to start with");
+  const kept = JSON.parse(JSON.stringify(sn.state()));
+  sn.widget.setValue(JSON.stringify({ execState: { ...kept, scheduler: "bong_tangent" } }));
+  await wait(100);
+  check(sn.state().scheduler === "bong_tangent" && sched().value === "bong_tangent"
+    && sched().selectedOptions[0].textContent.includes("(missing)") && warns().includes("scheduler bong_tangent isn't in this ComfyUI"), "a missing one stays picked and is said");
   for (const n of nodes) n.onRemoved();
 }
 
+// ComfyUI's page drops any request after 60 seconds unless told not to
+for (const name of ["h3_chain_upscale", "h3_motion_context", "h3_nexus", "h3_nexus_viewer", "h3_story_panel"]) {
+  const code = readFileSync(new URL(`../web/${name}.js`, import.meta.url), "utf8");
+  for (const [i, line] of code.split("\n").entries())
+    if (/api\.fetchApi\(/.test(line) && !/"\/queue"|\/history\//.test(line)
+      && !code.split("\n").slice(i, i + 3).join(" ").includes("timeoutMs: null")) throw Error(`${name}.js:${i + 1}: this request stops after 60 seconds`);
+}
 const dir = mkdtempSync(join(tmpdir(), "nexus-dom-"));
 try {
   const file = join(dir, "test.html");

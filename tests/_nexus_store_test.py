@@ -128,7 +128,8 @@ def prefs(folder):
     p = store.load_prefs(folder)
     W = {"left": 420, "mid": 420, "right": 360}
     check("default look and size", p == {"look": "obsidian", "font_px": 13, "font_px_full": 11, "themes": [],
-                                         "widths": W, "widths_full": W, "llm": store.LLM_DEFAULTS}, p)
+                                         "widths": W, "widths_full": W,
+                                         "llm": dict(store.LLM_DEFAULTS, api_key_set=False)}, p)
     p = store.save_prefs(folder, {"look": "mint"})
     check("look saved, size kept", p["look"] == "mint" and p["font_px"] == 13)
     p = store.save_prefs(folder, {"font_px": 99})

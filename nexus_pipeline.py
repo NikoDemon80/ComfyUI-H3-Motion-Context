@@ -31,7 +31,6 @@ import hashlib
 import json
 import logging
 import os
-import tempfile
 import time
 
 from . import nexus_models as models
@@ -40,6 +39,7 @@ from . import nexus_registry as reg
 from . import nexus_song as tracks
 from . import nexus_view as view
 from . import vram
+from . import work_dirs
 from .nexus_bridge import call_node, first
 
 log = logging.getLogger("h3_motion_context")
@@ -98,7 +98,7 @@ def settings(st):
     song = tracks.clean(st)
     steps = _int(st.get("steps"), reg.SAMPLING["steps"], 1, 200)
     # custom sigmas replace the steps and the scheduler. A bad list is
-    # raised by check_sigmas when a clip is made: an upscale also reads
+    # raised by check_sampling when a clip is made: an upscale also reads
     # these settings and doesn't use the list
     sigmas, sigma_problem = None, ""
     if st.get("custom_sigmas") is True:
@@ -147,6 +147,8 @@ def settings(st):
         "lr_refine_steps": _int(st.get("lr_refine_steps"),
                                 reg.LR_DEFAULTS["lr_refine_steps"],
                                 *reg.LR_LIMITS["lr_refine_steps"]),
+        "lr_crf": _int(st.get("lr_crf"), reg.LR_DEFAULTS["lr_crf"],
+                       *reg.LR_LIMITS["lr_crf"]),
     }
 
 
@@ -154,6 +156,15 @@ def check_sigmas(s):
     """Stop before any work when the custom sigmas list can't be used."""
     if s["sigma_problem"]:
         raise ValueError("[Nexus] " + s["sigma_problem"])
+
+
+def check_sampling(s):
+    """Stop before any work when this ComfyUI lacks the sampler or the
+    scheduler, or the custom sigmas list can't be used."""
+    check_sigmas(s)
+    problem = reg.sampling_problem(s["sampler"], None if s["sigmas"] else s["scheduler"])
+    if problem:
+        raise ValueError("[Nexus] " + problem)
 
 
 def _num(v, default, lo, hi):
@@ -510,7 +521,7 @@ def _size(path):
         return None
 
 
-def write_clip_video(images, audio, path, kbps=192):
+def write_clip_video(images, audio, path, kbps=192, crf=16):
     from . import video_out
 
     def frames():
@@ -528,7 +539,7 @@ def write_clip_video(images, audio, path, kbps=192):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     info = {}
     video_out.write_video(frames, wave, rate, path, gpu=True, info=info,
-                          audio_bitrate=kbps)
+                          audio_bitrate=kbps, crf=crf)
     return info.get("encoder")
 
 
@@ -610,7 +621,7 @@ def make_clip(st, graph=None, send=lambda **kw: None):
     t_start = time.perf_counter()
     no_plugin_node(graph)
     s = settings(st)
-    check_sigmas(s)
+    check_sampling(s)
     cfg = models.adapt(st)
     if not s["prompt"]:
         raise ValueError("[Nexus] The prompt is empty.")
@@ -657,7 +668,7 @@ def make_clip(st, graph=None, send=lambda **kw: None):
     # outside Nexus/ so no chain can see them before publish_take commits.
     root = view.output_dir()
     os.makedirs(root, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".nexus-", dir=root) as staging:
+    with work_dirs.folder(root, ".nexus-") as staging:
         stage("save", "live", "Saving clip %d" % s["clip"])
         saved = mc.MiniMaxH3MotionContextSaveLatent().save(
             out, "%s/clip" % os.path.basename(staging), clip_index=s["clip"],
@@ -673,7 +684,7 @@ def make_clip(st, graph=None, send=lambda **kw: None):
         video_path = os.path.join(staging, "clip_%05d.mp4" % s["clip"])
         shape, has_audio, encoder = _decode_video(out, vae, audio_vae, trim,
                                                   drop, video_path, track,
-                                                  s["frames"])
+                                                  s["frames"], s["lr_crf"])
         timings["decode"] = time.perf_counter() - t0
         stage("decode", "done", "%.0fs" % timings["decode"])
         kept, height, width = map(int, shape[:3])
@@ -711,7 +722,7 @@ def make_clip(st, graph=None, send=lambda **kw: None):
 
 
 def _decode_video(out, vae, audio_vae, trim, drop, video_path, track=None,
-                  frames=0):
+                  frames=0, crf=16):
     """9, 10. Decode and trim the picture and sound, including the join.
     With an audio track the sound is the track's own, cut for the whole
     sampled clip (frames) and trimmed like any other, never the VAE's copy.
@@ -733,7 +744,7 @@ def _decode_video(out, vae, audio_vae, trim, drop, video_path, track=None,
         images, trim, audio, fps=reg.FPS, match_tail=True, geiru_drop=drop,
         last_clip=bool(track and track["last"]))
     encoder = write_clip_video(images, audio, video_path,
-                               **({"kbps": tracks.KBPS} if track else {}))
+                               **({"kbps": tracks.KBPS} if track else {}), crf=crf)
     if join is not None:
         view.save_join(view.join_path(video_path), join)
     return images.shape, audio is not None, encoder

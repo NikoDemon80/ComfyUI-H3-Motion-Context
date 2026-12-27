@@ -294,7 +294,11 @@ def build_message(st, kind=None, refmods=None):
 
 def llm_config(user_root):
     """The LLM setup saved on this computer, tidied for nexus_llm."""
-    return llm.config(store.load_prefs(user_root).get("llm"))
+    cfg = llm.config(store.load_llm(user_root))
+    if cfg["thinking"]:
+        # the thinking has to fit in the context too
+        cfg["ctx"] = max(cfg["ctx"], llm.THINK_CONTEXT)
+    return cfg
 
 
 def enhance(st, user_root, refmods=None, on_wait=None):
@@ -308,9 +312,21 @@ def enhance(st, user_root, refmods=None, on_wait=None):
     message = build_message(st, kind, refmods)
     cfg = llm_config(user_root)
     url = llm.server_url(cfg, for_caption=False, on_wait=on_wait)
-    text = llm.chat(url, system, message, model=cfg["model"] if cfg["own_server"] else "",
-                    temperature=cfg["temperature"], sampling=cfg["sampling"],
-                    thinking=cfg["thinking"])
+
+    def ask(thinking):
+        return llm.chat(url, system, message, model=cfg["model"] if cfg["own_server"] else "",
+                        temperature=cfg["temperature"], sampling=cfg["sampling"],
+                        thinking=thinking, api_key=cfg["api_key"],
+                        max_tokens=llm.answer_room(cfg, llm.MAX_TOKENS, thinking),
+                        timeout=llm.THINK_TIMEOUT if thinking or cfg["max_tokens"]
+                        else llm.CHAT_TIMEOUT)
+    try:
+        text = ask(cfg["thinking"])
+    except llm.CutOff:
+        if not cfg["thinking"]:
+            raise
+        log.info("[Nexus] The LLM ran out of room while thinking; asking again without.")
+        text = ask(False)
     return {"text": text, "kind": kind, "prompt_name": pname}
 
 
@@ -374,4 +390,5 @@ def caption(path, st, user_root, on_wait=None, role=None):
     url = llm.server_url(cfg, for_caption=True, on_wait=on_wait)
     model = (cfg["caption_model"] or cfg["model"]) if cfg["own_server"] else ""
     return llm.chat(url, system, caption_message(role), images=[img],
-                    max_tokens=CAPTION_TOKENS, temperature=0.2, model=model)
+                    max_tokens=llm.answer_room(cfg, CAPTION_TOKENS, False),
+                    temperature=0.2, model=model, api_key=cfg["api_key"])

@@ -219,7 +219,7 @@ def main():
 
     # ---- the LLM is shared ----
     order = []
-    story._not_warm(), setattr(story, "_stop_llm", lambda: order.append("stopped"))
+    story._not_warm(), setattr(story, "stop_llm", lambda: order.append("stopped"))
     story._WARM["timer"] = types.SimpleNamespace(cancel=lambda: None)
     with llm.REQUEST:
         story._cool()

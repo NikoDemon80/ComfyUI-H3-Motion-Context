@@ -214,6 +214,29 @@ def _loras_in(node_id, node):
             if n and n.lower() != "none" and s != 0.0], None
 
 
+def live_graph(graph):
+    """Every node of the run by id, the ones a loop made while running
+    included. ComfyUI's PROMPT is the workflow as it was queued: a loop's
+    later rounds run on copies with ids of their own, which only its
+    DYNPROMPT knows. A plain dict is used as it is."""
+    if graph is None or isinstance(graph, dict):
+        return graph or {}
+    return {node_id: graph.get_node(node_id)
+            for node_id in graph.all_node_ids()}
+
+
+def output_linked(graph, unique_id, slot):
+    """True when any node in the run takes output `slot` of node
+    `unique_id` as an input."""
+    for spec in graph.values():
+        for value in ((spec or {}).get("inputs") or {}).values():
+            if (isinstance(value, (list, tuple)) and len(value) == 2
+                    and str(value[0]) == str(unique_id)
+                    and isinstance(value[1], int) and value[1] == int(slot)):
+                return True
+    return False
+
+
 def _switched(graph, value, hops=8):
     """True or False for a switch's setting: the setting itself, or the
     on/off node wired into it. None when it can't be told."""

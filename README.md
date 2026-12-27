@@ -118,6 +118,14 @@ Ctrl K searches settings and help together.
   yourself, for models made for an exact list. It replaces Steps and
   Scheduler, and **Fill from scheduler** gives you their numbers to start
   from. The refine and the upscale keep their own steps.
+- **Samplers and schedulers** (Clip, More settings): everything your ComfyUI
+  has, including what other packs add, such as RES4LYF's `beta57`,
+  `bong_tangent` and `res_2m`. One a workflow asks for that you don't have
+  is marked missing, never swapped for another.
+- **Low-res quality (CRF)** (Video) sets how the low-res clips' own video
+  files are saved: 16 unless you change it, 10 to 14 if they go to an
+  editor. It applies to new takes, and never changes the chain or the
+  upscale, which work from the saved latent.
 - **Refine, upscale, 48 fps and sharpen** are built in, with the same code
   as the separate nodes.
 - **Story:** switch the Prompt tab from Single clip to Story and an LLM writes
@@ -1200,6 +1208,28 @@ billion parameters work on each word, so most of the model can sit in
 system RAM and it still writes at a usable speed. Qwen3.6 35B A3B works the
 same way and handles the job too.
 
+Running **Basalt** instead of llama.cpp? In Nexus's Enhancer section pick My
+own server and type its address, such as `http://127.0.0.1:8080`. Start it
+with `--vision dynamic` and a context of 24576 or more. Nexus tells it to
+unload its model before every render, and it loads again when it's next
+needed. Switch that off under the address if Basalt runs on another card or
+computer. Any other server of your own works too, but keeps its memory
+during renders.
+
+Three boxes under the address are for any server of your own:
+
+- **API key**, if the server asks for one. It is saved on this computer,
+  only ever sent to that address, never shown again and never put in a
+  workflow. Changing the address means typing the new server's key.
+- **Model name**, for online services and servers with several models. Type
+  it the way the server names it. It writes, and describes pictures if it
+  can see them. Left empty, the server uses the model it has loaded.
+- **Longest answer**, in tokens, the LLM's thinking included. Left on Auto
+  it is 3072 for Enhance, 400 for Describe and 4096 for Story, with 12288
+  more when thinking is on. Raise it if answers get cut off, for example
+  with a model that always thinks, and keep it below the server's context
+  size.
+
 An empty Temperature uses 0.7. Any other sampling box left empty sends
 nothing, so llama-server uses its general value, not one tuned for your
 model. Qwen's own settings for Qwen4 35B A3B, which the panel's LLM section
@@ -1215,7 +1245,10 @@ shows too:
 | Repeat penalty | 1.0 | 1.0 |
 
 Thinking off is the one to start with: it is faster, and Story already
-works in small steps.
+works in small steps. Enhance follows the same setting, and Nexus has a
+Thinking switch for it in its Enhancer section. With it on, Nexus starts
+the LLM with a context size of at least 24576 so the thinking fits, and asks
+once more without thinking if it still runs out of room.
 
 **Extra flags** (in the LLM section here and under Nexus's enhancer
 settings; shared, kept on this computer, never in a workflow) adds your
@@ -1522,6 +1555,7 @@ python tests/_frame_smooth_test.py   # 48 fps: frames stitched around ComfyUI's 
 python tests/_frame_rate_node_test.py # chain upscale at 48 fps end to end with fakes
 python tests/_separate_test.py       # 1x, clips made on their own, copies saved to output/video
 python tests/_csrf_test.py           # the panel's requests pass over https and proxies, other sites refused
+python tests/_work_dirs_test.py      # working folders get normal permissions and are cleaned up
 python tests/_clip_record_test.py    # conditioning round trip, LoRAs read from a workflow, LoRAs swapped on a copy
 python tests/_clip_record_node_test.py # chain upscale with clips that carry their conditioning and LoRAs
 python tests/_sharpen_test.py        # sharpening, and that off changes nothing
@@ -1666,6 +1700,7 @@ Open an issue.
 | `chain_upscale.py` | The refine: tiles sized from a token budget, stepped together, with the head held. |
 | `chain_noise.py` | Noise laid on the chain timeline, so clips share it across the overlap. |
 | `video_out.py` | Writes clip and movie videos (H.264, H.265, ProRes) at 24 or 48 fps, on the GPU when it can with a CPU fallback, joins clips into the movie by copying their video, and makes the player's browser copies and dragged frames. No torch. |
+| `work_dirs.py` | Working folders with the output folder's normal permissions, so finished clips aren't locked to one user. |
 | `clip_record.py` | What each clip carries for Chain Upscale: its conditioning, stored as tensors plus JSON, and its LoRAs, read from the workflow. Also swaps the wired model's LoRAs for the clip's, on a copy. |
 | `frame_smooth.py` | 48 fps: hands frames to ComfyUI's own frame interpolation nodes a few at a time and stitches what comes back. Checks the nodes still work the way it expects. |
 | `upscale_join_blend.py` | The fade from the previous clip's upscale into this clip's head, with refine off. |

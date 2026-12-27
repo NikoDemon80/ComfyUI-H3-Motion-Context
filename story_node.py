@@ -48,7 +48,6 @@ NEXUS_PROMPTS = {"first-t2v": "t2v", "first-i2v": "i2v", "first-l2v": "l2v",
                  "first-fl2v": "fl2v", "caption": "caption"}
 MAX_TOKENS = 4096
 STORY_CONTEXT = 24576            # with less, prompts come out broken or cut short
-THINK_TOKENS = 12288             # more room when thinking counts toward the answer
 CHAT_SECONDS = 1800.0            # a long answer on a slow card; Stop ends it sooner
 WARM_SECONDS = 300.0             # how long the LLM stays loaded after Write next
 CAPTIONS_KEPT = 500
@@ -127,7 +126,8 @@ def _make_room(cfg):
     render loads them again; bigger cards only free the graphics card, as
     before the upscale's decode. The log says what memory was free before
     and after."""
-    if cfg["own_server"] or not cfg["free_comfy"]:
+    from . import nexus_llm as llm
+    if not (llm.needs_room(cfg) if cfg["own_server"] else cfg["free_comfy"]):
         return
     try:
         from .vram import clear_for
@@ -192,6 +192,7 @@ class StoryLLM:
     With a separate caption model picked in Nexus, that one looks at pictures
     (its vision file is the one set up) and the main model writes."""
 
+    _wait_free = 10.0
     make_room = False      # clear ComfyUI's models before the LLM loads
 
     def __init__(self, think_any=False, on_step=None, check=None, make_room=False):
@@ -205,7 +206,7 @@ class StoryLLM:
         from .routes_nexus import user_dir
         self.llm = llm
         self.nexus_user = user_dir()
-        cfg = llm.config(store.load_prefs(self.nexus_user).get("llm"))
+        cfg = llm.config(store.load_llm(self.nexus_user))
         self.base_thinking = cfg["thinking"]
         # the server allows thinking only when something this run may need it
         cfg = dict(cfg, thinking=bool(cfg["thinking"] or think_any),
@@ -260,7 +261,8 @@ class StoryLLM:
         def send(thinking, told):
             return self.llm.chat(
                 url, system, text, images=list(pictures), labels=list(labels) or None,
-                max_tokens=MAX_TOKENS + (THINK_TOKENS if thinking else 0),
+                max_tokens=self.llm.answer_room(cfg, MAX_TOKENS, thinking),
+                api_key=cfg.get("api_key", ""),
                 temperature=cfg["temperature"], model=model, sampling=cfg["sampling"],
                 thinking=thinking, seed=seed, timeout=CHAT_SECONDS, timings=told)
         try:
@@ -288,16 +290,21 @@ class StoryLLM:
             try:
                 self.check()
             except BaseException:
-                self.done()
+                self.done(wait=0)
                 raise
         if "error" in got:
             raise got["error"]
         return got["answer"]
 
-    def done(self):
-        """Stop the LLM so the video model gets the memory."""
+    def done(self, wait=None):
+        """Stop the LLM so the video model gets the memory. wait: seconds to
+        give a request that's still out; none once the user stopped it."""
         if not self.cfg["own_server"]:
             self.llm.stop()
+            return
+        if wait is not None:
+            self._wait_free = wait
+        self.llm.free_own_server(self.cfg, self._wait_free)
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +318,7 @@ def _keep_warm():
     """Leave the LLM loaded for a while after a write from the panel, unless
     something is about to render. before_a_run() stops it for a run."""
     if _queue_busy():
-        _stop_llm()
+        stop_llm()
         return
     t = threading.Timer(WARM_SECONDS, _cool)
     t.daemon = True
@@ -336,7 +343,7 @@ def _cool():
     if LOCK.acquire(blocking=False):      # a write going on stops or keeps it itself
         try:
             if _not_warm():
-                _stop_llm()
+                stop_llm()
         finally:
             LOCK.release()
 
@@ -345,7 +352,7 @@ def before_a_run(data):
     """ComfyUI calls this for every workflow it's sent, before it's queued:
     whatever is about to render, the LLM left loaded gets out of the way."""
     if _not_warm():
-        _stop_llm()
+        stop_llm()
     return data
 
 
@@ -599,7 +606,7 @@ class Where:
             if kept:
                 return kept
             _not_warm()
-            _stop_llm()            # the decode needs the graphics card
+            stop_llm()            # the decode needs the graphics card
             drop = _saved_drop(lat, self.timing()["trim"])
             with _like_a_run():
                 vae = self.load_vae()
@@ -1031,7 +1038,7 @@ def clip_for_run(where, node, on_step=None):
         LOCK.release()
     _tell(node, where, data, note)
     _not_warm()
-    _stop_llm()
+    stop_llm()
     return entry
 
 
@@ -1112,12 +1119,15 @@ def fingerprint(story_ui, graph, unique_id):
         return float("nan")
 
 
-def _stop_llm():
+def stop_llm():
+    """Whichever LLM is set up gives its memory back."""
     try:
-        from . import nexus_llm as llm
+        from . import nexus_llm as llm, nexus_presets as store
+        from .routes_nexus import user_dir
         llm.stop()
-    except Exception:
-        pass
+        llm.free_own_server(llm.config(store.load_llm(user_dir())))
+    except Exception as e:
+        log.warning("[Story] Could not stop the LLM (%r).", e)
 
 
 def _send(unique_id, payload):

@@ -446,7 +446,7 @@ function panelNodes() {
 
 async function post(path, body) {
   try {
-    const r = await api.fetchApi(path, {
+    const r = await api.fetchApi(path, { timeoutMs: null,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

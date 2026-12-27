@@ -20,7 +20,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { VIEWER_CSS, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
 import { HELP } from "./h3_nexus_help.js";
-import { DEFAULTS as STORY, LOOKS, THEME_VARS, createStoryPanel, onLook, post as storyPost, shareLook, themeVars } from "./h3_story_panel.js";
+import { DEFAULTS as STORY, LOOKS, THEME_VARS, createStoryPanel, dragTaller, onLook, post as storyPost, shareLook, themeVars } from "./h3_story_panel.js";
 
 const NODE_ID = "MiniMaxH3MotionContextNexus";
 const WIDGET = "nexus_ui";
@@ -189,6 +189,18 @@ const CSS = `
 .h3nx .nx-switch:disabled{cursor:default;opacity:.6;}
 
 /* loras */
+.h3nx .nx-pickbtn{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;}
+.h3nx .nx-pickbtn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.h3nx .nx-pickbtn svg{flex-shrink:0;}
+.h3nx .nx-pick{display:flex;flex-direction:column;gap:6px;}
+/* the search sits right under the name, above the trigger words */
+.h3nx .nx-lora > .nx-row:nth-child(2){order:1;}
+.h3nx .nx-lora > .nx-note,.h3nx .nx-lora > .nx-warn{order:2;}
+.h3nx .nx-pick-list{max-height:calc(var(--fs) * 20);overflow-y:auto;border:1px solid var(--line);border-radius:var(--rs);background:var(--panel2);scrollbar-width:thin;scrollbar-color:var(--dim) transparent;}
+.h3nx .nx-pick-list button{display:block;width:100%;padding:6px 8px;border:0;background:transparent;color:var(--text);font:inherit;font-size:.86em;text-align:left;cursor:pointer;overflow-wrap:anywhere;}
+.h3nx .nx-pick-list button.at,.h3nx .nx-pick-list button:hover{background:var(--panel);box-shadow:inset 2px 0 0 var(--accent);}
+.h3nx .nx-pick-list button.on{color:var(--accent);font-weight:600;}
+.h3nx .nx-pick-list .nx-note{padding:6px 8px;}
 .h3nx .nx-lora{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:var(--rs);background:var(--panel);}
 .h3nx .nx-lora.off{opacity:.55;}
 /* the LoRA row: the file list keeps a usable width, and the strength and
@@ -552,7 +564,7 @@ async function loadLists(force) {
   if (LISTS_LOADED && !force) return LISTS_LOADED;
   LISTS_LOADED = (async () => {
     try {
-      const r = await api.fetchApi(`${BASE}/models`);
+      const r = await api.fetchApi(`${BASE}/models`, { timeoutMs: null });
       const d = await r.json();
       LISTS = { diffusion: d.diffusion || [], gguf: d.gguf || [], clip: d.clip || [],
                 vae: d.vae || [], loras: d.loras || [], refmods: d.refmods || [],
@@ -577,7 +589,7 @@ async function loadLists(force) {
 // at the last clean-up, so read again after every run.
 async function loadRoom() {
   try {
-    const r = await api.fetchApi(`${BASE}/vram_room`, { cache: "no-store" });
+    const r = await api.fetchApi(`${BASE}/vram_room`, { timeoutMs: null, cache: "no-store" });
     const d = await r.json();
     LISTS.vram_room = d.vram_room || null;
   } catch { /* keeps the last one */ }
@@ -587,8 +599,9 @@ async function loadRoom() {
 // change them on one Nexus node and every Nexus node follows. They live in
 // the ComfyUI user folder (nexus_presets.py), never in a workflow, so a
 // workflow from someone else cannot choose a program for Nexus to run.
-const LLM_DEFAULTS = { own_server: false, url: "", exe: "", model: "", caption_model: "", mmproj: "",
-                       ctx: 8192, gpu_layers: "auto", free_comfy: true, flags: "" };
+const LLM_DEFAULTS = { own_server: false, url: "", own_model: "", exe: "", model: "", caption_model: "", mmproj: "",
+                       ctx: 8192, gpu_layers: "auto", free_comfy: true, own_unload: true, thinking: false, flags: "",
+                       max_tokens: null, api_key_set: false };
 let PREFS = { look: "obsidian", font_px: 13, font_px_full: 11, llm: { ...LLM_DEFAULTS } };
 let PREFS_LOADED = false;
 let PREFS_LOADING = null;
@@ -619,7 +632,7 @@ function loadPrefs() {
   if (PREFS_LOADING) return PREFS_LOADING;
   PREFS_LOADING = (async () => {
     try {
-      const r = await api.fetchApi(`${BASE}/prefs`);
+      const r = await api.fetchApi(`${BASE}/prefs`, { timeoutMs: null });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       PREFS = mergePrefs(mergePrefs(PREFS, await r.json()), PREFS_DIRTY);
       PREFS_LOADED = true;
@@ -646,11 +659,17 @@ function writePrefs() {
   const body = JSON.stringify(PREFS);
   prefsWrite = prefsWrite.then(async () => {
     try {
-      const r = await api.fetchApi(`${BASE}/prefs`, {
+      const r = await api.fetchApi(`${BASE}/prefs`, { timeoutMs: null,
         method: "POST", headers: { "Content-Type": "application/json" }, body,
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       prefsError = null;
+      // the saved API key belongs to one address: another address has none
+      const told = await r.json().catch(() => null), set = told?.llm?.api_key_set;
+      if (typeof set === "boolean" && set !== !!PREFS.llm?.api_key_set) {
+        PREFS = mergePrefs(PREFS, { llm: { api_key_set: set } });
+        tellPrefs();
+      }
     } catch (e) {
       prefsError = e;
       console.warn("[Nexus] prefs save", e);
@@ -681,13 +700,17 @@ function setPrefs(patch) {
   return loadPrefs();
 }
 
+// timeoutMs: null on this pack's requests: ComfyUI's page gives up on any
+// request after 60 seconds, and an LLM that thinks, a movie or a big upload
+// takes longer. The work went on, but its answer was thrown away.
+
 // Live control lists for patch nodes that name none of their own inputs.
 const SCHEMAS = {};
 async function loadSchema(node, onDone) {
   if (node in SCHEMAS) return;
   SCHEMAS[node] = null;
   try {
-    const r = await api.fetchApi(`${BASE}/patch_schema?node=${encodeURIComponent(node)}`);
+    const r = await api.fetchApi(`${BASE}/patch_schema?node=${encodeURIComponent(node)}`, { timeoutMs: null });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     SCHEMAS[node] = d;
@@ -790,7 +813,7 @@ app.registerExtension({
         enhanced: "", enhanced_versions: [], enhanced_index: 0, use_enhanced: false,
         sys_prompts: {},
         llm_auto_describe: true,
-        lr_refine: true, lr_start_noise: 63, lr_refine_steps: 4,
+        lr_refine: true, lr_start_noise: 63, lr_refine_steps: 4, lr_crf: 16,
         auto_upscale: "off", upscale_model: "", scale: "2x", custom_scale: 2.0,
         frame_rate: "24", smooth_model: "",
         refine: true, start_noise: 63, upscale_steps: 4, token_budget: memBudget(memClass("auto")),
@@ -813,6 +836,7 @@ app.registerExtension({
       let ioId = "";
       let presets = [];
       let presetName = "";
+      let loraPick = null;          // the LoRA list that's open: { i: row, q: typed, at: highlighted }
       const loraNotes = {};         // LoRA row index -> CivitAI message
       let renaming = null;          // preset id being renamed
       let confirmDel = null;        // preset id waiting for a second click
@@ -949,21 +973,7 @@ app.registerExtension({
       // drag the handle under a prompt box to size it; remembered with the node
       const gripTa = (grip, ta, key) => {
         if (!grip || !ta) return;
-        grip.addEventListener("pointerdown", (e) => {
-          e.preventDefault(); e.stopPropagation();
-          grip.setPointerCapture(e.pointerId); grip.classList.add("drag");
-          const y0 = e.clientY, h0 = ta.offsetHeight;
-          const scale = root.getBoundingClientRect().height / (root.offsetHeight || 1) || 1;
-          const move = (ev) => { ta.style.height = `${Math.round(Math.min(1600, Math.max(40, h0 + (ev.clientY - y0) / scale)))}px`; };
-          const up = () => {
-            grip.removeEventListener("pointermove", move);
-            for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) grip.removeEventListener(ev, up);
-            grip.classList.remove("drag"); open[key] = ta.offsetHeight;
-          };
-          grip.addEventListener("pointermove", move);
-          // a cancelled pointer (touch, pen, the window losing it) ends the drag too
-          for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(ev, up);
-        });
+        dragTaller(grip, ta, root, (h) => { open[key] = h; });
         grip.addEventListener("dblclick", (e) => { e.stopPropagation(); ta.style.height = ""; delete open[key]; });
       };
       gripTa(work.querySelector('[data-tagrip="prompt"]'), promptTa, "ta_prompt");
@@ -1306,7 +1316,7 @@ app.registerExtension({
       const fetchTakes = (chain, clip, force = false) => {
         const k = takeKey(chain, clip), out = upOut();
         if (!force && fetching.has(k)) return fetching.get(k);
-        const pending = api.fetchApi(`${BASE}/takes?${new URLSearchParams({ chain, clip: String(clip), out })}`)
+        const pending = api.fetchApi(`${BASE}/takes?${new URLSearchParams({ chain, clip: String(clip), out })}`, { timeoutMs: null })
           .then(async (r) => {
             const d = await r.json();
             if (!r.ok || d.error || fetching.get(k) !== pending) return null;
@@ -1363,7 +1373,7 @@ app.registerExtension({
           return later.length ? `Clip ${later[0]}${later.length > 1 ? " on" : ""} carried on from the take in use now, so ${later.length > 1 ? "their joins" : "its join"} will not match take ${e.take}. Make ${later.length > 1 ? "them" : "it"} again after. Click again to use it.` : "";
         },
         pick: async (e) => {
-          const r = await api.fetchApi(`${BASE}/takes/pick`, { method: "POST", headers: { "Content-Type": "application/json" },
+          const r = await api.fetchApi(`${BASE}/takes/pick`, { timeoutMs: null, method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ chain: e.chain, clip: e.clip, take: e.take, out: upOut() }) });
           const d = await r.json().catch(() => ({}));
           if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
@@ -1373,7 +1383,7 @@ app.registerExtension({
           if (storyOn()) story.reload();       // it takes on the prompt this take was made from
         },
         deleteTake: async (e) => {
-          const r = await api.fetchApi(`${BASE}/takes/delete`, { method: "POST", headers: { "Content-Type": "application/json" },
+          const r = await api.fetchApi(`${BASE}/takes/delete`, { timeoutMs: null, method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ chain: e.chain, clip: e.clip, take: e.take }) });
           const d = await r.json().catch(() => ({}));
           if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
@@ -1458,7 +1468,7 @@ app.registerExtension({
         const name = chainName(), seq = ++chainRead;
         let info = null;
         try {
-          const r = await api.fetchApi(`${BASE}/chain?name=${encodeURIComponent(name)}`);
+          const r = await api.fetchApi(`${BASE}/chain?name=${encodeURIComponent(name)}`, { timeoutMs: null });
           if (r.ok) info = await r.json();
         } catch { /* never mistake a read failure for an empty chain */ }
         if (seq !== chainRead || name !== chainName()) return false;
@@ -1712,6 +1722,21 @@ app.registerExtension({
         return html + `<div class="nx-note">Leave its node out of the workflow: Nexus runs it for you.</div>`;
       };
       const speedBody = () => memField() + (SPEC.model_patches || []).map(patchBlock).join("");
+      // LoRAs matching what's typed: every word somewhere in the name or its
+      // folder, in any order. The list shows this many at most, so thousands
+      // of files stay quick.
+      const PICK_MAX = 300;
+      const loraHits = () => {
+        const words = (loraPick?.q || "").toLowerCase().split(/\s+/).filter(Boolean);
+        return LISTS.loras.filter((n) => { const t = n.toLowerCase(); return words.every((w) => t.includes(w)); });
+      };
+      const loraRows = () => {
+        const hits = loraHits(), cur = st.loras?.[loraPick.i]?.name;
+        if (!hits.length) return `<div class="nx-note">${LISTS.loras.length ? "No LoRA matches." : "No LoRAs in models/loras."}</div>`;
+        return hits.slice(0, PICK_MAX).map((n, k) =>
+          `<button type="button" tabindex="-1" data-lhit="${esc(n)}" class="${k === loraPick.at ? "at" : ""}${n === cur ? " on" : ""}">${esc(n)}</button>`).join("")
+          + (hits.length > PICK_MAX ? `<div class="nx-note">${hits.length - PICK_MAX} more. Type to narrow it down.</div>` : "");
+      };
       const loraBody = () => {
         const rows = (st.loras || []).map((l, i) => {
           const on = l.enabled !== false;
@@ -1719,7 +1744,7 @@ app.registerExtension({
             <div class="nx-row">
               <div class="nx-grip" draggable="true" data-lgrip="${i}" title="Drag to reorder">${"<i></i>".repeat(6)}</div>
               <button class="nx-mini-sw${on ? " on" : ""}" data-lon="${i}" aria-pressed="${on}" title="${on ? "On, click to switch off" : "Off, click to switch on"}"><span class="nx-track"><span class="nx-knob"></span></span></button>
-              <select class="nx-sel" data-lname="${i}">${optList(LISTS.loras, l.name || "", "Pick a LoRA")}</select>
+              <button type="button" class="nx-sel nx-pickbtn" data-lname="${i}" aria-expanded="${loraPick?.i === i}" title="${esc(l.name || "Pick a LoRA")}"><span>${l.name ? esc(l.name) + (LISTS.loras.length && !LISTS.loras.includes(l.name) ? " (not found)" : "") : "Pick a LoRA"}</span>${ICON.down}</button>
               <input class="nx-in num nx-str" type="number" step="0.05" data-lstr="${i}" value="${esc(l.strength_model ?? 1)}" title="Strength"/>
               <button class="nx-x" data-ldel="${i}" aria-label="Remove LoRA" title="Remove">${ICON.x}</button>
             </div>
@@ -1727,6 +1752,9 @@ app.registerExtension({
               <input class="nx-in" type="text" data-ltrig="${i}" value="${esc(l.trigger_words || "")}" placeholder="Trigger words (optional)" title="Added to the front of the prompt while this LoRA is on"/>
               <button class="nx-civit" data-lcivit="${i}"${l.name ? "" : " disabled"} title="Find this file on CivitAI and open its page. Fills empty trigger words from CivitAI.">CivitAI</button>
             </div>
+            ${loraPick?.i === i ? `<div class="nx-pick">
+              <input class="nx-in" type="text" data-lfind value="${esc(loraPick.q)}" placeholder="Type to search ${LISTS.loras.length} LoRAs" spellcheck="false" autocomplete="off" aria-label="Search LoRAs"/>
+              <div class="nx-pick-list" data-lhits>${loraRows()}</div></div>` : ""}
             ${loraNotes[i] ? `<div class="${loraNotes[i].warn ? "nx-warn" : "nx-note"}">${esc(loraNotes[i].text)}</div>` : ""}
           </div>`;
         }).join("");
@@ -2069,7 +2097,7 @@ app.registerExtension({
         if (!name) { paintSong(); return; }
         paintSong();
         try {
-          const r = await api.fetchApi(`${BASE}/song?name=${encodeURIComponent(name)}`);
+          const r = await api.fetchApi(`${BASE}/song?name=${encodeURIComponent(name)}`, { timeoutMs: null });
           const d = await r.json();
           if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
           if (removed || songFor !== name) return;
@@ -2710,7 +2738,7 @@ app.registerExtension({
         const shift = st.patches?.sigma_shift;
         try {
           const r = await api.fetchApi(`${BASE}/sigmas?${new URLSearchParams({ scheduler: st.scheduler, steps: st.steps,
-            shift: (shift?.custom && shift.shift_video) || 12 })}`);
+            shift: (shift?.custom && shift.shift_video) || 12 })}`, { timeoutMs: null });
           const d = await r.json();
           if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
           st.sigmas = d.sigmas.join(", ");
@@ -2724,7 +2752,9 @@ app.registerExtension({
         const n = lengthNote();
         const samplers = SPEC.samplers || ["res_multistep"];
         const schedulers = SPEC.schedulers || ["simple"];
-        const opts = (list, v) => list.map((x) => `<option value="${esc(x)}"${x === v ? " selected" : ""}>${esc(x)}</option>`).join("");
+        const lost = [[samplers, st.sampler_name, "sampler"], [schedulers, st.custom_sigmas ? schedulers[0] : st.scheduler, "scheduler"]]
+          .filter(([list, v]) => SPEC.samplers && !list.includes(v)).map(([, v, what]) => `The ${what} ${v} isn't in this ComfyUI. Install the node pack it comes from, or pick another.`);
+        const opts = (list, v) => (list.includes(v) ? "" : `<option value="${esc(v)}" selected>${esc(v)} (missing)</option>`) + list.map((x) => `<option value="${esc(x)}"${x === v ? " selected" : ""}>${esc(x)}</option>`).join("");
         return `
           <div class="nx-row">
             <div class="nx-field"><span class="nx-lbl">Length (frames)</span>
@@ -2748,6 +2778,7 @@ app.registerExtension({
             <div class="nx-field"><span class="nx-lbl">Sampler</span><select class="nx-sel" data-c="sampler_name">${opts(samplers, st.sampler_name)}</select></div>
             <div class="nx-field"><span class="nx-lbl">Scheduler</span><select class="nx-sel" data-c="scheduler"${st.custom_sigmas ? ' disabled title="Custom sigmas is on, and its list replaces the scheduler."' : ""}>${opts(schedulers, st.scheduler)}</select></div>
           </div>
+          ${lost.map((t) => `<span class="nx-warn">${esc(t)}</span>`).join("")}
           ${sw("data-sigtog", st.custom_sigmas, "Custom sigmas", st.custom_sigmas
             ? "The main pass follows this list. Refine and upscale keep their own steps."
             : "Off: Steps and Scheduler decide the noise levels")}
@@ -3059,7 +3090,7 @@ app.registerExtension({
           clearTimeout(tilePlan.timer);
           tilePlan.timer = setTimeout(async () => {
             try {
-              const r = await api.fetchApi(`${BASE}/tile_plan?${new URLSearchParams(q)}`);
+              const r = await api.fetchApi(`${BASE}/tile_plan?${new URLSearchParams(q)}`, { timeoutMs: null });
               const d = await r.json();
               if (tilePlan.key === key) { tilePlan.data = d; renderRail(); }
             } catch { /* the line just stays empty */ }
@@ -3097,7 +3128,8 @@ app.registerExtension({
             <input class="nx-in" type="text" data-uf="up_output" value="${esc(st.up_output || "")}" placeholder="${esc(chainName())}/${esc(SPEC.upscale_sub || "upscale")}" spellcheck="false"${busy() ? " disabled" : ""}/>
             <span class="nx-note">output/${esc(upRel())}</span></div>
           <div class="nx-field" title="H.264 plays almost everywhere. H.265 makes smaller files. ProRes makes a large, near lossless .mov for editing software."><span class="nx-lbl">Codec</span>${segU("codec", u.codecs, "Codec")}</div>
-          ${st.codec !== "ProRes" ? numU("Quality (CRF)", "crf", 1, lim.crf, "Lower is better and bigger. 10 to 14 for files you will process further, 16 to 18 for a final movie, 23 for a quick draft.") : ""}
+          ${numU("Low-res quality (CRF)", "lr_crf", 1, LRL("lr_crf") || [0, 51], "The low-res clips' own video files, always H.264. Lower is better and bigger. 10 to 14 if they are your finished video or go to an editor, 20 to 23 for small files. New takes only. The chain and the upscale work from the saved latent, so this never changes them.")}
+          ${st.codec !== "ProRes" ? numU("Upscale quality (CRF)", "crf", 1, lim.crf, "Lower is better and bigger. 10 to 14 for files you will process further, 16 to 18 for a final movie, 23 for a quick draft.") : ""}
           <span class="nx-note">${st.codec === "ProRes" ? "ProRes 422 HQ, encoded on the CPU." : gpu ? "Encoded on the graphics card." : "Encoded on the CPU."} Sound: the chain's own, 320k.</span>
           ${sw('data-utog="keep_frames"', st.keep_frames !== false, "Keep frames", st.keep_frames !== false ? "Changing a Video setting later re-encodes without decoding again" : "Saves disk space; a Video change later means decoding again")}
           ${more("video", st.codec !== "ProRes" && !gpu ? `<div class="nx-field" title="Slower makes smaller files at the same quality."><span class="nx-lbl">Encoder speed</span>
@@ -3106,7 +3138,7 @@ app.registerExtension({
 
       const bindUp = () => {
         const $$ = (sel) => scope.querySelectorAll(sel);
-        const lim = (k) => (UPS().limits || {})[k] || (k === "custom_scale" ? UPS().custom : null);
+        const lim = (k) => (UPS().limits || {})[k] || (k === "custom_scale" ? UPS().custom : LRL(k) || (k === "lr_crf" ? [0, 51] : null));
         const changed = () => {
           if (stepping) { stepping.up = true; return; }
           up.refresh(); renderRail();
@@ -3148,7 +3180,7 @@ app.registerExtension({
             const l = lim(k);
             if (l) v = Math.min(l[1], Math.max(l[0], v));
             if (k === "token_budget") st.custom_budget = true;
-            st[k] = ["upscale_steps", "token_budget", "crf"].includes(k) ? Math.round(v) : v;
+            st[k] = ["upscale_steps", "token_budget", "crf", "lr_crf"].includes(k) ? Math.round(v) : v;
             changed();
           };
         });
@@ -3191,7 +3223,7 @@ app.registerExtension({
           sum: () => `${st.scale === "Custom" ? `${st.custom_scale}x` : st.scale} · ${st.frame_rate} fps${st.sharpen === true ? ` · sharpen ${Number(st.sharpen_amount).toFixed(2)}` : ""}`, body: upscaleBody },
         { key: "uprefine", side: "right", label: "Upscale refine", keys: "refine upscale strength start noise steps tile budget detail",
           sum: () => st.refine !== false ? `${st.start_noise}% · ${st.upscale_steps} steps` : "off", body: refineBody },
-        { key: "video", side: "right", label: "Video", keys: "video codec h.264 h.265 hevc prores crf quality encode speed keep frames",
+        { key: "video", side: "right", label: "Video", keys: "video codec h.264 h.265 hevc prores crf low-res quality encode speed keep frames",
           sum: () => `${st.codec}${st.codec !== "ProRes" ? ` · CRF ${st.crf}` : ""}`, body: videoBody },
         { key: "enhancer", label: "Enhancer", keys: "enhancer llm llama llama.cpp server gguf mmproj vision describe caption system prompt context gpu layers",
           sum: () => LC().own_server ? "your server" : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
@@ -3498,7 +3530,7 @@ app.registerExtension({
         scope.querySelector("[data-unload]")?.addEventListener("click", async (e) => {
           e.stopPropagation();
           try {
-            const r = await api.fetchApi(`${BASE}/unload`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+            const r = await api.fetchApi(`${BASE}/unload`, { timeoutMs: null, method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
             const d = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
             setModelStatus(d.status);
@@ -3511,33 +3543,75 @@ app.registerExtension({
           await loadLists(true);
         });
         // loras
+        // ---- the LoRA list with its search ----
+        const openPick = (i) => {
+          const at = LISTS.loras.indexOf(st.loras[i].name);
+          loraPick = { i, q: "", at: at >= 0 && at < PICK_MAX ? at : 0 };
+          renderRail();
+          scope.querySelector("[data-lfind]")?.focus({ preventScroll: true });
+          seePick();
+        };
+        const closePick = () => {
+          const i = loraPick?.i;
+          loraPick = null;
+          renderRail();
+          scope.querySelector(`[data-lname="${i}"]`)?.focus({ preventScroll: true });
+        };
+        // scroll the list itself, never the column
+        const seePick = () => {
+          const box = scope.querySelector("[data-lhits]"), el = box?.querySelector(".at");
+          if (!el) return;
+          const y = el.offsetTop - box.offsetTop;
+          if (y < box.scrollTop) box.scrollTop = y;
+          else if (y + el.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = y + el.offsetHeight - box.clientHeight;
+        };
+        const takePick = (name) => {
+          const { i } = loraPick;
+          if (st.loras[i].name !== name) { st.loras[i].name = name; delete loraNotes[i]; }
+          closePick();
+        };
+        const paintPick = () => {
+          const box = scope.querySelector("[data-lhits]");
+          if (!box) return;
+          box.innerHTML = loraRows();
+          seePick();
+        };
+        $$("[data-lfind]").forEach((el) => {
+          stop(el);
+          el.oninput = () => { loraPick.q = el.value; loraPick.at = 0; paintPick(); };
+          el.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            const hits = loraHits().slice(0, PICK_MAX);
+            if (e.key === "Enter") { e.preventDefault(); if (hits[loraPick.at]) takePick(hits[loraPick.at]); }
+            else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              loraPick.at = Math.max(0, Math.min(hits.length - 1, loraPick.at + (e.key === "ArrowDown" ? 1 : -1)));
+              paintPick();
+            }
+          });
+        });
+        $$("[data-lhits]").forEach((box) => box.onclick = (e) => {
+          e.stopPropagation();
+          const b = e.target.closest("[data-lhit]");
+          if (b) takePick(b.dataset.lhit);
+        });
         scope.querySelector("[data-ladd]")?.addEventListener("click", (e) => {
           e.stopPropagation();
           st.loras = [...(st.loras || []), { name: "", strength_model: 1.0, strength_clip: 1.0, enabled: true, trigger_words: "" }];
-          renderRail();
+          openPick(st.loras.length - 1);
         });
         $$("[data-ldel]").forEach((b) => b.onclick = (e) => {
-          e.stopPropagation(); st.loras = st.loras.filter((_, i) => i !== +b.dataset.ldel);
+          e.stopPropagation(); st.loras = st.loras.filter((_, i) => i !== +b.dataset.ldel); loraPick = null;
           for (const k of Object.keys(loraNotes)) delete loraNotes[k];
           renderRail();
         });
         $$("[data-lon]").forEach((b) => b.onclick = (e) => {
           e.stopPropagation(); const l = st.loras[+b.dataset.lon]; l.enabled = l.enabled === false; renderRail();
         });
-        $$("[data-lname]").forEach((el) => {
-          stop(el);
-          // the CivitAI button follows the pick at once, even if this
-          // browser reports the pick as input and not change
-          const pick = () => {
-            const i = +el.dataset.lname;
-            if (st.loras[i].name === el.value) return;
-            st.loras[i].name = el.value; delete loraNotes[i];
-            const civ = scope.querySelector(`[data-lcivit="${i}"]`);
-            if (civ) civ.disabled = !el.value;
-            renderRail();
-          };
-          el.addEventListener("input", pick);
-          el.onchange = pick;
+        $$("[data-lname]").forEach((b) => b.onclick = (e) => {
+          e.stopPropagation();
+          const i = +b.dataset.lname;
+          if (loraPick?.i === i) closePick(); else openPick(i);
         });
         $$("[data-lstr]").forEach((el) => {
           stop(el);
@@ -3581,7 +3655,7 @@ app.registerExtension({
             if (from < at) at -= 1;
             if (from === at) { renderRail(); return; }
             const arr = st.loras.slice(); const [m] = arr.splice(from, 1); arr.splice(at, 0, m);
-            st.loras = arr;
+            st.loras = arr; loraPick = null;
             for (const k of Object.keys(loraNotes)) delete loraNotes[k];
             renderRail();
           });
@@ -3663,7 +3737,7 @@ app.registerExtension({
         // no overwrite: ComfyUI reuses an identical file and renames a
         // different one with the same name (every pasted picture is
         // image.png), then answers with the name it used
-        const r = await api.fetchApi("/upload/image", { method: "POST", body });
+        const r = await api.fetchApi("/upload/image", { timeoutMs: null, method: "POST", body });
         const d = await r.json();
         if (!r.ok || !d.name) throw new Error(d.error || `upload failed (HTTP ${r.status})`);
         return d.subfolder ? `${d.subfolder}/${d.name}` : d.name;
@@ -3968,7 +4042,7 @@ app.registerExtension({
         note("Reading the file. A big LoRA can take a few seconds the first time.");
         let sha;
         try {
-          const r = await api.fetchApi(`${BASE}/lora_hash?name=${encodeURIComponent(l.name)}`);
+          const r = await api.fetchApi(`${BASE}/lora_hash?name=${encodeURIComponent(l.name)}`, { timeoutMs: null });
           const d = await r.json().catch(() => ({}));
           if (!r.ok || !d.sha256) throw new Error(d.error || `HTTP ${r.status}`);
           sha = d.sha256;
@@ -4001,7 +4075,7 @@ app.registerExtension({
 
       // presets
       const post = async (path, payload) => {
-        const r = await api.fetchApi(`${BASE}${path}`, {
+        const r = await api.fetchApi(`${BASE}${path}`, { timeoutMs: null,
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload || {}),
         });
@@ -4025,7 +4099,7 @@ app.registerExtension({
       const setLLM = (k, v) => setPrefs({ llm: { [k]: v } });
       const loadLLM = async () => {
         try {
-          const r = await api.fetchApi(`${BASE}/llm`);
+          const r = await api.fetchApi(`${BASE}/llm`, { timeoutMs: null });
           if (r.ok) LLM = await r.json();
         } catch (e) { console.warn("[Nexus] llm", e); }
         renderEnh();
@@ -4034,7 +4108,7 @@ app.registerExtension({
       const loadRefmodLib = async () => {
         if (!LISTS.refmods_ready) return;
         try {
-          const r = await api.fetchApi("/refmods/library");
+          const r = await api.fetchApi("/refmods/library", { timeoutMs: null });
           const d = await r.json();
           RMLIB = {};
           for (const e of (Array.isArray(d) ? d : [])) RMLIB[e.name] = e;
@@ -4255,7 +4329,7 @@ app.registerExtension({
         const name = sysName(kind);
         let text = "", readError = "";
         try {
-          const r = await api.fetchApi(`${BASE}/prompts/text?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}`);
+          const r = await api.fetchApi(`${BASE}/prompts/text?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}`, { timeoutMs: null });
           const d = await r.json().catch(() => ({}));
           if (!r.ok || typeof d.text !== "string") throw new Error(d.error || `HTTP ${r.status}`);
           text = d.text;
@@ -4351,9 +4425,19 @@ app.registerExtension({
           <div class="nx-seg full">${[["0", "Nexus runs llama-server"], ["1", "My own server"]].map(([v, l]) =>
             `<button data-llmown="${v}" class="${(own ? "1" : "0") === v ? "on" : ""}">${l}</button>`).join("")}</div>
           ${own ? `
-            <div class="nx-field" title="Any server that speaks the OpenAI chat API: llama-server, LM Studio, koboldcpp."><span class="nx-lbl">Server address</span>
+            <div class="nx-field" title="Any server that speaks the OpenAI chat API: llama-server, LM Studio, koboldcpp, Basalt."><span class="nx-lbl">Server address</span>
               <input class="nx-in" data-lf="url" value="${esc(C.url || "")}" placeholder="http://127.0.0.1:8080" spellcheck="false"/></div>
-            <span class="nx-note">Nexus can't stop your server, so it keeps its memory during renders. To describe pictures, load a vision model there with its mmproj.</span>`
+            <div class="nx-field" title="Only for a server that asks for one. Kept on this computer, sent only to the address above, and never in a workflow."><span class="nx-lbl">API key</span>
+              <div class="nx-row"><input class="nx-in" type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${C.api_key_set ? "Saved. Type a new one to replace it" : "Only if your server asks for one"}"/>
+              ${C.api_key_set ? `<button class="nx-btn sm" data-lkeydel>Remove</button>` : ""}</div></div>
+            <div class="nx-field" title="Which of the server's models to use, as the server names it. Online services need it. A server with one model loaded usually doesn't."><span class="nx-lbl">Model name</span>
+              <input class="nx-in" data-lf="own_model" value="${esc(C.own_model || "")}" placeholder="Only if your server has several" spellcheck="false"/></div>
+            <div class="nx-field" title="The most tokens the LLM may write in one answer, its thinking included. Empty: 3072 for Enhance, 400 for Describe and 4096 for Story, with 12288 more when thinking is on. Raise it if answers get cut off, for example with a model that always thinks. Keep it below your server's context size."><span class="nx-lbl">Longest answer (tokens)</span>
+              <input class="nx-in num" type="number" data-ln="max_tokens" value="${esc(C.max_tokens ?? "")}" min="256" max="131072" step="256" placeholder="Auto"/></div>
+            ${sw('data-lpt="own_unload"', C.own_unload !== false, "Unload Basalt before renders", C.own_unload !== false
+              ? "Basalt drops its model before a render and loads it again when it's next needed"
+              : "Off: it stays loaded, for Basalt on another card or computer")}
+            <span class="nx-note">Nexus can't unload any other server, so those keep their memory during renders. To describe pictures, load a vision model there with its mmproj. Start Basalt with --vision dynamic, and for Story with a context of 24576 or more.</span>`
           : `
             ${L.exe ? "" : exeField(L)}
             <div class="nx-field"><span class="nx-lbl">Enhancer model</span>
@@ -4370,6 +4454,9 @@ app.registerExtension({
             ${sw('data-lpt="free_comfy"', C.free_comfy !== false, "Make room first", C.free_comfy !== false
               ? "ComfyUI's models are unloaded before the LLM loads. The next render loads them again."
               : "Off: the LLM loads beside whatever ComfyUI has loaded")}`)}`}
+          ${sw('data-lpt="thinking"', C.thinking === true, "Thinking", C.thinking === true
+            ? "The LLM thinks before Enhance and every Story step. Slower, and it uses more memory."
+            : "Off: it answers straight away, which is faster")}
           ${sw('data-lt="llm_auto_describe"', st.llm_auto_describe !== false, "Describe before enhancing", st.llm_auto_describe !== false
             ? "Pictures and videos without a note are described first"
             : "Off: only the notes already written are used")}
@@ -4399,6 +4486,23 @@ app.registerExtension({
             }
           };
         });
+        // the key goes straight to the server and is never kept in the page
+        const saveKey = async (key) => {
+          try {
+            await flushPrefs();      // it is saved for the address set now
+            const p = await post("/prefs", { llm: { api_key: key } });
+            PREFS = mergePrefs(PREFS, { llm: { api_key_set: !!p?.llm?.api_key_set } });
+            errorText = "";
+            tellPrefs();
+          } catch (err) { errorText = err.message; }
+          renderRail(); renderStrip();
+        };
+        $$("[data-lkey]").forEach((el) => {
+          stop(el);
+          el.addEventListener("keydown", (e) => e.stopPropagation());
+          el.onchange = () => { const v = el.value.trim(); if (v) saveKey(v); };
+        });
+        $$("[data-lkeydel]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); saveKey(""); });
         $$("[data-lflags]").forEach((el) => {
           stop(el);
           el.addEventListener("keydown", (e) => e.stopPropagation());
@@ -4413,7 +4517,8 @@ app.registerExtension({
           el.addEventListener("keydown", (e) => e.stopPropagation());
           el.onchange = () => {
             const k = el.dataset.ln, v = parseInt(el.value, 10);
-            const lim = k === "ctx" ? [2048, 131072] : [0, 999];
+            const lim = k === "ctx" ? [2048, 131072] : k === "max_tokens" ? [256, 131072] : [0, 999];
+            if (k === "max_tokens" && el.value === "") { setLLM(k, null); renderRail(); return; }
             if (stepping) {
               // Commit this preference once instead of scheduling a POST per tick.
               stepping.pref = { key: k, value: Math.min(lim[1], Math.max(lim[0], v)) };
@@ -4509,8 +4614,9 @@ app.registerExtension({
         out.chain_folder = cleanFolder(out.chain_folder, "h3_context");
         out.up_output = cleanFolder(out.up_output);
         out.source_type = oneOf(out.source_type, SPEC.sources, d.source_type);
-        out.sampler_name = oneOf(out.sampler_name, SPEC.samplers, d.sampler_name);
-        out.scheduler = oneOf(out.scheduler, SPEC.schedulers, d.scheduler);
+        // one this ComfyUI doesn't have stays picked, and the panel says so:
+        // changing it quietly would change the picture
+        for (const k of ["sampler_name", "scheduler"]) if (typeof out[k] !== "string" || !out[k].trim()) out[k] = d[k];
         out.seed_control = oneOf(out.seed_control, ["randomize", "increment", "fixed"], d.seed_control);
         out.ref_image_size = oneOf(out.ref_image_size, ["match", "max"], d.ref_image_size);
         out.aspect_lock = oneOf(out.aspect_lock, ["", ...RATIOS], "");
@@ -4538,6 +4644,7 @@ app.registerExtension({
         out.dense_after = num(out.dense_after, d.dense_after, 0, 120, true);
         out.lr_start_noise = num(out.lr_start_noise, d.lr_start_noise, ...(LRL("lr_start_noise") || [5, 100]));
         out.lr_refine_steps = num(out.lr_refine_steps, d.lr_refine_steps, ...(LRL("lr_refine_steps") || [1, 20]), true);
+        out.lr_crf = num(out.lr_crf, d.lr_crf, ...(LRL("lr_crf") || [0, 51]), true);
         out.custom_scale = num(out.custom_scale, d.custom_scale, ...(U.custom || [null, null]));
         out.start_noise = num(out.start_noise, d.start_noise, ...range("start_noise"));
         out.upscale_steps = num(out.upscale_steps, d.upscale_steps, ...range("upscale_steps"), true);
@@ -4583,7 +4690,7 @@ app.registerExtension({
         return out;
       };
       const loadPresets = async () => {
-        try { const r = await api.fetchApi(`${BASE}/presets`); presets = await r.json(); }
+        try { const r = await api.fetchApi(`${BASE}/presets`, { timeoutMs: null }); presets = await r.json(); }
         catch (e) { console.warn("[Nexus] presets", e); presets = []; }
         if (!Array.isArray(presets)) presets = [];
       };
@@ -4843,7 +4950,7 @@ app.registerExtension({
           if (job !== request) return;
           if (q?.id) {
             const targeted = async (url, body) => {
-              const r = await api.fetchApi(url, { method: "POST", headers: { "Content-Type": "application/json" },
+              const r = await api.fetchApi(url, { timeoutMs: null, method: "POST", headers: { "Content-Type": "application/json" },
                                                   body: JSON.stringify(body) });
               if (!r.ok) throw new Error(`HTTP ${r.status}`);
             };

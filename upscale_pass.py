@@ -46,7 +46,6 @@ import random
 import re
 import threading
 import shutil
-import tempfile
 import time
 
 import comfy.model_management as mm
@@ -57,6 +56,7 @@ from . import frame_smooth
 from . import sharpen as sharpen_mod
 from . import tile_plan
 from . import upscale_plan as plan
+from . import work_dirs
 from .chain_upscale import TOKEN_CEILING, refine_tiled
 from .disk_upscale import (
     _decode_audio,
@@ -1395,8 +1395,7 @@ def make_thumbs(vae, root, found, n, report):
     os.makedirs(os.path.join(root, THUMBS), exist_ok=True)
     report("making clip thumbnails")
     for i in todo:
-        folder = tempfile.mkdtemp(prefix="thumb_", dir=os.path.join(
-            root, THUMBS))
+        folder = work_dirs.make(os.path.join(root, THUMBS), "thumb_")
         try:
             image = _first_frame(vae, found[i], folder)
             tmp = _thumb_path(root, i) + ".tmp"
@@ -2844,18 +2843,6 @@ def register_upscale_routes():
 # the prompt for the clip being upscaled
 # ===========================================================================
 
-def _output_linked(graph, unique_id, slot):
-    """True when any node in the queued graph takes this node's output
-    `slot` as an input."""
-    for spec in (graph or {}).values():
-        for value in (spec.get("inputs") or {}).values():
-            if (isinstance(value, (list, tuple)) and len(value) == 2
-                    and str(value[0]) == str(unique_id)
-                    and int(value[1]) == int(slot)):
-                return True
-    return False
-
-
 def chain_prompt_path(chain_folder, clip_index):
     """The clip file the prompt is read from."""
     low = _under_output(chain_folder)
@@ -2902,7 +2889,7 @@ class MiniMaxH3ChainPrompt:
                     "tooltip": "Set by the Chain Upscale panel. No need to "
                                "change it."}),
             },
-            "hidden": {"graph": "PROMPT", "unique_id": "UNIQUE_ID"},
+            "hidden": {"graph": "DYNPROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("STRING", "INT")
@@ -2932,7 +2919,8 @@ class MiniMaxH3ChainPrompt:
         path = chain_prompt_path(chain_folder, index)
         prompt = plan.latent_prompt(path)
         if prompt is None:
-            if _output_linked(graph, unique_id, 0):
+            if clip_record.output_linked(clip_record.live_graph(graph),
+                                         unique_id, 0):
                 raise ValueError(
                     "%s: clip %d records no prompt (%s). Wire the prompt "
                     "into Save Latent's prompt input when making a chain. "

@@ -686,7 +686,7 @@ def main():
     assert not any("_00003" in p for p in written)
     it = nodes.MiniMaxH3MotionContextSaveLatent.INPUT_TYPES()
     assert list(it["optional"])[-1] == "conditioning" and \
-        it["hidden"] == {"graph": "PROMPT", "unique_id": "UNIQUE_ID"}
+        it["hidden"] == {"graph": "DYNPROMPT", "unique_id": "UNIQUE_ID"}
     nodes._write_safetensors = real_write
     print("record: Save Latent stores the conditioning and the LoRAs, "
           "notes LoRAs it cannot read, and refuses what it cannot store")

@@ -79,18 +79,6 @@ HOLD = "masked"
 GEIRU_FRAMES = 17
 
 
-def _output_linked(graph, unique_id, slot):
-    """True when any node in the run takes output `slot` of node
-    `unique_id` as an input."""
-    for spec in (graph or {}).values():
-        for value in ((spec or {}).get("inputs") or {}).values():
-            if (isinstance(value, (list, tuple)) and len(value) == 2
-                    and str(value[0]) == str(unique_id)
-                    and isinstance(value[1], int) and value[1] == int(slot)):
-                return True
-    return False
-
-
 def _drop_frames(geiru_drop):
     """Geiru drop as a frame count: 17 when on, 0 when off.
 
@@ -324,7 +312,7 @@ class MiniMaxH3MotionContext:
             },
             # the run's own list of nodes, read only to check that the
             # latent output is wired to something
-            "hidden": {"graph": "PROMPT", "unique_id": "UNIQUE_ID"},
+            "hidden": {"graph": "DYNPROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("CONDITIONING", "INT", "LATENT", "INT")
@@ -353,8 +341,9 @@ class MiniMaxH3MotionContext:
             return (conditioning, 0,
                     _with_note(latent, hold=HOLD, held=None, context=False,
                                geiru_drop=drop), drop)
-        if graph and unique_id is not None \
-                and not _output_linked(graph, unique_id, 2):
+        graph = clip_record.live_graph(graph)
+        if str(unique_id) in graph \
+                and not clip_record.output_linked(graph, unique_id, 2):
             # the held frames travel in the latent output. With it unwired
             # the sampler gets the empty latent, and the chain loses its
             # join with no error anywhere.
@@ -1064,7 +1053,7 @@ class MiniMaxH3MotionContextSaveLatent:
                                "refines it with exactly this prompt and these "
                                "references, without a text encoder."}),
             },
-            "hidden": {"graph": "PROMPT", "unique_id": "UNIQUE_ID"},
+            "hidden": {"graph": "DYNPROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("STRING",)
@@ -1171,6 +1160,7 @@ class MiniMaxH3MotionContextSaveLatent:
         being run. One that cannot be read is recorded as a problem and
         warned about, never stops the save: Chain Upscale refuses that
         clip only if asked to use the clip's LoRAs."""
+        graph = clip_record.live_graph(graph)
         if not graph or unique_id is None:
             return ""
         loras, problem = clip_record.lora_chain(graph, unique_id)

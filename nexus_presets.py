@@ -34,6 +34,7 @@ PREFS_FILE = "prefs.json"
 LOOKS = ("obsidian", "console", "mint", "cyber")
 FONT_MIN, FONT_MAX, FONT_DEFAULT = 11, 28, 13
 THEMES_MAX = 24
+KEY_FILE = "llm_key.json"
 THEME_NAME_MAX = 40
 CUSTOM = "custom:"
 # Column widths in px: (default, smallest, largest). The two players share
@@ -43,17 +44,20 @@ WIDTHS = {"left": (420, 240, 640), "mid": (420, 240, 720),
 NAME_MAX = 60
 
 # The enhancer's LLM setup, with its defaults.
-LLM_DEFAULTS = {"own_server": False, "url": "", "exe": "", "model": "",
+LLM_DEFAULTS = {"own_server": False, "url": "", "own_model": "", "exe": "", "model": "",
                 "caption_model": "", "mmproj": "", "ctx": 8192,
                 "gpu_layers": "auto", "free_comfy": True, "thinking": False,
                 "temperature": None, "top_p": None, "top_k": None,
                 "min_p": None, "presence_penalty": None,
-                "repeat_penalty": None, "flags": ""}
+                "repeat_penalty": None, "flags": "", "own_unload": True,
+                "max_tokens": None}
 # Sampling: (lowest, highest); None = the server's own default.
 LLM_NUMBERS = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0),
                "top_k": (0, 500), "min_p": (0.0, 1.0),
-               "presence_penalty": (0.0, 2.0), "repeat_penalty": (0.0, 2.0)}
-LLM_TEXT = ("url", "exe", "model", "caption_model", "mmproj")
+               "presence_penalty": (0.0, 2.0), "repeat_penalty": (0.0, 2.0),
+               # the longest answer from your own server; None = automatic
+               "max_tokens": (256, 131072)}
+LLM_TEXT = ("url", "own_model", "exe", "model", "caption_model", "mmproj")
 LLM_TEXT_MAX = 1000
 CTX_MIN, CTX_MAX = 2048, 131072
 
@@ -260,6 +264,7 @@ def clean_llm(data):
             out["gpu_layers"] = "auto"
     out["free_comfy"] = data.get("free_comfy", True) is not False
     out["thinking"] = data.get("thinking") is True
+    out["own_unload"] = data.get("own_unload", True) is not False
     # extra llama-server flags: one line, as typed (checked when the LLM starts)
     fl = str(data.get("flags") or "")
     out["flags"] = " ".join("".join(c if c >= " " and c != "\x7f" else " " for c in fl).split())[:2000]
@@ -300,8 +305,80 @@ def clean_prefs(data):
             "llm": clean_llm(data.get("llm"))}
 
 
+# ---------------------------------------------------------------------------
+# The API key for your own LLM server
+# ---------------------------------------------------------------------------
+# Kept apart from prefs.json, which the browser reads: the key goes in from
+# the panel and never comes back out to a browser. It is saved with the
+# server it was typed for and only ever handed over for that one, so
+# changing the address cannot send it somewhere else.
+
+def _key_path(folder):
+    """In ComfyUI's system folder where there is one (ComfyUI serves no file
+    from there), else beside the prefs."""
+    try:
+        import folder_paths
+        return os.path.join(folder_paths.get_system_user_directory("h3_nexus"),
+                            KEY_FILE)
+    except (ImportError, AttributeError):
+        return os.path.join(folder, KEY_FILE)
+
+
+def _server(url):
+    """Scheme, name and port of a server address, or None."""
+    from urllib.parse import urlsplit
+    url = str(url or "").strip()
+    if not url:
+        return None
+    try:
+        u = urlsplit(url if "://" in url else "http://" + url)
+        port = u.port or {"http": 80, "https": 443}.get(u.scheme)
+        return "%s://%s:%s" % (u.scheme.lower(), u.hostname, port) if u.hostname else None
+    except ValueError:
+        return None
+
+
+def load_key(folder, url):
+    """The key saved for the server at this address, or ""."""
+    kept = _read(_key_path(folder), {})
+    if not isinstance(kept, dict) or not kept.get("server") or kept["server"] != _server(url):
+        return ""
+    return str(kept.get("key") or "")
+
+
+def save_key(folder, url, key):
+    """Save the key for the server at this address. An empty one forgets it."""
+    key = str(key or "").strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    if not key:
+        try:
+            os.remove(_key_path(folder))
+        except FileNotFoundError:
+            pass
+        return
+    if len(key) > LLM_TEXT_MAX or any(not "!" <= c <= "~" for c in key):
+        raise ValueError("That API key has spaces or characters a key can't have.")
+    if not _server(url):
+        raise ValueError("Type your server's address first, then its API key.")
+    _write(_key_path(folder), {"server": _server(url), "key": key})
+
+
+def load_llm(folder):
+    """The LLM setup with its API key, for making requests. Never send this
+    to a browser."""
+    setup = load_prefs(folder)["llm"]
+    return dict(setup, api_key=load_key(folder, setup["url"]))
+
+
+def _tell_key(folder, prefs):
+    """prefs for the panel: whether there is a key, never the key."""
+    prefs["llm"]["api_key_set"] = bool(load_key(folder, prefs["llm"]["url"]))
+    return prefs
+
+
 def load_prefs(folder):
-    return clean_prefs(_read(os.path.join(folder, PREFS_FILE), {}))
+    return _tell_key(folder, clean_prefs(_read(os.path.join(folder, PREFS_FILE), {})))
 
 
 def save_prefs(folder, data):
@@ -309,10 +386,14 @@ def save_prefs(folder, data):
     setting at a time, so changing one never clears the others."""
     data = dict(data) if isinstance(data, dict) else {}
     old = load_prefs(folder)
+    key = None
     if isinstance(data.get("llm"), dict):
+        key = data["llm"].get("api_key")
         data["llm"] = dict(old["llm"], **data["llm"])
     else:
         data.pop("llm", None)
     prefs = clean_prefs(dict(old, **data))
+    if key is not None:
+        save_key(folder, prefs["llm"]["url"], key)
     _write(os.path.join(folder, PREFS_FILE), prefs)
-    return prefs
+    return _tell_key(folder, prefs)

@@ -144,7 +144,7 @@ function loadTarget({ load }) {
 }
 
 async function post(route, body) {
-  const r = await api.fetchApi(`/h3_motion_context/${route}`, {
+  const r = await api.fetchApi(`/h3_motion_context/${route}`, { timeoutMs: null,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

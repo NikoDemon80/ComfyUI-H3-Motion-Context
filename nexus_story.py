@@ -232,7 +232,7 @@ def write_for_run(st, node, report):
     needs to be. Returns the panel's state with that prompt in it."""
     where = NexusWhere(st, node)
     # what would stop the render is found before minutes of writing, not after
-    pipeline.check_sigmas(where.s)
+    pipeline.check_sampling(where.s)
     cfg = models.adapt(st)
     models.preflight(cfg, need_audio_vae=True)
     models.check_loras(cfg)

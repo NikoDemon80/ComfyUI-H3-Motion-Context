@@ -238,7 +238,7 @@ def main():
             pass
     RealLLM = node.StoryLLM
     node.StoryLLM = LLM
-    node._stop_llm = lambda: None
+    node.stop_llm = lambda: None
     os.remove(lat)
     for n in ("natalie.png", "diner.png"):
         Image.new("RGB", (900, 1600), (200, 100, 50)).save(os.path.join(INP, n))
@@ -534,7 +534,8 @@ def main():
                          base_thinking=False,
                          check=lambda: None,
                          llm=types.SimpleNamespace(server_url=lambda cfg, for_caption=False, on_wait=None: "u",
-                                                   chat=lambda *a, **k: "ok", CutOff=CutOff, stop=lambda: stops.append(1)))
+                                                   chat=lambda *a, **k: "ok",
+                                                   answer_room=lambda cfg, base, thinking: base * (4 if thinking else 1), CutOff=CutOff, stop=lambda: stops.append(1)))
     for name in ("story-plan", "dialogue", "continuation"):
         real.ask(real.prompt(name), "x")
     check("LLM steps named", seen == ["Loading the LLM", "Planning the story",
@@ -616,7 +617,7 @@ def main():
         check("a stop ends the wait and the LLM", time.time() - t1 < 1.5 and stops)
     # the LLM left loaded after a write from the panel
     stopped = []
-    node._stop_llm = lambda: stopped.append(1)
+    node.stop_llm = lambda: stopped.append(1)
     check("left loaded after Write next, stopped for any run", node._WARM["timer"] is not None
           and node.before_a_run({"a": 1}) == {"a": 1} and stopped == [1] and node._WARM["timer"] is None)
     node.before_a_run({})

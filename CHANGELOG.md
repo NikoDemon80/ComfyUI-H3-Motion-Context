@@ -8,6 +8,51 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.0.1 - 2026-12-26
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Nexus lists every sampler and scheduler your ComfyUI has**, including
+  the ones other packs add, such as RES4LYF's `beta57`, `bong_tangent` and
+  `res_2m`. One a workflow asks for that you don't have is marked missing
+  and stops the run with a message, instead of being swapped for another.
+- **Low-res quality (CRF)**, in Nexus's Video section, for the low-res
+  clips' own video files. It was fixed at 16, which is still the default.
+- **Basalt gives its memory back before a render.** With Basalt set as your
+  own server, Nexus and Story tell it to unload its model, and it loads
+  again when it's next needed. A switch under the server address turns this
+  off.
+- **Type to search for a LoRA** in Nexus. Click a LoRA's name and type any
+  part of it, or of its folder. Thanks to crombobularBoop for the idea.
+- **API key, model name and longest answer for your own LLM server**, under
+  its address in Nexus. The model name is for online services and servers
+  with several models. The key stays on this computer and is only sent to
+  that address. Thanks to mike0019799 for asking for the key and longer
+  answers.
+- **Thinking switch** in Nexus's Enhancer section, for Enhance and Story.
+  Until now only the Story node had it.
+- **Enhance has room to think.** With Thinking on, answers were cut off
+  because the thinking used up the space for the prompt.
+- **Text boxes keep growing at the bottom of the column.** Drag a box's handle
+  to the bottom edge and hold it there: the column moves up as the box gets
+  taller.
+- **Fixed: "Fetch timeout" after a minute.** Newer ComfyUI versions drop any
+  request that takes longer than 60 seconds, so a long Enhance or a big chain
+  movie finished but its result never reached the panel. The pack's requests
+  now wait as long as they need.
+- **Fixed: Nexus's clips could be locked on Windows.** Another user of the
+  same computer couldn't open them, and with ComfyUI's output on a network
+  drive the run could stop with "Access is denied" or WinError 59. Clips
+  made before this update keep their old permissions. To open them up, run
+  `icacls "C:\path\to\output\Nexus" /reset /T /C` once as the user that runs
+  ComfyUI. Thanks to jason-mightynice and osi1880vr for tracking it
+  down.
+- **Fixed: Motion Context stopped with "latent output is not wired" inside
+  loops** such as Easy Use's for loop, although it was wired. In a loop,
+  Save Latent now also records each clip's LoRAs and H3 Chain Prompt says
+  when a clip has no prompt. Thanks to jurgenprins for the report and Rfxan
+  for finding the cause.
+
 ## 1.0.0 - 2026-12-25
 
 Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.

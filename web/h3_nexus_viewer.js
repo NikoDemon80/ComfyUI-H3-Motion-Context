@@ -172,7 +172,7 @@ const fmtTime = (t) => {
 };
 const fmtSize = (b) => !b ? "" : b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : (b / 1024).toFixed(0) + " KB";
 const post = async (path, body) => {
-  const r = await api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" },
+  const r = await api.fetchApi(path, { timeoutMs: null, method: "POST", headers: { "Content-Type": "application/json" },
                                        body: JSON.stringify(body || {}) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
@@ -1360,7 +1360,7 @@ export function createLowViewer(opts) {
     input.focus();
     let items = [];
     try {
-      const r = await api.fetchApi(`${BASE}/view/list`);
+      const r = await api.fetchApi(`${BASE}/view/list`, { timeoutMs: null });
       items = await r.json();
       if (!Array.isArray(items)) items = [];
     } catch (err) { list.innerHTML = `<div class="nv-pe">Could not list the output folder: ${esc(err.message || err)}</div>`; return; }

@@ -445,8 +445,9 @@ def register_nexus_routes():
     async def _sigmas(request):
         q = request.rel_url.query
         name = q.get("scheduler") or ""
-        if name not in reg.SCHEDULERS:
-            return _bad("Unknown scheduler: %s" % name)
+        problem = reg.sampling_problem(None, name)
+        if problem:
+            return _bad(problem)
         try:
             from .nexus_models import schedule
             steps = min(reg.SIGMA_STEPS_MAX, max(1, int(q.get("steps") or 0)))
@@ -518,6 +519,8 @@ def register_nexus_routes():
             return _bad("Bad request body.")
         try:
             prefs = store.save_prefs(user_dir(), data)
+        except ValueError as e:         # an API key that can't be one
+            return _bad(str(e))
         except OSError as e:
             return _bad("Could not save: %s" % e, 500)
         return web.json_response(prefs)

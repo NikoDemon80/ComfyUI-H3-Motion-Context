@@ -229,7 +229,42 @@ async function test() {
     check(Math.abs(ta.offsetHeight - (h + 60)) <= 2, `${sel} grows when dragged (${h} -> ${ta.offsetHeight})`);
     g.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   }
+  // at the bottom of the column the handle stays and the box goes on growing
+  {
+    const ta = root.querySelector('[data-k="idea"]'), g = ta.nextElementSibling;
+    let col = ta.parentElement;
+    while (col && !/auto|scroll/.test(getComputedStyle(col).overflowY)) col = col.parentElement;
+    check(!!col, "the column scrolls");
+    col.scrollTop = 0;
+    const from = col.scrollTop, h = ta.offsetHeight, gy = g.getBoundingClientRect().top + 3;
+    const floor = Math.min(col.getBoundingClientRect().bottom, innerHeight);
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const send = (name, y) => g.dispatchEvent(new PointerEvent(name, { bubbles: true, clientY: y, pointerId: 1 }));
+    // the test's fast clock draws no frames of its own
+    const raf = window.requestAnimationFrame, caf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = (fn) => setTimeout(() => fn(performance.now()), 16);
+    window.cancelAnimationFrame = clearTimeout;
+    send("pointerdown", gy); send("pointermove", floor + 5);
+    await wait(400);
+    const h1 = ta.offsetHeight, s1 = col.scrollTop, at = g.getBoundingClientRect().bottom;
+    await wait(400);
+    check(ta.offsetHeight > h1 + 20 && col.scrollTop > s1 + 20, `goes on growing at the bottom (${h} -> ${h1} -> ${ta.offsetHeight}, scroll ${from} -> ${s1} -> ${col.scrollTop})`);
+    check(Math.abs(g.getBoundingClientRect().bottom - at) <= 3 && at <= floor, `the handle stays in view (${at} -> ${g.getBoundingClientRect().bottom}, column ends at ${floor})`);
+    send("pointermove", floor - 60);
+    await wait(100);
+    const still = [ta.offsetHeight, col.scrollTop];
+    await wait(200);
+    check(still.join() === [ta.offsetHeight, col.scrollTop].join(), "away from the edge it stops");
+    send("pointermove", floor + 5); send("pointerup", floor + 5);
+    const end = ta.offsetHeight;
+    await wait(200);
+    check(ta.offsetHeight === end, "and when it's let go");
+    g.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    col.scrollTop = from;
+    window.requestAnimationFrame = raf; window.cancelAnimationFrame = caf;
+  }
   const pta = root.querySelector('[data-prompt="1"]'), pgrip = pta.nextElementSibling;
+  pgrip.scrollIntoView({ block: "center" });
   const h0 = pta.offsetHeight, y = pgrip.getBoundingClientRect().top + 3;
   pgrip.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientY: y, pointerId: 1 }));
   pgrip.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientY: y + 80, pointerId: 1 }));

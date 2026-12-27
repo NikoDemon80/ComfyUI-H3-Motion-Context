@@ -12,7 +12,9 @@ A fine-tune without its own mmproj can usually borrow its base model's.
 
 You can also point Nexus at a server you run yourself (llama-server,
 LM Studio, koboldcpp, anything that speaks the OpenAI chat API). Nexus
-cannot stop that one, so it keeps its memory during renders.
+cannot stop that one, so it keeps its memory during renders. The exception
+is Basalt, which has a command for it: Nexus tells it to unload its model
+before a render, and Basalt loads it again with the next request.
 
 The LLM setup (which program, which server, which models) is kept in this
 computer's Nexus prefs, never in a workflow: opening someone else's
@@ -45,6 +47,10 @@ START_TIMEOUT = 300.0      # seconds a big model may take to load
 CHAT_TIMEOUT = 600.0
 MAX_TOKENS = 3072
 TEMPERATURE = 0.7
+THINK_TOKENS = 12288       # more room when thinking counts toward the answer
+THINK_CONTEXT = 24576      # and the context size that room needs
+THINK_TIMEOUT = 1800.0
+ANSWER_MIN, ANSWER_MAX = 256, 131072
 SEARCH_DEPTH = 3           # folders below models/LLM searched for the program
 CTX_DEFAULT, CTX_MIN, CTX_MAX = 8192, 2048, 131072
 
@@ -251,8 +257,17 @@ def _reader(run):
         pass
 
 
-def _get(url, timeout=3.0):
-    with urllib.request.urlopen(url, timeout=timeout) as r:
+def _sign(req, api_key):
+    """Put the API key on a request. Marked so that it is never passed on
+    when the server sends the request to another address."""
+    if api_key:
+        req.add_unredirected_header("Authorization", "Bearer " + api_key)
+    return req
+
+
+def _get(url, timeout=3.0, api_key=""):
+    req = _sign(urllib.request.Request(url), api_key)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.read()
 
 
@@ -586,6 +601,73 @@ def start(exe, model, mmproj="", ctx=CTX_DEFAULT, gpu_layers="auto",
         time.sleep(0.5)
 
 
+# ---------------------------------------------------------------------------
+# A Basalt server the user runs (github.com/jesdga95/basalt)
+# ---------------------------------------------------------------------------
+
+UNLOAD_WAIT = 10.0         # seconds a request still being finished may take
+
+
+def _own_url(cfg):
+    """The server's address without the /v1 many list it with: chat() adds
+    that itself."""
+    url = re.sub(r"/v1/?$", "", cfg["url"])
+    return url if re.match(r"^https?://", url) else "http://" + url
+
+
+def basalt(cfg):
+    """What Basalt says of itself (its /health), when the user's own server
+    is one and Nexus may unload it, or None. Asks nothing of any other
+    setup."""
+    if not (cfg["own_server"] and cfg.get("url") and cfg.get("own_unload", True)):
+        return None
+    try:
+        status, body = _get(_own_url(cfg).rstrip("/") + "/health", timeout=1.5,
+                            api_key=cfg.get("api_key", ""))
+        told = json.loads(body.decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return told if isinstance(told, dict) and told.get("service") == "basalt" else None
+
+
+def needs_room(cfg):
+    """Whether Basalt is about to load its model, so ComfyUI's should leave
+    the graphics card first."""
+    told = basalt(cfg)
+    return bool(told) and not told.get("loaded") and not told.get("loading")
+
+
+def free_own_server(cfg, wait=UNLOAD_WAIT):
+    """Have the user's Basalt give its memory back. Whether it did. Any
+    other server is left alone. Never raises: a render goes on without."""
+    told = basalt(cfg)
+    if not told or not (told.get("loaded") or told.get("loading")):
+        return False
+    req = _sign(urllib.request.Request(
+        _own_url(cfg).rstrip("/") + "/unload", data=b"{}",
+        headers={"Content-Type": "application/json"}, method="POST"),
+        cfg.get("api_key", ""))
+    t0 = time.time()
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=30.0) as r:
+                said = json.loads(r.read().decode("utf-8")).get("status")
+            if said in ("unloaded", "not loaded"):
+                log.info("[Nexus] Basalt unloaded its model (%.1f s)", time.time() - t0)
+                return True
+            problem = said
+        except urllib.error.HTTPError as e:
+            if e.code == 409 and time.time() - t0 < wait:      # busy with a request
+                time.sleep(0.5)
+                continue
+            problem = {409: "it is busy with a request", 401: "it did not accept the API key",
+                       404: "its controls are on another port (--web-port)"}.get(e.code, "error %s" % e.code)
+        except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
+            problem = e
+        log.warning("[Nexus] Basalt kept its model loaded: %s. The render has less memory.", problem)
+        return False
+
+
 def free_comfy_memory():
     """Move ComfyUI's models off the graphics card so the LLM has it to
     itself. Nexus's model set stays in RAM, so the next render only moves
@@ -627,12 +709,20 @@ def clean_reply(text):
     return text
 
 
+def answer_room(cfg, base, thinking):
+    """How many tokens an answer may take. `base` fits the answer itself;
+    thinking counts toward the same limit, so it gets room of its own. A
+    Longest answer set for the user's own server replaces both."""
+    return cfg.get("max_tokens") or base + (THINK_TOKENS if thinking else 0)
+
+
 SAMPLING = ("top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty")
 
 
 def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
          temperature=TEMPERATURE, model="", timeout=CHAT_TIMEOUT,
-         sampling=None, thinking=False, seed=None, labels=None, timings=None):
+         sampling=None, thinking=False, seed=None, labels=None, timings=None,
+         api_key=""):
     """One request to an OpenAI-style chat server. Returns the reply text.
     timings: a dict to fill with llama-server's own count of the tokens read
     and written and how fast; left empty by servers that don't say.
@@ -670,10 +760,10 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
         body["seed"] = int(seed)
     if model:
         body["model"] = model
-    req = urllib.request.Request(
+    req = _sign(urllib.request.Request(
         url.rstrip("/") + "/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST")
+        headers={"Content-Type": "application/json"}, method="POST"), api_key)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8"))
@@ -688,6 +778,11 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
             raise RuntimeError("This model cannot see pictures. Pick a "
                                "vision file (mmproj) for it, or a model "
                                "that has one.")
+        if e.code in (401, 403):
+            raise RuntimeError(
+                "The server %s (error %s). Set it under Enhancer, My own "
+                "server." % ("did not accept the API key" if api_key else
+                             "asks for an API key", e.code))
         raise RuntimeError("The LLM answered with an error (%s): %s"
                            % (e.code, detail or e.reason))
     except (urllib.error.URLError, OSError) as e:
@@ -706,7 +801,8 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
                      len(thought))
         if data["choices"][0].get("finish_reason") == "length":
             raise CutOff("The LLM's answer was cut off. A bigger context "
-                         "size, or thinking off, may help.")
+                         "size, or thinking off, may help. With your own "
+                         "server, so may a higher Longest answer.")
     except (KeyError, IndexError, TypeError, AttributeError):
         raise RuntimeError("The LLM sent an answer Nexus could not read.")
     reply = clean_reply(reply)
@@ -736,12 +832,19 @@ def config(setup):
         "own_server": p.get("own_server") is True,
         "url": text("url"),
         "exe": text("exe").strip('"'),
-        "model": text("model"),
-        "caption_model": text("caption_model"),
+        # a server of the user's own is asked for the model named under its
+        # address, for everything; the picked files are llama-server's
+        "model": text("own_model" if p.get("own_server") is True else "model"),
+        "caption_model": "" if p.get("own_server") is True else text("caption_model"),
         "mmproj": text("mmproj"),
         "ctx": ctx,
+        # only for a server of the user's own
+        "max_tokens": _num(p.get("max_tokens"), None, ANSWER_MIN, ANSWER_MAX)
+        if p.get("own_server") is True else None,
+        "api_key": text("api_key") if p.get("own_server") is True else "",
         "gpu_layers": gpu_layers_arg(p.get("gpu_layers", "auto")),
         "free_comfy": p.get("free_comfy", True) is not False,
+        "own_unload": p.get("own_unload", True) is not False,
         "thinking": p.get("thinking") is True,
         "temperature": _num(p.get("temperature"), TEMPERATURE, 0.0, 2.0),
         "flags": str(p.get("flags") or "").strip()[:FLAGS_MAX],
@@ -776,10 +879,9 @@ def server_url(cfg, for_caption=False, on_wait=None):
         if not cfg["url"]:
             raise RuntimeError("Type your server's address under Enhancer, "
                                "for example http://127.0.0.1:8080.")
-        url = cfg["url"]
-        if not re.match(r"^https?://", url):
-            url = "http://" + url
-        return url
+        if needs_room(cfg):
+            free_comfy_memory()
+        return _own_url(cfg)
     exe = find_server(cfg["exe"])
     if not exe:
         if cfg["exe"]:

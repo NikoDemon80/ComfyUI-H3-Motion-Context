@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 _PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAILS = []
 CALLS = []
+QUALITY = []       # the CRF of every clip video written
 
 
 def check(name, ok, detail=""):
@@ -295,7 +296,8 @@ def wire(P, M, R):
     P.call_node = call_node
     P.first = lambda name, **kw: call_node(name, **kw)[0]
 
-    def video_file(images, audio, path):
+    def video_file(images, audio, path, crf=None):
+        QUALITY.append(crf)
         CALLS.append(("video", path, images.shape[0]))
         Path(path).write_bytes(b"video")
         return "libx264"
@@ -757,6 +759,44 @@ def publication_checks(P):
           not join.exists() and P.view.list_takes(chain, 2)["takes"][0]["has_join"])
 
 
+def sampling_checks(P):
+    """ComfyUI's samplers and schedulers, with the ones other packs add."""
+    reg = P.reg
+    # a real ComfyUI may be importable here: keep it out for this one
+    real = sys.modules.get("comfy.samplers")
+    sys.modules["comfy.samplers"] = None
+    try:
+        check("lists outside ComfyUI: ours", reg.sampling_lists() == (list(reg.SAMPLERS), list(reg.SCHEDULERS)))
+    finally:
+        if real is None:
+            del sys.modules["comfy.samplers"]
+        else:
+            sys.modules["comfy.samplers"] = real
+    comfy, cs = types.ModuleType("comfy"), types.ModuleType("comfy.samplers")
+    comfy.samplers = cs
+    cs.SAMPLER_NAMES = ["euler", "heun", "res_multistep", "res_2m"]
+    cs.SCHEDULER_NAMES = ["simple", "beta", "kl_optimal"]
+    with patch.dict(sys.modules, {"comfy": comfy, "comfy.samplers": cs}):
+        check("ours first, then the rest", reg.sampling_lists() == (
+            ["res_multistep", "euler", "heun", "res_2m"], ["simple", "beta", "kl_optimal"]), reg.sampling_lists())
+        why = reg.sampling_problem("euler", "beta57")
+        check("missing scheduler named", "scheduler beta57" in why, why)
+        cs.SCHEDULER_NAMES.append("beta57")
+        check("one a pack adds later is there", not reg.sampling_problem("res_2m", "beta57")
+              and "beta57" in reg.sampling_lists()[1])
+
+        def stops(**kw):
+            try:
+                P.check_sampling(P.settings(base(**kw)))
+            except ValueError as e:
+                return str(e)
+            return ""
+        check("a run stops on a missing one", "bong_tangent" in stops(scheduler="bong_tangent")
+              and "sampler res_9" in stops(sampler_name="res_9"))
+        check("custom sigmas need no scheduler", not stops(
+            scheduler="bong_tangent", custom_sigmas=True, sigmas="1, 0.5, 0"))
+
+
 def sigma_checks(P, make):
     """The custom sigmas list, in place of the steps and the scheduler."""
     read = P.reg.read_sigmas
@@ -1087,7 +1127,7 @@ def song_checks(P, make):
     rows = []
     sounds = []
 
-    def video(images, audio, path, kbps=0):
+    def video(images, audio, path, kbps=0, crf=0):
         CALLS.append(("video", audio["waveform"], kbps))
         Path(path).write_bytes(b"video")
 
@@ -1177,6 +1217,10 @@ def lowres_refine_checks(P):
     s = P.settings({"lr_refine_steps": 99, "lr_start_noise": 1})
     check("low-res refine settings are pulled back into range",
           s["lr_refine_steps"] == 20 and s["lr_start_noise"] == 5.0, str(s))
+    check("low-res quality: 16, or what's set, in range", s["lr_crf"] == 16
+          and P.settings({"lr_crf": 11})["lr_crf"] == 11 and P.settings({"lr_crf": 99})["lr_crf"] == 51)
+    P.make_clip(base(lr_crf=11, crf=30))
+    check("low-res quality reaches the clip's video, not the upscale's", QUALITY[-1] == 11, QUALITY[-1])
     del CALLS[:]
     stages = []
     P.make_clip(base(lr_refine=True, lr_start_noise=55, lr_refine_steps=3),
@@ -1361,6 +1405,7 @@ def main(output):
     refs_checks(R)
     wire(P, M, R)
     settings_checks(P)
+    sampling_checks(P)
     key_checks(P, M)
     adapter_checks(P)
     run_checks(P, R)

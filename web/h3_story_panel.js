@@ -199,7 +199,7 @@ const viewUrl = (name, type = "input") => {
 };
 
 export async function post(path, body) {
-  const r = await api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const r = await api.fetchApi(path, { timeoutMs: null, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   let d = {};
   try { d = await r.json(); } catch { /* not JSON */ }
   if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { status: r.status });
@@ -242,6 +242,73 @@ function listen() {
     look = setTimeout(() => { for (const p of PANELS) p.changed(); }, 500);
   });
   for (const ev of ["execution_success", "execution_error", "execution_interrupted"]) api.addEventListener(ev, reloadAll);
+}
+
+// The handle along the bottom of a text box: drag it to make the box taller
+// or shorter. At the bottom of the column it stays put and the column moves
+// up under it, so the box goes on growing; at the top the same backwards.
+// done(height) is called when it's let go.
+const EDGE = 32;                 // how near the column's edge that starts, in px
+export function dragTaller(grip, ta, root, done) {
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    grip.setPointerCapture(e.pointerId); grip.classList.add("drag");
+    const scale = root.getBoundingClientRect().height / (root.offsetHeight || 1) || 1;
+    let col = ta.parentElement;
+    while (col && !/auto|scroll/.test(getComputedStyle(col).overflowY)) col = col.parentElement;
+    const anchor = col?.style.overflowAnchor;
+    if (col) col.style.overflowAnchor = "none";     // the browser must not scroll by itself as the box grows
+    const y0 = e.clientY, h0 = ta.offsetHeight, g0 = grip.getBoundingClientRect().top;
+    let y = y0, extra = 0, frame = 0, last = 0;
+    const edges = () => {
+      const r = col.getBoundingClientRect(), m = EDGE * scale;
+      return [Math.max(r.top, 0) + m, Math.min(r.bottom, innerHeight) - m];
+    };
+    // how far the pointer is past an edge: + below, - above, 0 between them
+    const past = () => {
+      if (!col) return 0;
+      const [top, bottom] = edges();
+      return y > bottom && y > y0 + 2 ? y - bottom : y < top && y < y0 - 2 ? y - top : 0;
+    };
+    const size = () => {
+      let at = y;
+      if (col) { const [top, bottom] = edges(); at = Math.min(Math.max(bottom, y0), Math.max(Math.min(top, y0), y)); }
+      const want = h0 + (at - y0) / scale + extra, h = Math.round(Math.min(1600, Math.max(40, want)));
+      extra += h - Math.round(want);                 // at a limit nothing piles up
+      ta.style.height = `${h}px`;
+      return at;
+    };
+    const slide = (now) => {
+      frame = 0;
+      const over = past();
+      if (!over) return;
+      // faster the further past the edge
+      const step = Math.sign(over) * Math.min(1200, 120 + Math.abs(over) / scale * 14) * Math.min(50, now - (last || now - 16)) / 1000;
+      last = now;
+      extra += step;
+      const at = size();
+      // where the handle is, not how far the box grew: with display scaling
+      // the browser rounds each scroll, and that would add up
+      col.scrollTop += (grip.getBoundingClientRect().top - g0 - (at - y0)) / scale;
+      frame = requestAnimationFrame(slide);
+    };
+    const move = (ev) => {
+      y = ev.clientY;
+      size();
+      if (!frame && past()) { last = 0; frame = requestAnimationFrame(slide); }
+    };
+    const up = () => {
+      cancelAnimationFrame(frame);
+      grip.removeEventListener("pointermove", move);
+      for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) grip.removeEventListener(ev, up);
+      grip.classList.remove("drag");
+      if (col) col.style.overflowAnchor = anchor;
+      done(ta.offsetHeight);
+    };
+    grip.addEventListener("pointermove", move);
+    // a cancelled pointer (touch, pen, the window losing it) ends the drag too
+    for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(ev, up);
+  });
 }
 
 export function createStoryPanel(host) {
@@ -342,21 +409,7 @@ export function createStoryPanel(host) {
     grip.title = "Drag to make the box taller or shorter. Double-click to put it back.";
     wrap.appendChild(grip);
     if (key && sizes[key]) ta.style.height = `${sizes[key]}px`;
-    grip.addEventListener("pointerdown", (e) => {
-      e.preventDefault(); e.stopPropagation();
-      grip.setPointerCapture(e.pointerId); grip.classList.add("drag");
-      const y0 = e.clientY, h0 = ta.offsetHeight;
-      const scale = root.getBoundingClientRect().height / (root.offsetHeight || 1) || 1;
-      const move = (ev) => { ta.style.height = `${Math.round(Math.min(1600, Math.max(40, h0 + (ev.clientY - y0) / scale)))}px`; };
-      const up = () => {
-        grip.removeEventListener("pointermove", move);
-        for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) grip.removeEventListener(ev, up);
-        grip.classList.remove("drag");
-        if (key) sizes[key] = ta.offsetHeight;
-      };
-      grip.addEventListener("pointermove", move);
-      for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(ev, up);
-    });
+    dragTaller(grip, ta, root, (h) => { if (key) sizes[key] = h; });
     grip.addEventListener("dblclick", (e) => { e.stopPropagation(); ta.style.height = ""; if (key) delete sizes[key]; });
   });
   const status = (msg, err = false) => { const el = $("[data-status]"); el.textContent = msg || ""; el.classList.toggle("err", !!err); };
@@ -671,7 +724,7 @@ export function createStoryPanel(host) {
         const body = new FormData();
         body.append("image", f, f.name);
         try {
-          const r = await api.fetchApi("/upload/image", { method: "POST", body });
+          const r = await api.fetchApi("/upload/image", { timeoutMs: null, method: "POST", body });
           const d = await r.json();
           if (!r.ok || !d.name) throw new Error(d.error || `HTTP ${r.status}`);
           st.extra_refs = [...extra, d.subfolder ? `${d.subfolder}/${d.name}` : d.name].slice(0, 9);
@@ -740,7 +793,7 @@ export function createStoryPanel(host) {
   let dropLook = null;
   const loadLlm = async () => {
     try {
-      const [p, f] = await Promise.all([api.fetchApi(`${NEXUS}/prefs`).then((r) => r.json()), api.fetchApi(`${NEXUS}/llm`).then((r) => r.json())]);
+      const [p, f] = await Promise.all([api.fetchApi(`${NEXUS}/prefs`, { timeoutMs: null }).then((r) => r.json()), api.fetchApi(`${NEXUS}/llm`, { timeoutMs: null }).then((r) => r.json())]);
       llmPrefs = p.llm || {};
       llmFiles = { models: f.models || [], mmproj: f.mmproj || [] };
       wearLook({ look: p.look || "obsidian", themes: p.themes || [] });

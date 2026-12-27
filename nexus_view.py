@@ -36,9 +36,10 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 import threading
 import time
+
+from . import work_dirs
 
 log = logging.getLogger("h3_motion_context")
 
@@ -294,7 +295,7 @@ class _TakeChange:
     def __enter__(self):
         try:
             self.mkdir(self.folder)
-            self.work = tempfile.mkdtemp(prefix=".take_backup_", dir=self.folder)
+            self.work = work_dirs.make(self.folder, ".take_backup_")
         except BaseException:
             self.remove_empty_dirs()
             raise
@@ -1378,8 +1379,8 @@ def chain_movie(chain, use_audio=True, gpu=True):
     chain was made over in one unbroken piece."""
     import folder_paths
     from . import nexus_song as tracks
-    with tempfile.TemporaryDirectory(prefix="nexus_movie_",
-                                     dir=folder_paths.get_temp_directory()) as work:
+    with work_dirs.folder(folder_paths.get_temp_directory(),
+                          "nexus_movie_") as work:
         with _LOCK:
             paths, joins = _movie_snapshot(chain, work, use_audio)
             rows = tracks.report(_clean(chain)) if use_audio else []

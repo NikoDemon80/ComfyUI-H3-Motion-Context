@@ -107,15 +107,26 @@ export const HELP = [
     ],
   },
   {
+    id: "loras", title: "LoRAs",
+    keys: "lora loras search find pick strength trigger words",
+    points: [
+      "Click a LoRA's name and type any part of it, or of its folder, to find it. Words can be in any order.",
+      "Arrow keys and Enter pick from the list. Clicking the name again closes it.",
+    ],
+  },
+  {
     id: "enhancer", title: "The enhancer",
-    keys: "enhancer enhance llm llama llama.cpp llama-server gguf model setup install own server lm studio koboldcpp",
+    keys: "enhancer enhance llm llama llama.cpp llama-server gguf model setup install own server lm studio koboldcpp basalt",
     points: [
       "Download llama.cpp for your card from the Releases page on github.com/ggml-org/llama.cpp. For NVIDIA, take the CUDA 12 zip and its CUDA 12.4 DLLs.",
       "Unzip both into one folder inside models/LLM. Nexus finds llama-server there by itself.",
       "Put GGUF models in models/LLM and pick one as the Enhancer model.",
       "Press Enhance on the Prompt tab. The first press loads the LLM, which can take a minute.",
+      "Thinking lets the LLM think before Enhance and every Story step. It's slower and uses more memory, so start with it off.",
       "The LLM unloads by itself before every render, so it never takes memory the video model needs.",
-      "My own server works with any server that speaks the OpenAI chat API. Nexus cannot unload that one.",
+      "My own server works with any server that speaks the OpenAI chat API. Nexus unloads Basalt before a render, and no other.",
+      "If your server asks for an API key, type it under its address. It stays on this computer and is only sent to that address. Online services also need the Model name.",
+      "Answers cut off on your own server? Raise Longest answer under its address.",
     ],
   },
   {
