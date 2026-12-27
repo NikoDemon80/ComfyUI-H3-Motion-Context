@@ -371,6 +371,19 @@ async function test(app, api) {
     "Claude is the one picked");
   check(!b.field("[data-lf=url]") && b.field("[data-lkey]") && b.field("[data-lf=own_model]").placeholder === "claude-opus-5-6",
     "Claude asks for a key and a model, not an address");
+  // Claude Code: the other way to ask Claude, with no key and no answer length
+  check(b.field("[data-claudevia='key']").classList.contains("on"), "Claude starts with an API key");
+  b.field("[data-claudevia='cli']").click();
+  await new Promise((r) => setTimeout(r, 400));
+  check(lastLLM().own_server === true && lastLLM().url === "claude-code://this-computer", "Claude Code sets its own address");
+  check(b.field("[data-llmown='claude']").classList.contains("on") && b.field("[data-claudevia='cli']").classList.contains("on")
+    && !b.field("[data-lkey]") && !b.field("[data-ln=max_tokens]") && !b.field("[data-lf=url]")
+    && b.field("[data-lf=own_model]").placeholder === "Claude Code's own", "Claude Code asks for a model at most");
+  b.field("[data-claudevia='key']").click();
+  await new Promise((r) => setTimeout(r, 400));
+  check(lastLLM().url === "https://api.anthropic.com" && !!b.field("[data-lkey]"), "back to the API key");
+  b.field("[data-claudevia='cli']").click();
+  await new Promise((r) => setTimeout(r, 400));
   b.field("[data-llmown='1']").click();
   await new Promise((r) => setTimeout(r, 400));
   check(lastLLM().own_server === true && lastLLM().url === "" && b.field("[data-lf=url]").value === "",

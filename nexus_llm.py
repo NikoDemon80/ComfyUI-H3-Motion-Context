@@ -18,13 +18,17 @@ before a render, and Basalt loads it again with the next request.
 
 Claude is one more server of your own: with https://api.anthropic.com as
 the address, requests go through Anthropic's Python package instead of the
-OpenAI chat API (nexus_claude.py).
+OpenAI chat API (nexus_claude.py). Claude Code is another: with
+nexus_claude_code.ADDRESS as the address, each request runs the claude
+program installed on this computer, with its own sign-in
+(nexus_claude_code.py).
 
 The LLM setup (which program, which server, which models) is kept in this
 computer's Nexus prefs, never in a workflow: opening someone else's
 workflow can never make Nexus run a program or call an address. The only
-program Nexus runs is one called llama-server, and never one sitting in a
-folder that files can be uploaded into.
+programs Nexus runs are one called llama-server and, when Claude Code is
+picked there, one called claude, and never one sitting in a folder that
+files can be uploaded into.
 
 Standard library only: no torch, no extra packages. (Claude's package is
 imported by nexus_claude.py, and only when Claude is asked.)
@@ -50,6 +54,7 @@ import urllib.parse
 import urllib.request
 
 from . import nexus_claude as claude
+from . import nexus_claude_code as claude_code
 from .safe_paths import is_network, tidy
 
 log = logging.getLogger("h3_motion_context")
@@ -820,7 +825,7 @@ def basalt(cfg):
     setup."""
     if not (cfg["own_server"] and cfg.get("url") and cfg.get("own_unload", True)):
         return None
-    if claude.is_claude(cfg["url"]):
+    if claude.is_claude(cfg["url"]) or claude_code.is_cli(cfg["url"]):
         return None
     try:
         status, body = _get(_own_url(cfg).rstrip("/") + "/health", timeout=1.5,
@@ -951,7 +956,17 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
     one text per picture, sent right before it (for pictures in order).
 
     Claude's address is asked through Anthropic's own package instead
-    (nexus_claude.chat): the sampling settings and the seed are not sent."""
+    (nexus_claude.chat): the sampling settings and the seed are not sent.
+    Claude Code's address runs the claude program on this computer
+    (nexus_claude_code.chat), which takes no key and no answer length."""
+    if claude_code.is_cli(url):
+        reply = clean_reply(claude_code.chat(
+            system, user, images=images, labels=labels, model=model,
+            timeout=timeout, thinking=thinking, timings=timings,
+            cut_off=CutOff, off_limits=_upload_dirs()))
+        if not reply:
+            raise RuntimeError("Claude Code sent back an empty answer.")
+        return reply
     if claude.is_claude(url):
         reply = clean_reply(claude.chat(
             system, user, images=images, labels=labels, max_tokens=max_tokens,
@@ -1115,6 +1130,9 @@ def server_url(cfg, for_caption=False, on_wait=None):
         if not cfg["url"]:
             raise RuntimeError("Type your server's address under Enhancer, "
                                "for example http://127.0.0.1:8080.")
+        if claude_code.is_cli(cfg["url"]):
+            # not a web address: the claude program is run for each request
+            return claude_code.ADDRESS
         try:
             url = _own_url(cfg)
         except ValueError as e:

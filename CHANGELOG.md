@@ -19,6 +19,14 @@ layout. Each entry below says which of the two it works with.
   so nothing changes for anyone who doesn't use it. See Which LLM in the
   README.
 
+- **Claude through Claude Code.** Under Enhancer, Claude now has two ways
+  in: With an API key, as above, or With Claude Code. The second runs the
+  `claude` program installed on the computer ComfyUI runs on, once for each
+  request (`claude -p`), with the sign-in it already has there: no key, and
+  no extra Python package. It is run with no tools, without your Claude
+  Code customizations and from an empty folder, so it only writes text. See
+  Which LLM in the README.
+
 - **Thinking off now works with Ollama.** As a server of your own, Ollama
   ignored the switch and thought before every answer, which made Enhance
   and Story several times slower and could cut answers off. Nexus now

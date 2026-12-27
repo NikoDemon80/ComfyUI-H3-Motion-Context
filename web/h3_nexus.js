@@ -611,6 +611,11 @@ const LLM_DEFAULTS = { own_server: false, url: "", own_model: "", exe: "", model
 // package (nexus_claude.py). An empty model name means CLAUDE_MODEL there.
 const CLAUDE_URL = "https://api.anthropic.com", CLAUDE_MODEL = "claude-opus-5-6";
 const isClaude = (url) => /^(https:\/\/)?api\.anthropic\.com(:443)?(\/v1)?\/?$/i.test(String(url || "").trim());
+// Claude Code is one more, at an address that is not a web address: the
+// claude program on the computer ComfyUI runs on is run for each request,
+// with its own sign-in (nexus_claude_code.py).
+const CLAUDE_CODE_URL = "claude-code://this-computer";
+const isClaudeCode = (url) => /^claude-code:/i.test(String(url || "").trim());
 let PREFS = { look: "obsidian", font_px: 13, font_px_full: 11, llm: { ...LLM_DEFAULTS } };
 let PREFS_LOADED = false;
 let PREFS_LOADING = null;
@@ -3246,7 +3251,7 @@ app.registerExtension({
         { key: "video", side: "right", label: "Video", keys: "video codec h.264 h.265 hevc prores crf low-res quality encode speed keep frames",
           sum: () => `${st.codec}${st.codec !== "ProRes" ? ` · CRF ${st.crf}` : ""}`, body: videoBody },
         { key: "enhancer", label: "Enhancer", keys: "enhancer llm llama llama.cpp server gguf mmproj vision describe caption system prompt context gpu layers",
-          sum: () => LC().own_server ? (isClaude(LC().url) ? "Claude" : "your server") : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
+          sum: () => LC().own_server ? (isClaudeCode(LC().url) ? "Claude Code" : isClaude(LC().url) ? "Claude" : "your server") : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
         { key: "look", label: "Appearance", keys: "appearance look theme color colour obsidian console mint chocolate cyber text size font",
           sum: () => `${(LOOKS.find((l) => l.id === PREFS.look) || LOOKS[0]).label} · ${fontNow()} px`, body: lookBody },
         { key: "help", label: "Help", keys: "help guide how " + HELP.map((t) => `${t.title} ${t.keys} ${t.points.join(" ")}`).join(" "),
@@ -4442,13 +4447,20 @@ app.registerExtension({
       const enhBody = () => {
         const L = LLM || {};
         const C = LC();
-        const own = !!C.own_server, cl = own && isClaude(C.url);
+        const own = !!C.own_server, cc = own && isClaudeCode(C.url), cl = cc || (own && isClaude(C.url));
         const run = L.running;
         const models = L.models || [], projs = L.mmproj || [];
         return `
           <div class="nx-seg full">${[["0", "Nexus runs llama-server"], ["1", "My own server"], ["claude", "Claude"]].map(([v, l]) =>
             `<button data-llmown="${v}" class="${(cl ? "claude" : own ? "1" : "0") === v ? "on" : ""}">${l}</button>`).join("")}</div>
           ${cl ? `
+            <div class="nx-seg full" title="How Claude is asked: with an Anthropic API key, or through Claude Code installed on the computer ComfyUI runs on, with the sign-in it has there.">${[["key", "With an API key"], ["cli", "With Claude Code"]].map(([v, l]) =>
+              `<button data-claudevia="${v}" class="${(cc ? "cli" : "key") === v ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}
+          ${cc ? `
+            <div class="nx-field" title="Which Claude model to use: a short name like opus or sonnet, or a full one like ${CLAUDE_MODEL}. Empty: the model Claude Code is set to use."><span class="nx-lbl">Model name</span>
+              <input class="nx-in" data-lf="own_model" value="${esc(C.own_model || "")}" placeholder="Claude Code's own" spellcheck="false"/></div>
+            <span class="nx-note">Nexus runs the claude program on the computer ComfyUI runs on, once for each request, with the sign-in it has there. Install Claude Code on that computer and run claude once to sign in. It is run without tools, so it only writes text, and it can describe pictures. It takes no memory here, so nothing is unloaded for it or before renders. Temperature, the other sampling settings, the seed and the longest answer are not used.</span>`
+          : cl ? `
             <div class="nx-field" title="Your Anthropic API key. Kept on this computer, sent only to api.anthropic.com, and never in a workflow. Empty: ANTHROPIC_API_KEY on the computer ComfyUI runs on is used."><span class="nx-lbl">Anthropic API key</span>
               <div class="nx-row"><input class="nx-in" type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${C.api_key_set ? "Saved. Type a new one to replace it" : "Empty: ANTHROPIC_API_KEY is used"}"/>
               ${C.api_key_set ? `<button class="nx-btn sm" data-lkeydel>Remove</button>` : ""}</div></div>
@@ -4488,7 +4500,7 @@ app.registerExtension({
               ? "ComfyUI's models are unloaded before the LLM loads. The next render loads them again."
               : "Off: the LLM loads beside whatever ComfyUI has loaded")}`)}`}
           ${cl ? sw('data-lpt="thinking"', C.thinking === true, "Think harder", C.thinking === true
-            ? "Claude works at high effort on Enhance and every Story step. Slower, and it costs more."
+            ? `Claude works at high effort on Enhance and every Story step. Slower, and it ${cc ? "uses more of your Claude plan" : "costs more"}.`
             : "Off: medium effort. Claude always thinks before it answers.")
           : sw('data-lpt="thinking"', C.thinking === true, "Thinking", C.thinking === true
             ? "The LLM thinks before Enhance and every Story step. Slower, and it uses more memory."
@@ -4509,10 +4521,16 @@ app.registerExtension({
           e.stopPropagation();
           // Claude is your own server at Anthropic's address: picking it sets
           // the address, and going back to your own server clears it
-          const v = b.dataset.llmown, was = isClaude(LC().url);
+          const v = b.dataset.llmown, was = isClaude(LC().url) || isClaudeCode(LC().url);
           setLLM("own_server", v !== "0");
           if (v === "claude" && !was) setLLM("url", CLAUDE_URL);
           if (v === "1" && was) setLLM("url", "");
+          renderRail(); renderEnh(); renderRefs();
+        });
+        // the two ways to ask Claude are two addresses
+        $$("[data-claudevia]").forEach((b) => b.onclick = (e) => {
+          e.stopPropagation();
+          setLLM("url", b.dataset.claudevia === "cli" ? CLAUDE_CODE_URL : CLAUDE_URL);
           renderRail(); renderEnh(); renderRefs();
         });
         $$("[data-lf]").forEach((el) => {

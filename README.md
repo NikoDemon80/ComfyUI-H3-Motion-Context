@@ -1289,6 +1289,32 @@ ComfyUI's Python, once: `pip install anthropic`, then restart ComfyUI.
   If it is still declined, Nexus says so, and that prompt needs another
   LLM.
 
+**Claude through Claude Code, without a key.** If
+[Claude Code](https://claude.com/claude-code) is installed and signed in on
+the computer ComfyUI runs on, pick Claude and then With Claude Code. Nexus
+then runs that computer's `claude` program once for each request
+(`claude -p`) and reads the answer, so the request is made with the sign-in
+Claude Code already has: Nexus is given no key and keeps none, and no extra
+Python package is needed.
+
+- Set it up on the computer ComfyUI runs on, which may not be the one your
+  browser is on: install Claude Code there and run `claude` once to sign
+  in. If ComfyUI was already running, restart it so it finds the program.
+- The program is run with no tools, so it can only write text: it cannot
+  read or change files or run commands. It gets Nexus's system prompt in
+  place of its own, none of your Claude Code customizations (CLAUDE.md,
+  hooks, plugins, MCP servers, skills), an empty folder to work in, and it
+  keeps no record of the conversation.
+- Only a program called `claude` is run, found on the PATH or where Claude
+  Code's installers put it, and never one in ComfyUI's input, output, temp
+  or user folders.
+- Model name takes a short name (`opus`, `sonnet`) or a full one. Left
+  empty, the model Claude Code is set to use answers.
+- Think harder works as above. Temperature, the other sampling boxes,
+  Story's seed and Longest answer are not used.
+- Requests count against the usage of the account Claude Code is signed in
+  with. Check that your plan's terms allow using it this way.
+
 An empty Temperature uses 0.7. Any other sampling box left empty sends
 nothing, so llama-server uses its general value, not one tuned for your
 model. Qwen's own settings for Qwen4 35B A3B, which the panel's LLM section
