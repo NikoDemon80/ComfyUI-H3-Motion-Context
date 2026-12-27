@@ -8,6 +8,17 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## Unreleased
+
+- **Claude as the LLM.** Under Enhancer, next to llama-server and My own
+  server, pick Claude: an Anthropic API key and a model name (empty:
+  `claude-opus-5-6`) are all it needs. Enhance, Describe and every Story
+  step then run at Anthropic, with nothing loaded on your computer and
+  nothing to unload before a render. It needs Anthropic's Python package
+  (`pip install anthropic`), which is only imported when Claude is asked,
+  so nothing changes for anyone who doesn't use it. See Which LLM in the
+  README.
+
 ## 1.1.0 - 2026-12-27
 
 Works with the same ComfyUI versions as 1.0.0.

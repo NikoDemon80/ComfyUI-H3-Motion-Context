@@ -607,6 +607,10 @@ async function loadRoom() {
 const LLM_DEFAULTS = { own_server: false, url: "", own_model: "", exe: "", model: "", caption_model: "", mmproj: "",
                        ctx: 8192, gpu_layers: "auto", free_comfy: true, own_unload: true, thinking: false, flags: "",
                        max_tokens: null, api_key_set: false };
+// Claude is a server of your own at this address, asked through Anthropic's
+// package (nexus_claude.py). An empty model name means CLAUDE_MODEL there.
+const CLAUDE_URL = "https://api.anthropic.com", CLAUDE_MODEL = "claude-opus-5-6";
+const isClaude = (url) => /^(https:\/\/)?api\.anthropic\.com(:443)?(\/v1)?\/?$/i.test(String(url || "").trim());
 let PREFS = { look: "obsidian", font_px: 13, font_px_full: 11, llm: { ...LLM_DEFAULTS } };
 let PREFS_LOADED = false;
 let PREFS_LOADING = null;
@@ -3242,7 +3246,7 @@ app.registerExtension({
         { key: "video", side: "right", label: "Video", keys: "video codec h.264 h.265 hevc prores crf low-res quality encode speed keep frames",
           sum: () => `${st.codec}${st.codec !== "ProRes" ? ` · CRF ${st.crf}` : ""}`, body: videoBody },
         { key: "enhancer", label: "Enhancer", keys: "enhancer llm llama llama.cpp server gguf mmproj vision describe caption system prompt context gpu layers",
-          sum: () => LC().own_server ? "your server" : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
+          sum: () => LC().own_server ? (isClaude(LC().url) ? "Claude" : "your server") : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
         { key: "look", label: "Appearance", keys: "appearance look theme color colour obsidian console mint chocolate cyber text size font",
           sum: () => `${(LOOKS.find((l) => l.id === PREFS.look) || LOOKS[0]).label} · ${fontNow()} px`, body: lookBody },
         { key: "help", label: "Help", keys: "help guide how " + HELP.map((t) => `${t.title} ${t.keys} ${t.points.join(" ")}`).join(" "),
@@ -4438,13 +4442,22 @@ app.registerExtension({
       const enhBody = () => {
         const L = LLM || {};
         const C = LC();
-        const own = !!C.own_server;
+        const own = !!C.own_server, cl = own && isClaude(C.url);
         const run = L.running;
         const models = L.models || [], projs = L.mmproj || [];
         return `
-          <div class="nx-seg full">${[["0", "Nexus runs llama-server"], ["1", "My own server"]].map(([v, l]) =>
-            `<button data-llmown="${v}" class="${(own ? "1" : "0") === v ? "on" : ""}">${l}</button>`).join("")}</div>
-          ${own ? `
+          <div class="nx-seg full">${[["0", "Nexus runs llama-server"], ["1", "My own server"], ["claude", "Claude"]].map(([v, l]) =>
+            `<button data-llmown="${v}" class="${(cl ? "claude" : own ? "1" : "0") === v ? "on" : ""}">${l}</button>`).join("")}</div>
+          ${cl ? `
+            <div class="nx-field" title="Your Anthropic API key. Kept on this computer, sent only to api.anthropic.com, and never in a workflow. Empty: ANTHROPIC_API_KEY on the computer ComfyUI runs on is used."><span class="nx-lbl">Anthropic API key</span>
+              <div class="nx-row"><input class="nx-in" type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${C.api_key_set ? "Saved. Type a new one to replace it" : "Empty: ANTHROPIC_API_KEY is used"}"/>
+              ${C.api_key_set ? `<button class="nx-btn sm" data-lkeydel>Remove</button>` : ""}</div></div>
+            <div class="nx-field" title="Which Claude model to use, by its API name. Empty: ${CLAUDE_MODEL}."><span class="nx-lbl">Model name</span>
+              <input class="nx-in" data-lf="own_model" value="${esc(C.own_model || "")}" placeholder="${CLAUDE_MODEL}" spellcheck="false"/></div>
+            <div class="nx-field" title="The most tokens Claude may write in one answer, its thinking included. Empty or below 16000: 16000. Raise it if answers get cut off."><span class="nx-lbl">Longest answer (tokens)</span>
+              <input class="nx-in num" type="number" data-ln="max_tokens" value="${esc(C.max_tokens ?? "")}" min="256" max="131072" step="256" placeholder="Auto"/></div>
+            <span class="nx-note">Claude runs at Anthropic and is billed to your Anthropic account. It takes no memory here, so nothing is unloaded for it or before renders, and it can describe pictures. It needs Anthropic's package in ComfyUI's Python: pip install anthropic. Temperature, the other sampling settings and the seed are not used.</span>`
+          : own ? `
             <div class="nx-field" title="Any server that speaks the OpenAI chat API: llama-server, LM Studio, koboldcpp, Basalt."><span class="nx-lbl">Server address</span>
               <input class="nx-in" data-lf="url" value="${esc(C.url || "")}" placeholder="http://127.0.0.1:8080" spellcheck="false"/></div>
             <div class="nx-field" title="Only for a server that asks for one. Kept on this computer, sent only to the address above, and never in a workflow."><span class="nx-lbl">API key</span>
@@ -4474,7 +4487,10 @@ app.registerExtension({
             ${sw('data-lpt="free_comfy"', C.free_comfy !== false, "Make room first", C.free_comfy !== false
               ? "ComfyUI's models are unloaded before the LLM loads. The next render loads them again."
               : "Off: the LLM loads beside whatever ComfyUI has loaded")}`)}`}
-          ${sw('data-lpt="thinking"', C.thinking === true, "Thinking", C.thinking === true
+          ${cl ? sw('data-lpt="thinking"', C.thinking === true, "Think harder", C.thinking === true
+            ? "Claude works at high effort on Enhance and every Story step. Slower, and it costs more."
+            : "Off: medium effort. Claude always thinks before it answers.")
+          : sw('data-lpt="thinking"', C.thinking === true, "Thinking", C.thinking === true
             ? "The LLM thinks before Enhance and every Story step. Slower, and it uses more memory."
             : "Off: it answers straight away, which is faster")}
           ${sw('data-lt="llm_auto_describe"', st.llm_auto_describe !== false, "Describe before enhancing", st.llm_auto_describe !== false
@@ -4490,7 +4506,14 @@ app.registerExtension({
       const bindLLM = () => {
         const $$ = (sel) => scope.querySelectorAll(sel);
         $$("[data-llmown]").forEach((b) => b.onclick = (e) => {
-          e.stopPropagation(); setLLM("own_server", b.dataset.llmown === "1"); renderRail(); renderEnh(); renderRefs();
+          e.stopPropagation();
+          // Claude is your own server at Anthropic's address: picking it sets
+          // the address, and going back to your own server clears it
+          const v = b.dataset.llmown, was = isClaude(LC().url);
+          setLLM("own_server", v !== "0");
+          if (v === "claude" && !was) setLLM("url", CLAUDE_URL);
+          if (v === "1" && was) setLLM("url", "");
+          renderRail(); renderEnh(); renderRefs();
         });
         $$("[data-lf]").forEach((el) => {
           stop(el);

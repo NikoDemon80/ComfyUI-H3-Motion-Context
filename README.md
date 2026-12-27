@@ -1258,6 +1258,29 @@ Three boxes under the address are for any server of your own:
   with a model that always thinks, and keep it below the server's context
   size.
 
+**Claude instead of a local model.** In Nexus's Enhancer section pick
+Claude. It asks for an Anthropic API key and, if you want another one than
+`claude-opus-5-6`, a model name. Claude runs at Anthropic and is billed to
+your Anthropic account: nothing loads on your computer, so no memory is
+freed for it and nothing is unloaded before a render, and it can see
+pictures without a vision file. It needs Anthropic's Python package in
+ComfyUI's Python, once: `pip install anthropic`, then restart ComfyUI.
+
+- The key is saved like any other server's key: on this computer, only
+  ever sent to `api.anthropic.com`, never shown again and never put in a
+  workflow. Left empty, `ANTHROPIC_API_KEY` on the computer ComfyUI runs on
+  is used.
+- Claude always thinks before it answers. The Thinking switch becomes
+  Think harder: off is medium effort, on is high.
+- Temperature, the other sampling boxes and Story's seed are not sent,
+  because current Claude models refuse them.
+- An answer gets room for at least 16000 tokens, thinking included. Longest
+  answer raises that.
+- Claude can decline to write a prompt. Where Anthropic offers it, the
+  request is first retried on the model Anthropic recommends for that case.
+  If it is still declined, Nexus says so, and that prompt needs another
+  LLM.
+
 An empty Temperature uses 0.7. Any other sampling box left empty sends
 nothing, so llama-server uses its general value, not one tuned for your
 model. Qwen's own settings for Qwen4 35B A3B, which the panel's LLM section

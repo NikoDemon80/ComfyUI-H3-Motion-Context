@@ -16,13 +16,18 @@ cannot stop that one, so it keeps its memory during renders. The exception
 is Basalt, which has a command for it: Nexus tells it to unload its model
 before a render, and Basalt loads it again with the next request.
 
+Claude is one more server of your own: with https://api.anthropic.com as
+the address, requests go through Anthropic's Python package instead of the
+OpenAI chat API (nexus_claude.py).
+
 The LLM setup (which program, which server, which models) is kept in this
 computer's Nexus prefs, never in a workflow: opening someone else's
 workflow can never make Nexus run a program or call an address. The only
 program Nexus runs is one called llama-server, and never one sitting in a
 folder that files can be uploaded into.
 
-Standard library only: no torch, no extra packages.
+Standard library only: no torch, no extra packages. (Claude's package is
+imported by nexus_claude.py, and only when Claude is asked.)
 """
 
 import base64
@@ -44,6 +49,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import nexus_claude as claude
 from .safe_paths import is_network, tidy
 
 log = logging.getLogger("h3_motion_context")
@@ -814,6 +820,8 @@ def basalt(cfg):
     setup."""
     if not (cfg["own_server"] and cfg.get("url") and cfg.get("own_unload", True)):
         return None
+    if claude.is_claude(cfg["url"]):
+        return None
     try:
         status, body = _get(_own_url(cfg).rstrip("/") + "/health", timeout=1.5,
                             api_key=cfg.get("api_key", ""))
@@ -922,7 +930,18 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
 
     sampling: optional top_p, top_k, min_p, presence_penalty,
     repeat_penalty; a missing or None one is left to the server. labels:
-    one text per picture, sent right before it (for pictures in order)."""
+    one text per picture, sent right before it (for pictures in order).
+
+    Claude's address is asked through Anthropic's own package instead
+    (nexus_claude.chat): the sampling settings and the seed are not sent."""
+    if claude.is_claude(url):
+        reply = clean_reply(claude.chat(
+            system, user, images=images, labels=labels, max_tokens=max_tokens,
+            model=model, timeout=timeout, thinking=thinking, timings=timings,
+            api_key=api_key, cut_off=CutOff))
+        if not reply:
+            raise RuntimeError("Claude sent back an empty answer.")
+        return reply
     if images and labels:
         content = []
         for lab, b in zip(labels, images):

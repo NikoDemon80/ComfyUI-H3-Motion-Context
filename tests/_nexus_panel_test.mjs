@@ -362,6 +362,20 @@ async function test(app, api) {
   check(!saves.some((d, i) => i !== keyAt && JSON.stringify(d).includes("sk-secret"))
     && b.field("[data-lkey]").value === "" && !JSON.stringify(b.state()).includes("sk-secret"), "the key is not kept in the page");
   b.change("[data-ln=max_tokens]", "");
+  // Claude: your own server at Anthropic's address, with no address box
+  const lastLLM = () => calls.filter(([p]) => p.endsWith("/prefs")).at(-1)[1].llm;
+  b.field("[data-llmown='claude']").click();
+  await new Promise((r) => setTimeout(r, 400));
+  check(lastLLM().own_server === true && lastLLM().url === "https://api.anthropic.com", "Claude sets Anthropic's address");
+  check(b.field("[data-llmown='claude']").classList.contains("on") && !b.field("[data-llmown='1']").classList.contains("on"),
+    "Claude is the one picked");
+  check(!b.field("[data-lf=url]") && b.field("[data-lkey]") && b.field("[data-lf=own_model]").placeholder === "claude-opus-5-6",
+    "Claude asks for a key and a model, not an address");
+  b.field("[data-llmown='1']").click();
+  await new Promise((r) => setTimeout(r, 400));
+  check(lastLLM().own_server === true && lastLLM().url === "" && b.field("[data-lf=url]").value === "",
+    "back to your own server: the address is yours to type");
+  b.change("[data-lf=url]", "http://box:8080");
   // Thinking: off to start with, on both kinds of server
   const think = () => b.field('[data-lpt="thinking"]').getAttribute("aria-pressed");
   check(think() === "false", "Thinking starts off");
