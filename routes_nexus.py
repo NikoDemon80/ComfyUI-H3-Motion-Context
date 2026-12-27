@@ -48,6 +48,7 @@ import os
 
 from . import nexus_presets as store
 from . import nexus_registry as reg
+from .safe_paths import tidy
 
 log = logging.getLogger("h3_motion_context")
 
@@ -389,7 +390,7 @@ def register_nexus_routes():
         return data if isinstance(data, dict) else None
 
     def _bad(msg, status=400):
-        return web.json_response({"error": msg}, status=status)
+        return web.json_response({"error": tidy(msg)}, status=status)
 
     @routes.get(PREFIX + "/models")
     async def _models(request):
@@ -426,7 +427,7 @@ def register_nexus_routes():
             st = json.loads(q.get("st") or "{}")
             got = refine_plan(q.get("w"), q.get("h"), q.get("frames"), st)
         except Exception as e:
-            got = {"error": str(e)}
+            got = {"error": tidy(e)}
         return web.json_response(got)
 
     @routes.get(PREFIX + "/vram_room")
@@ -742,8 +743,9 @@ def register_nexus_routes():
         files = await _off(llm.list_gguf)
         server = await _off(llm.server_status, cfg["exe"])
         return web.json_response({
-            **files, "exe": server["exe"], "exe_problem": server["problem"],
-            "running": llm.running(),
+            **files, "exe": tidy(server["exe"]) if server["exe"] else None,
+            "exe_problem": server["problem"], "flags_ok": llm.flags_allowed(),
+            "running": llm.running_shown(),
             "prompts": enh.library(user_dir()),
             "kind_labels": enh.KIND_LABELS, "built_in": enh.BUILT_IN})
 
@@ -779,7 +781,7 @@ def register_nexus_routes():
         st = data.get("state") if isinstance(data.get("state"), dict) else {}
         mods = data.get("refmods") if isinstance(data.get("refmods"), list) else []
         return await _llm_job(
-            lambda: dict(enh.enhance(st, user_dir(), mods), running=llm.running()))
+            lambda: dict(enh.enhance(st, user_dir(), mods), running=llm.running_shown()))
 
     @routes.post(PREFIX + "/caption")
     @require_same_origin
@@ -795,7 +797,7 @@ def register_nexus_routes():
         role = role if role in enh.CAPTION_ROLES else None
         return await _llm_job(
             lambda: {"text": enh.caption(path, st, user_dir(), role=role),
-                     "running": llm.running()})
+                     "running": llm.running_shown()})
 
     @routes.get(PREFIX + "/prompts/text")
     async def _prompt_text(request):

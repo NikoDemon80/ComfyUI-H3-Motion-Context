@@ -41,7 +41,7 @@ async function test() {
     else if (path.endsWith("/story/edit")) result = { ...VIEW, note: "Saved." };
     else if (path.endsWith("/nexus/prefs") && opts.method === "POST") { prefs = { ...prefs, ...body, llm: { ...prefs.llm, ...body.llm } }; result = prefs; }
     else if (path.endsWith("/nexus/prefs")) result = prefs;
-    else if (path.endsWith("/nexus/llm")) result = { models: ["qwen.gguf", "gemma.gguf"], mmproj: ["mmproj-qwen.gguf"] };
+    else if (path.endsWith("/nexus/llm")) result = { models: ["qwen.gguf", "gemma.gguf"], mmproj: ["mmproj-qwen.gguf"], flags_ok: ["-fa", "-t"] };
     return { ok: true, json: async () => result };
   };
   api.apiURL = (s) => s;

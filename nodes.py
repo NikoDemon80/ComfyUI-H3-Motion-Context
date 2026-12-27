@@ -46,6 +46,7 @@ except ImportError:  # ComfyUI always ships safetensors; belt and braces
 from . import clip_record
 from .layout_contract import ensure as _ensure_layout_contract
 from .layout_contract import is_checked as _layout_checked
+from .safe_paths import outside, tidy
 
 _LOG = logging.getLogger("h3_motion_context")
 
@@ -751,9 +752,9 @@ def _under_root(root, path, default=""):
     Relative paths join onto root. Compared case-insensitively where the
     filesystem is (normcase), so D:\\Temp and D:\\TEMP are the same root.
     """
-    root = os.path.realpath(root)
+    given, root = root, os.path.realpath(root)
     p = (path or "").strip().strip('"').strip("'") or default
-    if not p:
+    if not p or outside(p, root, given):
         return None
     resolved = os.path.realpath(p if os.path.isabs(p) else os.path.join(root, p))
     r, c = os.path.normcase(root), os.path.normcase(resolved)
@@ -944,7 +945,7 @@ def register_chain_routes():
             exists = _clip_slot_exists(data.get("latent_path"),
                                        int(data.get("clip_index", 1)))
         except (ValueError, TypeError, OSError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"error": tidy(exc)}, status=400)
         return web.json_response({"exists": exists})
 
     @server.routes.post("/h3_motion_context/clear_target")
@@ -971,7 +972,7 @@ def register_chain_routes():
                         {"error": "Wait until the render queue is idle."}, status=409)
                 n = _clear_clip_slots(folder, missing_ok=False)
         except (ValueError, TypeError, OSError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"error": tidy(exc)}, status=400)
         return web.json_response({"removed": n})
 
     register_chain_routes._done = True

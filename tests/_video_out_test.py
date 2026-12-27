@@ -6,20 +6,20 @@ Pillow. No ComfyUI, torch or GPU.
     python tests/_video_out_test.py
 """
 
-import importlib.util
 import io
 import os
 import re
+import sys
 import tempfile
+import types
 
 import numpy as np
 from PIL import Image
 
-path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
-                    "video_out.py")
-spec = importlib.util.spec_from_file_location("video_out", path)
-vo = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(vo)
+pkg = types.ModuleType("vo_pkg")
+pkg.__path__ = [os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
+sys.modules["vo_pkg"] = pkg
+from vo_pkg import video_out as vo  # noqa: E402
 
 import av  # noqa: E402
 

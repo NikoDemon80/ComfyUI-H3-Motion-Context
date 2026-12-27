@@ -27,18 +27,24 @@ Standard library only: no torch, no extra packages.
 
 import base64
 import collections
+import http.client
+import ipaddress
 import json
 import logging
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+
+from .safe_paths import is_network, tidy
 
 log = logging.getLogger("h3_motion_context")
 
@@ -119,10 +125,9 @@ def resolve(rel, dirs=None):
 
 
 def _network(path):
-    """A Windows network path (\\\\server\\share). Checked before anything
-    touches the disk: even looking at one makes Windows contact that
-    server."""
-    return path.startswith(("\\\\", "//"))
+    """A Windows network path. Checked before anything touches the disk:
+    even looking at one makes Windows contact that server."""
+    return is_network(path)
 
 
 def _upload_dirs():
@@ -172,7 +177,7 @@ def find_server(custom="", dirs=None):
     then the LLM folders (a few levels down, so an unzipped llama.cpp
     release dropped in models/LLM is found). None when it is nowhere, or
     when the file found may not be run (see server_problem)."""
-    custom = (custom or "").strip().strip('"')
+    custom = os.path.expanduser((custom or "").strip().strip('"'))
     if custom:
         if _network(custom):
             return None
@@ -205,7 +210,7 @@ def server_status(custom=""):
     """{"exe": path or None, "problem": why the path set under Enhancer
     cannot be used, or ""}, for the panel."""
     exe = find_server(custom)
-    custom = (custom or "").strip().strip('"')
+    custom = os.path.expanduser((custom or "").strip().strip('"'))
     problem = ""
     if custom and not exe:
         if _network(custom):
@@ -265,10 +270,127 @@ def _sign(req, api_key):
     return req
 
 
+# ---------------------------------------------------------------------------
+# Requests: to the server that was typed in, and nowhere else
+# ---------------------------------------------------------------------------
+
+ANSWER_BYTES = 32 * 1024 * 1024
+# cloud providers' internal services that aren't link-local addresses
+_CLOUD = frozenset(ipaddress.ip_address(a) for a in (
+    "100.100.100.200", "168.63.129.16", "192.0.0.192", "fd00:ec2::254"))
+
+
+def server_address(text):
+    """The base address of a server as typed, tidied, or ValueError. Just
+    http or https, a name or number, a port and a plain path: anything that
+    could turn a chat request into some other request is refused."""
+    text = str(text or "").strip()
+    bad = ValueError("That server address can't be used. Type it like "
+                     "http://127.0.0.1:8080, without a user name, ? or #.")
+    if re.search(r"[\s\\?#@]", text):
+        raise bad
+    try:
+        u = urllib.parse.urlsplit(text if "://" in text else "http://" + text)
+        port = u.port
+    except ValueError:
+        raise bad from None
+    if u.hostname and _internal(u.hostname):
+        raise ValueError("That address belongs to a cloud provider's internal services, not to an LLM server.")
+    path = u.path.rstrip("/")
+    if u.scheme.lower() not in ("http", "https") or not u.hostname \
+            or not re.fullmatch(r"(/[\w.~-]+)*", path, re.A) \
+            or any(p in (".", "..") for p in path.split("/")):
+        raise bad
+    # chat() adds the /v1 many servers are listed with
+    path = re.sub(r"/v1$", "", path)
+    host = "[%s]" % u.hostname if ":" in u.hostname else u.hostname
+    return "%s://%s%s%s" % (u.scheme.lower(), host, ":%d" % port if port else "", path)
+
+
+def _internal(address):
+    """Whether an IP address is one no LLM server has: a cloud provider's
+    own services, or a broadcast to many. This computer and the local
+    network are fine, that is where most servers are."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%")[0])
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_link_local or ip.is_multicast or ip in _CLOUD
+
+
+class NotAnLLM(OSError):
+    pass
+
+
+def _reach(address, *args, **kwargs):
+    """socket.create_connection, for an address an LLM server may have. The
+    address really reached is what's checked, so a name can't lead somewhere
+    else than it did a moment ago. Nothing has been sent yet, over https not
+    even a greeting."""
+    sock = socket.create_connection(address, *args, **kwargs)
+    if _internal(address[0]) or _internal(sock.getpeername()[0]):
+        sock.close()
+        raise NotAnLLM("that address belongs to a cloud provider's internal services")
+    return sock
+
+
+class _Checked:
+    """An http.client connection that is made by _reach."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not hasattr(self, "_create_connection"):
+            raise NotAnLLM("this Python can't check which address it reaches")
+        self._create_connection = _reach
+
+
+class _Http(_Checked, http.client.HTTPConnection):
+    pass
+
+
+class _Https(_Checked, http.client.HTTPSConnection):
+    pass
+
+
+class _HttpHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_Http, req)
+
+
+class _HttpsHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_Https, req, context=ssl.create_default_context())
+
+
+class _Stay(urllib.request.HTTPRedirectHandler):
+    """A server that sends the request on to another address gets an error."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _open(req, timeout):
+    return urllib.request.build_opener(_HttpHandler, _HttpsHandler, _Stay).open(
+        req, timeout=timeout)
+
+
+def _said(e):
+    """The error message in an OpenAI-style error answer, or "". Nothing
+    else of what came back is shown: it may not be an LLM server at all."""
+    try:
+        told = json.loads(e.read(65536).decode("utf-8", "replace"))
+        told = told.get("error", told)
+        told = told.get("message") if isinstance(told, dict) else told
+        return " ".join(told.split())[:400] if isinstance(told, str) else ""
+    except Exception:
+        return ""
+
+
 def _get(url, timeout=3.0, api_key=""):
     req = _sign(urllib.request.Request(url), api_key)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.status, r.read()
+    with _open(req, timeout) as r:
+        return r.status, r.read(ANSWER_BYTES)
 
 
 def gpu_layers_arg(v):
@@ -460,8 +582,63 @@ def reasoning_off_args(exe):
 # ---------------------------------------------------------------------------
 
 FLAGS_MAX = 2000
-# the node needs these to pick the model and reach the server on this
-# computer; --host could also open the LLM to the network
+# Only these may be typed: how fast the LLM runs, the memory it uses and how
+# it picks words. llama-server also has flags that run programs, read and
+# write files, download and open ports, and gets new ones all the time, so
+# what isn't listed is refused. The LLM setup can be changed by anyone who
+# can open ComfyUI's page. A server you start yourself takes any flag.
+FLAGS_VALUE = frozenset("""
+-t --threads -tb --threads-batch -C --cpu-mask -Cr --cpu-range --cpu-strict
+--prio --poll -Cb --cpu-mask-batch -Crb --cpu-range-batch --cpu-strict-batch
+--prio-batch --poll-batch --threads-http --numa
+-c --ctx-size -b --batch-size -ub --ubatch-size -n --predict --n-predict
+--keep -np --parallel -sps --slot-prompt-similarity -to --timeout
+-ctk --cache-type-k -ctv --cache-type-v -ctxcp --ctx-checkpoints
+--swa-checkpoints -cms --checkpoint-min-step -cram --cache-ram
+--cache-reuse --kv-unified-per-slot -fa --flash-attn
+--rope-scaling --rope-scale --rope-freq-base --rope-freq-scale
+--yarn-orig-ctx --yarn-ext-factor --yarn-attn-factor --yarn-beta-slow
+--yarn-beta-fast
+-lm --load-mode -lzm --lazy-mode -dev --device -ngl --gpu-layers
+--n-gpu-layers -sm --split-mode -ts --tensor-split -mg --main-gpu
+-ot --override-tensor -ncmoe --n-cpu-moe -ncffn --n-cpu-ffn
+--moe-cache-mib --moe-cache-cpu-share -fit --fit -fitt --fit-target
+-fitc --fit-ctx --image-min-tokens --image-max-tokens
+--mtmd-batch-max-tokens -mmdev --mmproj-device
+-s --seed --samplers --sampler-seq --sampling-seq --temp --temperature
+--top-k --top-p --min-p --top-nsigma --top-n-sigma --xtc-probability
+--xtc-threshold --typical --typical-p --repeat-last-n --repeat-penalty
+--presence-penalty --frequency-penalty --dry-multiplier --dry-base
+--dry-allowed-length --dry-penalty-last-n --dry-sequence-breaker
+--adaptive-target --adaptive-decay --dynatemp-range --dynatemp-exp
+--mirostat --mirostat-lr --mirostat-ent
+-rea --reasoning --reasoning-format --reasoning-effort --reasoning-budget
+--reasoning-budget-message --chat-template --chat-template-kwargs
+--spec-type --draft --draft-n --draft-max --draft-min --draft-n-min
+--spec-draft-n-max --spec-draft-n-min
+-lv --verbosity --log-verbosity
+""".split())
+FLAGS_PLAIN = frozenset("""
+-cb --cont-batching -nocb --no-cont-batching --context-shift
+--no-context-shift -kvo --kv-offload -nkvo --no-kv-offload --swa-full
+-kvu --kv-unified -no-kvu --no-kv-unified --cache-idle-slots
+--no-cache-idle-slots --kv-unified-preempt --no-kv-unified-preempt
+--cache-prompt --no-cache-prompt --repack -nr --no-repack --no-host
+--op-offload --no-op-offload -cmoe --cpu-moe --moe-cache-fit
+--mlock --mmap --no-mmap -dio --direct-io -ndio --no-direct-io
+--mmproj-offload --no-mmproj-offload --warmup --no-warmup --jinja
+-bs --backend-sampling --reasoning-preserve --no-reasoning-preserve
+--ignore-eos -v --verbose --log-verbose --log-disable --perf --no-perf
+--offline
+""".split())
+
+
+def flags_allowed():
+    """Every flag that may be typed, for the panels' own check."""
+    return sorted(FLAGS_VALUE | FLAGS_PLAIN)
+
+
+# what sets the ones people try most
 REFUSED = {
     "-m": "the panel's Model", "--model": "the panel's Model",
     "--mmproj": "the panel's vision file", "-mm": "the panel's vision file",
@@ -495,10 +672,22 @@ def split_flags(text):
         parts = list(lex)
     except ValueError:
         raise ValueError("The extra flags have a quote that isn't closed.")
+    value = False                    # the last flag still waits for its value
     for p in parts:
-        name = p.split("=", 1)[0]
+        name, eq, _ = p.partition("=")
+        if not p.startswith("-") or re.match(r"-\.?\d", p):
+            if not value:
+                raise ValueError("The extra flags hold \"%s\", which belongs to no flag." % p[:60])
+            value = False
+            continue
         if name in REFUSED:
             raise ValueError("The extra flag %s isn't allowed: it's set by %s." % (name, REFUSED[name]))
+        if name not in FLAGS_VALUE and name not in FLAGS_PLAIN:
+            raise ValueError(
+                "The extra flag %s isn't allowed. Only flags for speed, memory and "
+                "sampling are. To use any other, start llama-server yourself and "
+                "pick My own server." % name[:60])
+        value = name in FLAGS_VALUE and not eq
     return parts
 
 
@@ -530,6 +719,12 @@ def running():
         if _RUN is None or not _RUN.alive():
             return None
         return {"model": _RUN.key[0], "mmproj": _RUN.key[1], "url": _RUN.url}
+
+
+def running_shown():
+    """running() for the panel: which model, not where it is."""
+    run = running()
+    return run and {k: tidy(run[k]) for k in ("model", "mmproj")}
 
 
 def stop():
@@ -609,10 +804,8 @@ UNLOAD_WAIT = 10.0         # seconds a request still being finished may take
 
 
 def _own_url(cfg):
-    """The server's address without the /v1 many list it with: chat() adds
-    that itself."""
-    url = re.sub(r"/v1/?$", "", cfg["url"])
-    return url if re.match(r"^https?://", url) else "http://" + url
+    """The server's address (server_address), or ValueError."""
+    return server_address(cfg["url"])
 
 
 def basalt(cfg):
@@ -650,8 +843,8 @@ def free_own_server(cfg, wait=UNLOAD_WAIT):
     t0 = time.time()
     while True:
         try:
-            with urllib.request.urlopen(req, timeout=30.0) as r:
-                said = json.loads(r.read().decode("utf-8")).get("status")
+            with _open(req, 30.0) as r:
+                said = json.loads(r.read(ANSWER_BYTES).decode("utf-8")).get("status")
             if said in ("unloaded", "not loaded"):
                 log.info("[Nexus] Basalt unloaded its model (%.1f s)", time.time() - t0)
                 return True
@@ -765,14 +958,13 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST"), api_key)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
+        with _open(req, timeout) as r:
+            data = json.loads(r.read(ANSWER_BYTES).decode("utf-8"))
     except urllib.error.HTTPError as e:
-        detail = ""
-        try:
-            detail = e.read().decode("utf-8", "replace")[:400]
-        except Exception:
-            pass
+        if 300 <= e.code < 400:
+            raise RuntimeError("The server at %s sends requests on to another "
+                               "address. Type that one instead." % url)
+        detail = _said(e)
         if images and ("image" in detail.lower() or "mmproj" in detail.lower()
                        or "multimodal" in detail.lower()):
             raise RuntimeError("This model cannot see pictures. Pick a "
@@ -784,7 +976,10 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
                 "server." % ("did not accept the API key" if api_key else
                              "asks for an API key", e.code))
         raise RuntimeError("The LLM answered with an error (%s): %s"
-                           % (e.code, detail or e.reason))
+                           % (e.code, detail or "it didn't say why. Is this "
+                              "an LLM server's address?"))
+    except ValueError:
+        raise RuntimeError("The LLM sent an answer Nexus could not read.")
     except (urllib.error.URLError, OSError) as e:
         raise RuntimeError("Could not reach the LLM at %s (%s)." % (url, e))
     if timings is not None and isinstance(data, dict) and isinstance(data.get("timings"), dict):
@@ -879,9 +1074,13 @@ def server_url(cfg, for_caption=False, on_wait=None):
         if not cfg["url"]:
             raise RuntimeError("Type your server's address under Enhancer, "
                                "for example http://127.0.0.1:8080.")
+        try:
+            url = _own_url(cfg)
+        except ValueError as e:
+            raise RuntimeError(str(e))
         if needs_room(cfg):
             free_comfy_memory()
-        return _own_url(cfg)
+        return url
     exe = find_server(cfg["exe"])
     if not exe:
         if cfg["exe"]:

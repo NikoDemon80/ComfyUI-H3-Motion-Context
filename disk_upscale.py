@@ -35,6 +35,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from .safe_paths import shown
 from . import frame_smooth
 from .upscale_plan import fingerprint
 from .video_out import write_video as write_mp4  # noqa: F401  (re-exported)
@@ -730,7 +731,7 @@ class MiniMaxH3DiskDecode:
                             pixel_format, audio_bitrate, fps=FPS * mult)
         _LOG.info("%s: wrote %d frames at %d fps to %s", DECODE, written,
                   FPS * mult, path)
-        return {"ui": {"text": [path]},
+        return {"ui": {"text": [shown(path)]},
                 "result": (path, VideoFromFile(path))}
 
 

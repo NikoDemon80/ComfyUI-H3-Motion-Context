@@ -225,16 +225,11 @@ def main():
     print("different sizes: no movie, each clip can still be saved")
     # Sparse Hold on the model: Chain Upscale sets the dense join for each
     # clip from that clip's own held frames, not the low-res hold_frames
-    import ast
     import types
-    src = open(os.path.join(t._PKG_DIR, "nodes.py")).read()
-    keep = [n for n in ast.parse(src).body
-            if (isinstance(n, ast.FunctionDef) and n.name == "_steps_for_frames")
-            or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "")
-                == "FRAME_PER_TOKEN")]
+    from h3up_pkg.frame_grid import steps_for_frames
     fake_nodes = types.ModuleType("h3up_pkg.nodes")
-    exec(compile(ast.Module(body=keep, type_ignores=[]), "nodes.py", "exec"),
-         fake_nodes.__dict__)
+    fake_nodes._steps_for_frames = steps_for_frames
+    fake_nodes.FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
     sys.modules["h3up_pkg.nodes"] = fake_nodes
     from h3up_pkg import sparse_hold
 

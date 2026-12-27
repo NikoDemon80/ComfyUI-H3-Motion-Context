@@ -170,7 +170,8 @@ def main():
         check("the name used is reported: built in when the saved one is gone",
               enh.prompt_used(user, "t2v", "Gone") == enh.BUILT_IN
               and enh.prompt_used(user, "t2v", "../../x") == enh.BUILT_IN)
-        enh.delete_prompt(user, "t2v", "MyStyle"); enh.delete_prompt(user, "t2v", "Other")
+        enh.delete_prompt(user, "t2v", "MyStyle")
+        enh.delete_prompt(user, "t2v", "Other")
 
         # ---- messages ----
         check("kind t2v", enh.kind_for({"mode": "t2v"}) == "t2v")
@@ -465,7 +466,7 @@ def main():
             moved.append(there + "/v1/chat/completions")
             raises(enh.enhance, idea, user)
             check("not passed on when the server sends us elsewhere",
-                  len(heard) == 2 and heard[0][1] == "Bearer sk-1" and heard[1][1] is None, heard)
+                  len(heard) == 1 and heard[0][1] == "Bearer sk-1", heard)
             p = store.save_prefs(user, {"llm": {"url": there}})
             heard.clear()
             raises(enh.enhance, idea, user)
@@ -495,7 +496,9 @@ def main():
                 "def go():\n"
                 "    p = llm._launch(llm.server_args(%r, %r, '', port, 2048, 'auto'))\n"
                 "    print(p.pid, flush=True)\n"
-                "t = threading.Thread(target=go); t.start(); t.join()\n"
+                "t = threading.Thread(target=go)\n"
+                "t.start()\n"
+                "t.join()\n"
                 "time.sleep(60)\n") % (_PKG_DIR, exe, os.path.join(llm_dir, "qwen3vl-Q4_K_M.gguf"))],
                 stdout=subprocess.PIPE)
             spid = int(child.stdout.readline())
@@ -532,8 +535,8 @@ def main():
     a = llm.server_args("x", "m", "", 1, 24576, "auto", False, ["--ctx-size=8192", "--reasoning", "on"])
     check("your context and thinking replace the panel's", "-c" not in a and a.count("--reasoning") == 1
           and "--reasoning-budget" not in a, a)
-    check("Windows paths keep their backslashes",
-          llm.split_flags(r'--lora "C:\my loras\a.gguf" -t 6') == ["--lora", r"C:\my loras\a.gguf", "-t", "6"])
+    check("quoted values keep their backslashes",
+          llm.split_flags(r'-ot "a\b c=CPU" -t 6') == ["-ot", r"a\b c=CPU", "-t", "6"])
     for bad in ("-m other.gguf", "--host 0.0.0.0", "--port=9000", "--api-key x", "--mmproj p.gguf"):
         check("refused: " + bad, "isn't allowed" in raises(llm.split_flags, bad))
     check("unclosed quote refused", "quote" in raises(llm.split_flags, '-t "6'))

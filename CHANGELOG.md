@@ -8,6 +8,23 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.0.2 - 2026-12-27
+
+Works with the same ComfyUI versions as 1.0.0.
+
+**Security fixes. Please update, above all if your ComfyUI can be reached
+from a network or runs on a rented machine.**
+
+- **Extra flags take speed, memory and sampling flags only.** Anything else
+  is refused and named in the panel. For other flags, start llama-server
+  yourself and pick My own server.
+- **My own server takes a plain address only,** and no longer follows a
+  server that sends it on to another address.
+- **Paths on another computer are refused** in latent paths, unless they are
+  in your own output folder, so an output folder on a NAS still works.
+- **Messages in the panels no longer show full folder paths,** and media
+  files have to be real video or sound files.
+
 ## 1.0.1 - 2026-12-26
 
 Works with the same ComfyUI versions as 1.0.0.
@@ -546,8 +563,8 @@ Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
 
 Requires ComfyUI 0.34.0 or newer. Use 0.3.1 on anything older.
 
-- The mock harness no longer uses `importlib.import_module` (that YARA
-  hit flagged 0.5.x/0.6.0). `tests/` still ships, including the smoke
+- The mock harness no longer imports modules by name (the registry's scan
+  flagged 0.5.x/0.6.0 for it). `tests/` still ships, including the smoke
   test, seam probe, freeze detect, and level step.
 - Clear latents and slot-exists POST routes require Origin to match Host
   (CSRF). Latent paths must stay inside ComfyUI's output folder.

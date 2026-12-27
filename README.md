@@ -1216,6 +1216,10 @@ needed. Switch that off under the address if Basalt runs on another card or
 computer. Any other server of your own works too, but keeps its memory
 during renders.
 
+The address has to be plain: `http://` or `https://`, a name or number, a
+port and a path if your server has one. Nexus doesn't follow a server that
+sends it on to another address, so type the final one.
+
 Three boxes under the address are for any server of your own:
 
 - **API key**, if the server asks for one. It is saved on this computer,
@@ -1256,8 +1260,10 @@ own llama-server flags to the end of its start line, typed as on a command
 line: for example flash attention, KV cache types, thread counts, batch
 size, or keeping some MoE expert layers in system RAM. A flag of yours that
 sets the context size, GPU layers or thinking replaces the panel's setting.
-The model, vision file, host, port and API key are set for you, so those
-flags are refused and the LLM won't start until they're removed. The
+Only flags for speed, memory and sampling are allowed, because anyone who
+can open your ComfyUI page can change this box. Any other flag is refused,
+the panel names it, and the LLM won't start until it's removed. If you need
+one of those, start llama-server yourself and pick My own server. The
 console's "Starting the LLM" line shows the full command. Story always
 starts the LLM with a context size of at least 24576, whatever the panel
 says, because prompts come out broken or cut short with less. A higher
@@ -1555,6 +1561,7 @@ python tests/_frame_smooth_test.py   # 48 fps: frames stitched around ComfyUI's 
 python tests/_frame_rate_node_test.py # chain upscale at 48 fps end to end with fakes
 python tests/_separate_test.py       # 1x, clips made on their own, copies saved to output/video
 python tests/_csrf_test.py           # the panel's requests pass over https and proxies, other sites refused
+python tests/_safety_test.py         # what a browser or a shared workflow must not be able to do
 python tests/_work_dirs_test.py      # working folders get normal permissions and are cleaned up
 python tests/_clip_record_test.py    # conditioning round trip, LoRAs read from a workflow, LoRAs swapped on a copy
 python tests/_clip_record_node_test.py # chain upscale with clips that carry their conditioning and LoRAs
@@ -1700,6 +1707,7 @@ Open an issue.
 | `chain_upscale.py` | The refine: tiles sized from a token budget, stepped together, with the head held. |
 | `chain_noise.py` | Noise laid on the chain timeline, so clips share it across the overlap. |
 | `video_out.py` | Writes clip and movie videos (H.264, H.265, ProRes) at 24 or 48 fps, on the GPU when it can with a CPU fallback, joins clips into the movie by copying their video, and makes the player's browser copies and dragged frames. No torch. |
+| `safe_paths.py` | Keeps paths and media from a browser or workflow in bounds, and this computer's folders out of messages. |
 | `work_dirs.py` | Working folders with the output folder's normal permissions, so finished clips aren't locked to one user. |
 | `clip_record.py` | What each clip carries for Chain Upscale: its conditioning, stored as tensors plus JSON, and its LoRAs, read from the workflow. Also swaps the wired model's LoRAs for the clip's, on a copy. |
 | `frame_smooth.py` | 48 fps: hands frames to ComfyUI's own frame interpolation nodes a few at a time and stitches what comes back. Checks the nodes still work the way it expects. |

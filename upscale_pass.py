@@ -51,6 +51,7 @@ import time
 import comfy.model_management as mm
 import folder_paths
 
+from .safe_paths import shown, tidy
 from . import clip_record
 from . import frame_smooth
 from . import sharpen as sharpen_mod
@@ -2191,7 +2192,7 @@ class MiniMaxH3ChainUpscale:
                 saved, _ = keep_copy(low, root, "movie")
                 _LOG.info("%s: movie copied to %s", PREFIX, saved)
             report_movie("done")
-            return {"ui": {"text": [movie]},
+            return {"ui": {"text": [shown(movie)]},
                     "result": (movie, VideoFromFile(movie))}
 
         settings = {
@@ -2388,7 +2389,7 @@ class MiniMaxH3ChainUpscale:
         if not make_video:
             del video
             report("done, latent only")
-            return {"ui": {"text": [latent_path]},
+            return {"ui": {"text": [shown(latent_path)]},
                     "result": (latent_path, None)}
 
         cold = joined and manifest.get("decode") not in DECODE_OK
@@ -2508,7 +2509,7 @@ class MiniMaxH3ChainUpscale:
                       "copied to" if fresh else "already saved as", saved)
 
         report("done")
-        return {"ui": {"text": [mp4_path]},
+        return {"ui": {"text": [shown(mp4_path)]},
                 "result": (mp4_path, VideoFromFile(mp4_path))}
 
     def _join(self, root, record_path, n, overlap, vae, audio_vae, sound,
@@ -2751,7 +2752,7 @@ def register_upscale_routes():
             return web.json_response(
                 await _off_loop(action, folder, output, data))
         except (OSError, ValueError) as error:
-            return web.json_response({"error": str(error)}, status=400)
+            return web.json_response({"error": tidy(error)}, status=400)
 
     @server.routes.post("/h3_motion_context/upscale_status")
     @require_same_origin
@@ -2770,7 +2771,7 @@ def register_upscale_routes():
                                    q.get("output_folder") or "",
                                    int(q.get("clip") or 1))
         except (OSError, ValueError, ImportError) as error:
-            return web.json_response({"error": str(error)}, status=400)
+            return web.json_response({"error": tidy(error)}, status=400)
         if body is None:
             return web.Response(status=404)
         return web.Response(body=body, content_type="image/jpeg",
@@ -2782,7 +2783,7 @@ def register_upscale_routes():
         try:
             return web.json_response({"chains": await _off_loop(list_chains)})
         except OSError as error:
-            return web.json_response({"error": str(error)}, status=400)
+            return web.json_response({"error": tidy(error)}, status=400)
 
     @server.routes.post("/h3_motion_context/upscale_redo")
     @require_same_origin
@@ -2833,7 +2834,7 @@ def register_upscale_routes():
                                    q.get("which") or "movie",
                                    int(q.get("frame") or 0))
         except (OSError, ValueError, ImportError) as error:
-            return web.json_response({"error": str(error)}, status=400)
+            return web.json_response({"error": tidy(error)}, status=400)
         return web.Response(body=body, content_type="image/png")
 
     register_upscale_routes._done = True

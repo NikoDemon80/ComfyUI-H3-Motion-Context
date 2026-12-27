@@ -27,6 +27,8 @@ import threading
 from fractions import Fraction
 
 import numpy as np
+
+from .safe_paths import open_media
 from PIL import Image
 
 _LOG = logging.getLogger("h3_motion_context")
@@ -385,7 +387,7 @@ def _scan(path, fps=FPS):
     the fps grid."""
     av, _ = _av()
     name = os.path.basename(path)
-    with av.open(path) as container:
+    with open_media(path) as container:
         streams = [s for s in container.streams if s.type == "video"]
         if len(streams) != 1:
             raise CopyRefused("%s has %d video streams" % (name, len(streams)))
@@ -478,7 +480,7 @@ def join_copies(parts, waveform, sample_rate, path, audio_bitrate=192,
     out = av.open(temp_path, mode="w", format=ext)
     total = 0
     try:
-        with av.open(scans[0][0]) as c0:
+        with open_media(scans[0][0]) as c0:
             template = [s for s in c0.streams if s.type == "video"][0]
             try:
                 ov = out.add_stream_from_template(template)
@@ -496,7 +498,7 @@ def join_copies(parts, waveform, sample_rate, path, audio_bitrate=192,
         interrupted = _interrupt_check()
         for clip, about, _, zero, first, end, _, frames in scans:
             interrupted()
-            with av.open(clip) as c:
+            with open_media(clip) as c:
                 v = [s for s in c.streams if s.type == "video"][0]
                 for packet in c.demux(v):
                     if not packet.size or packet.pts is None:
@@ -578,7 +580,7 @@ def _reencode(src, dst, gpu_name):
     frames still in the source time base collapses them onto one instant).
     """
     av, _ = _av()
-    with av.open(src) as inn:
+    with open_media(src) as inn:
         v_in = next((s for s in inn.streams if s.type == "video"), None)
         a_in = next((s for s in inn.streams if s.type == "audio"), None)
         if v_in is None:
@@ -639,7 +641,7 @@ def grab_frame(path, index):
     """Frame `index` (from 0) of a video file as PNG bytes. Past the end
     gives the last frame."""
     av, _ = _av()
-    with av.open(path) as container:
+    with open_media(path) as container:
         vs = next((s for s in container.streams if s.type == "video"), None)
         if vs is None:
             raise ValueError("%s: %s has no video." % (PREFIX, path))

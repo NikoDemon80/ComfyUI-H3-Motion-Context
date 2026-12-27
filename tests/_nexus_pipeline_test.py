@@ -1037,7 +1037,8 @@ def stage_checks(P, make):
     del CALLS[:]
     make(base(seed=77), graph=None)
     check("stages: a first run samples", len(samplings()) == 1)
-    del CALLS[:]; del stages[:]
+    del CALLS[:]
+    del stages[:]
     res = make(base(seed=77), graph=None, send=send)
     check("stages: the same run again samples nothing",
           samplings() == [] and ("sample", "done", "reused") in stages

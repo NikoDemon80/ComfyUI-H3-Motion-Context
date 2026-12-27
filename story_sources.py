@@ -32,6 +32,7 @@ import re
 import time
 
 from . import story_engine as eng
+from .safe_paths import is_network, open_media, outside
 
 log = logging.getLogger("h3_motion_context")
 
@@ -114,6 +115,8 @@ def save_latent(graph):
 def chain_paths(prefix):
     """(folder, name) of a Save Latent prefix under the output folder."""
     import folder_paths
+    if outside(prefix, folder_paths.get_output_directory()):
+        raise ValueError("Save Latent's folder has to be inside ComfyUI's output folder.")
     folder, name, _, _, _ = folder_paths.get_save_image_path(
         prefix, folder_paths.get_output_directory())
     return folder, name
@@ -307,6 +310,8 @@ def file_stamp(name):
     file, or a new one under the same name, gets another stamp. "" when it
     can't be found."""
     import folder_paths
+    if is_network(name):
+        return ""
     try:
         st = os.stat(folder_paths.get_annotated_filepath(name))
         return "%s:%d:%d" % (name, st.st_size, st.st_mtime_ns)
@@ -318,6 +323,8 @@ def _media_path(name):
     """A video named in the workflow, when it's inside ComfyUI's input,
     output or temp folder."""
     import folder_paths
+    if is_network(name):
+        return None
     try:
         path = os.path.realpath(folder_paths.get_annotated_filepath(name))
     except Exception:
@@ -341,7 +348,7 @@ def video_frames(name, load=None):
         v = load.get(key)
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0.0
     try:
-        with av.open(path) as box:
+        with open_media(path) as box:
             stream = box.streams.video[0]
             own = float(stream.average_rate or FPS)
             rate = number("force_rate") or own
@@ -534,6 +541,8 @@ def _from_folders(graph):
             fixed.append(part)
         deep = "%" in head                 # a dated folder: look below its parent
         stem = name.split("%", 1)[0]
+        if any(is_network(part) for part in fixed):
+            continue
         for root in _media_dirs():
             top = os.path.realpath(os.path.join(root, *fixed))
             if top != os.path.realpath(root) and \
@@ -582,7 +591,7 @@ def video_ending(path, drop=0):
     """{"jpgs", "notes"} from a video file's last seconds."""
     import collections
     import av
-    with av.open(path) as box:
+    with open_media(path) as box:
         stream = box.streams.video[0]
         fps = float(stream.average_rate or FPS)
         keep = collections.deque(maxlen=int(END_SPAN * fps) + int(drop) + 2)

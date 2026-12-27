@@ -37,6 +37,7 @@ import time
 
 from . import story_engine as eng
 from . import story_sources as src
+from .safe_paths import tidy
 
 log = logging.getLogger("h3_motion_context")
 
@@ -1003,7 +1004,7 @@ def clip_for_run(where, node, on_step=None):
             try:
                 entry, note = write(where, data, k, on_step=step, check=_check_run)
             except BaseException as e:
-                JOB["error"] = str(e) or "Stopped."
+                JOB["error"] = tidy(e) or "Stopped."
                 raise
             finally:
                 JOB["step"] = ""
@@ -1169,7 +1170,7 @@ def write_in_background(where, clip, node):
             JOB.update(step="", note="Stopped. The steps already done are kept for the next try.")
         except Exception as e:      # anything: the panel must hear how it ended
             log.exception("[Story] writing failed")
-            JOB.update(step="", error=str(e) or e.__class__.__name__)
+            JOB.update(step="", error=tidy(e) or e.__class__.__name__)
         finally:
             LOCK.release()
         try:
@@ -1210,7 +1211,7 @@ def register_story_routes():
         return await asyncio.get_running_loop().run_in_executor(None, work, *args)
 
     def _bad(msg, status=400):
-        return web.json_response({"error": msg}, status=status)
+        return web.json_response({"error": tidy(msg)}, status=status)
 
     async def _where(request):
         try:

@@ -36,6 +36,7 @@ import re
 
 from . import nexus_registry as reg
 from . import upscale_plan as plan
+from .safe_paths import open_media
 
 log = logging.getLogger("h3_motion_context")
 
@@ -86,7 +87,7 @@ def decode(name):
         raise FileNotFoundError("[Nexus] The audio track is not in the input "
                                 "folder any more: %s" % name)
     chunks = []
-    with av.open(path) as container:
+    with open_media(path) as container:
         a = next((s for s in container.streams if s.type == "audio"), None)
         rate = int(a.codec_context.sample_rate or 0) if a is not None else 0
         if not rate:

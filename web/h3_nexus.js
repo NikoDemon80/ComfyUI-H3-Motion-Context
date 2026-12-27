@@ -20,7 +20,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { VIEWER_CSS, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
 import { HELP } from "./h3_nexus_help.js";
-import { DEFAULTS as STORY, LOOKS, THEME_VARS, createStoryPanel, dragTaller, onLook, post as storyPost, shareLook, themeVars } from "./h3_story_panel.js";
+import { DEFAULTS as STORY, LOOKS, THEME_VARS, createStoryPanel, dragTaller, flagProblem, onLook, post as storyPost, shareLook, themeVars } from "./h3_story_panel.js";
 
 const NODE_ID = "MiniMaxH3MotionContextNexus";
 const WIDGET = "nexus_ui";
@@ -643,14 +643,6 @@ function loadPrefs() {
   })();
   return PREFS_LOADING;
 }
-// The extra llama-server flags Nexus sets itself and refuses (the server
-// checks again when the LLM starts; this only warns while typing).
-const REFUSED_FLAGS = ["-m", "--model", "--mmproj", "-mm", "-mu", "--model-url", "-hf", "-hfr", "--hf-repo",
-  "--host", "--port", "--api-key", "--api-key-file"];
-const flagProblem = (text) => {
-  const bad = String(text || "").split(/\s+/).map((t) => t.split("=")[0]).filter((t) => REFUSED_FLAGS.includes(t));
-  return bad.length ? `Not allowed in Extra flags: ${[...new Set(bad)].join(", ")}. The model, vision file, host, port and API key are set for you. The LLM won't start until they're removed.` : "";
-};
 let prefsTimer = null, prefsWrite = Promise.resolve(), prefsError = null;
 // One save at a time, in order, so older settings never overwrite newer.
 function writePrefs() {
@@ -4449,7 +4441,7 @@ app.registerExtension({
             ${more("enhancer", `${L.exe ? exeField(L) : ""}
             ${numField("Context size", 'data-ln="ctx"', C.ctx, 1024, 2048, 131072, "How much text the LLM holds at once. 8192 fits every built-in system prompt with room for the answer; more uses more memory.")}
             ${gplField()}
-            <div class="nx-field" title="More llama-server flags, typed as on a command line, added to the end of its start line. One of yours that sets context size, GPU layers or thinking replaces the setting above. The model, vision file, host, port and API key are set by Nexus and refused here. Changing them restarts the LLM on the next use."><span class="nx-lbl">Extra flags</span>
+            <div class="nx-field" title="More llama-server flags, typed as on a command line, added to the end of its start line. One of yours that sets context size, GPU layers or thinking replaces the setting above. Only flags for speed, memory and sampling are allowed. Changing them restarts the LLM on the next use."><span class="nx-lbl">Extra flags</span>
               <input class="nx-in" data-lflags spellcheck="false" placeholder="e.g. -fa on -t 6" value="${esc(C.flags || "")}"/></div>
             ${sw('data-lpt="free_comfy"', C.free_comfy !== false, "Make room first", C.free_comfy !== false
               ? "ComfyUI's models are unloaded before the LLM loads. The next render loads them again."
@@ -4508,7 +4500,7 @@ app.registerExtension({
           el.addEventListener("keydown", (e) => e.stopPropagation());
           el.onchange = () => {
             setLLM("flags", el.value.trim());
-            errorText = flagProblem(el.value);
+            errorText = flagProblem(el.value, LLM?.flags_ok);
             renderStrip();
           };
         });

@@ -40,6 +40,7 @@ import threading
 import time
 
 from . import work_dirs
+from .safe_paths import open_media
 
 log = logging.getLogger("h3_motion_context")
 
@@ -628,7 +629,7 @@ def list_output_videos():
 def probe(path):
     """What the scene bar shows about a video file."""
     import av
-    with av.open(path) as container:
+    with open_media(path) as container:
         vs = next((s for s in container.streams if s.type == "video"), None)
         has_audio = any(s.type == "audio" for s in container.streams)
         if vs is None:
@@ -832,7 +833,7 @@ def cut_video(src, start_s, end_s, gpu=True):
 def _cut_once(src, dst, start_s, end_s, gpu):
     import av
     from fractions import Fraction
-    with av.open(src) as inn:
+    with open_media(src) as inn:
         v_in = next((s for s in inn.streams if s.type == "video"), None)
         a_in = next((s for s in inn.streams if s.type == "audio"), None)
         if v_in is None:
@@ -930,7 +931,7 @@ def _decode_audio(path, layout, rate):
     import av
     import numpy as np
     chunks = []
-    with av.open(path) as container:
+    with open_media(path) as container:
         a_in = next((s for s in container.streams if s.type == "audio"), None)
         if a_in is None:
             return None
@@ -1085,7 +1086,7 @@ def _probe_inputs(paths):
         raise ValueError("A movie needs at least two clips.")
     probes, ref = [], None
     for p in paths:
-        with av.open(p) as c:
+        with open_media(p) as c:
             v = next((s for s in c.streams if s.type == "video"), None)
             a = next((s for s in c.streams if s.type == "audio"), None)
             if v is None:
@@ -1170,7 +1171,7 @@ def _copy_concat(probes, path, use_audio, join, sound=None):
     import av
     params = None if sound else _audio_params(probes, use_audio)
     counts = []
-    with av.open(probes[0]["path"]) as tmpl_c:
+    with open_media(probes[0]["path"]) as tmpl_c:
         tmpl = next(s for s in tmpl_c.streams if s.type == "video")
         with av.open(path, mode="w") as out:
             try:
@@ -1192,7 +1193,7 @@ def _copy_concat(probes, path, use_audio, join, sound=None):
                                    lambda a, b, k: join(a, b, k, rate))
             offset = 0
             for pr in probes:
-                with av.open(pr["path"]) as inn:
+                with open_media(pr["path"]) as inn:
                     v_in = next(s for s in inn.streams if s.type == "video")
                     first = None
                     last_end = 0
@@ -1265,7 +1266,7 @@ def _encode_concat(probes, path, use_audio, join, gpu, sound=None):
         pts = 0
         for pr in probes:
             written = 0
-            with av.open(pr["path"]) as inn:
+            with open_media(pr["path"]) as inn:
                 v_in = next(s for s in inn.streams if s.type == "video")
                 for frame in inn.decode(v_in):
                     f = frame.reformat(width=ref["width"],

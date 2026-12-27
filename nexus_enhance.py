@@ -40,6 +40,7 @@ import re
 
 from . import nexus_llm as llm
 from . import nexus_presets as store
+from .safe_paths import open_media
 
 log = logging.getLogger("h3_motion_context")
 
@@ -345,7 +346,7 @@ def video_frame_bytes(path, edge=CAPTION_EDGE):
     """The first frame of a video as PNG bytes."""
     import av
     from PIL import Image
-    with av.open(path) as c:
+    with open_media(path) as c:
         stream = next((s for s in c.streams if s.type == "video"), None)
         if stream is None:
             raise ValueError("This file has no picture in it.")

@@ -25,6 +25,7 @@ import os
 
 from . import nexus_registry as reg
 from .nexus_bridge import call_node, has_node, node_class
+from .safe_paths import open_media
 
 log = logging.getLogger("h3_motion_context")
 
@@ -127,7 +128,7 @@ def decode_video(name, cap_frames, want_audio=True):
     if not path:
         raise FileNotFoundError("[Nexus] Reference video not found in the "
                                 "input folder: %s" % name)
-    with av.open(path) as container:
+    with open_media(path) as container:
         vs = next((s for s in container.streams if s.type == "video"), None)
         if vs is None:
             raise ValueError("[Nexus] %s has no video in it."
@@ -173,7 +174,7 @@ def decode_audio(name, seconds=None):
     if not path:
         raise FileNotFoundError("[Nexus] Sound file not found in the input "
                                 "folder: %s" % name)
-    with av.open(path) as container:
+    with open_media(path) as container:
         a = next((s for s in container.streams if s.type == "audio"), None)
         if a is None:
             return None

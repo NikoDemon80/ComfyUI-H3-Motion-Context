@@ -35,13 +35,13 @@ const SAMPLING = [
   ["repeat_penalty", "Repeat penalty", 0, 2, 0.05],
 ];
 
-// The extra llama-server flags Nexus sets itself and refuses (the server
-// checks again when the LLM starts; this only warns while typing).
-const REFUSED_FLAGS = ["-m", "--model", "--mmproj", "-mm", "-mu", "--model-url", "-hf", "-hfr", "--hf-repo",
-  "--host", "--port", "--api-key", "--api-key-file"];
-const flagProblem = (text) => {
-  const bad = String(text || "").split(/\s+/).map((t) => t.split("=")[0]).filter((t) => REFUSED_FLAGS.includes(t));
-  return bad.length ? `Not allowed in Extra flags: ${[...new Set(bad)].join(", ")}. The model, vision file, host, port and API key are set for you. The LLM won't start until they're removed.` : "";
+// The extra llama-server flags that may be typed come from the server
+// (nexus_llm.flags_allowed), which checks again when the LLM starts.
+export const flagProblem = (text, ok) => {
+  if (!ok?.length) return "";
+  const bare = String(text || "").replace(/"[^"]*"|'[^']*'/g, " x ");
+  const bad = bare.split(/\s+/).filter((t) => /^-(?!\.?\d)/.test(t)).map((t) => t.split("=")[0]).filter((t) => !ok.includes(t));
+  return bad.length ? `Not allowed in Extra flags: ${[...new Set(bad)].join(", ")}. Only flags for speed, memory and sampling are; the model, vision file, host, port and API key are set for you. The LLM won't start until they're removed.` : "";
 };
 // a context size typed as a flag replaces the panel's, so it can still be too small
 const smallContext = (text) => {
@@ -752,8 +752,8 @@ export function createStoryPanel(host) {
         <label title="Story always uses at least 24576, whatever is set here: with less, prompts come out broken or cut short. A higher number is used as it is.">Context size (at least 24576 for Story)<input type="number" min="2048" max="131072" step="512" data-l="ctx" value="${L.ctx}"></label>
         <label class="st-toggle" title="Let the model think before every step. Slower."><input type="checkbox" data-l="thinking" ${L.thinking ? "checked" : ""}> Thinking</label>
       </div>
-      <label title="More llama-server flags, typed as on a command line, added to the end of its start line. One of yours that sets context size, GPU layers or thinking replaces the panel's. The model, vision file, host, port and API key are set for you and refused. Changing them restarts the LLM on its next use.">Extra flags<input data-l="flags" spellcheck="false" placeholder="e.g. -fa on -t 6" value="${esc(L.flags || "")}"></label>
-      ${flagProblem(L.flags) ? `<div class="st-warn">${esc(flagProblem(L.flags))}</div>` : ""}
+      <label title="More llama-server flags, typed as on a command line, added to the end of its start line. One of yours that sets context size, GPU layers or thinking replaces the panel's. Only flags for speed, memory and sampling are allowed. Changing them restarts the LLM on its next use.">Extra flags<input data-l="flags" spellcheck="false" placeholder="e.g. -fa on -t 6" value="${esc(L.flags || "")}"></label>
+      ${flagProblem(L.flags, llmFiles.flags_ok) ? `<div class="st-warn">${esc(flagProblem(L.flags, llmFiles.flags_ok))}</div>` : ""}
       ${smallContext(L.flags) ? `<div class="st-warn">${esc(smallContext(L.flags))}</div>` : ""}
       <div class="st-row">${SAMPLING.map(([k, lab, lo, hi, step]) => `<label title="${k === "temperature" ? "Empty = 0.7." : "Empty = llama-server's general default, not tuned for your model."}">${lab}<input type="number" min="${lo}" max="${hi}" step="${step}" data-l="${k}" value="${L[k] ?? ""}" placeholder="${k === "temperature" ? "0.7" : "general"}"></label>`).join("")}</div>
       <div class="st-dim">An empty Temperature uses 0.7; any other empty box uses llama-server's general value, not one tuned for your model. Recommended model: Qwen4 35B A3B with its vision file, which also suits cards with little memory. Its settings with Thinking off: temperature 0.7, top P 0.8, top K 20, min P 0, presence penalty 1.5, repeat penalty 1.0. With Thinking on: temperature 1.0, top P 0.95, presence penalty 0, the rest the same.</div>`;
@@ -795,7 +795,7 @@ export function createStoryPanel(host) {
     try {
       const [p, f] = await Promise.all([api.fetchApi(`${NEXUS}/prefs`, { timeoutMs: null }).then((r) => r.json()), api.fetchApi(`${NEXUS}/llm`, { timeoutMs: null }).then((r) => r.json())]);
       llmPrefs = p.llm || {};
-      llmFiles = { models: f.models || [], mmproj: f.mmproj || [] };
+      llmFiles = { models: f.models || [], mmproj: f.mmproj || [], flags_ok: f.flags_ok || [] };
       wearLook({ look: p.look || "obsidian", themes: p.themes || [] });
     } catch (e) { console.warn("[Story] LLM setup", e); }
     renderLlm();

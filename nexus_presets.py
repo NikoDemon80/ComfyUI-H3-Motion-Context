@@ -250,6 +250,11 @@ def clean_llm(data):
         v = str(data.get(k) or "")
         v = "".join(c for c in v if c >= " " and c != "\x7f")
         out[k] = v.strip()[:LLM_TEXT_MAX]
+    # kept, and shown, without the user's name (nexus_llm reads ~ back)
+    home = os.path.expanduser("~")
+    exe = out["exe"].strip('"')
+    if len(home) > 3 and os.path.normcase(exe).startswith(os.path.normcase(home) + os.sep):
+        out["exe"] = "~" + exe[len(home):]
     try:
         out["ctx"] = min(CTX_MAX, max(CTX_MIN, int(data.get("ctx", LLM_DEFAULTS["ctx"]))))
     except (TypeError, ValueError):
