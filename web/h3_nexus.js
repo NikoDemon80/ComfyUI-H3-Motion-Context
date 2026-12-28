@@ -613,11 +613,26 @@ const LLM_DEFAULTS = { own_server: false, url: "", own_model: "", exe: "", model
 // package (nexus_claude.py). An empty model name means CLAUDE_MODEL there.
 const CLAUDE_URL = "https://api.anthropic.com", CLAUDE_MODEL = "claude-opus-5-6";
 const isClaude = (url) => /^(https:\/\/)?api\.anthropic\.com(:443)?(\/v1)?\/?$/i.test(String(url || "").trim());
-// Claude Code is one more, at an address that is not a web address: the
-// claude program on the computer ComfyUI runs on is run for each request,
-// with its own sign-in (nexus_claude_code.py).
-const CLAUDE_CODE_URL = "claude-code://this-computer";
-const isClaudeCode = (url) => /^claude-code:/i.test(String(url || "").trim());
+// Cloud services: Claude, Codex and Grok, each asked through its own program
+// on the computer ComfyUI runs on, with the sign-in it has there
+// (nexus_cloud.py, whose SERVICES these mirror). Each is one more server of
+// your own, at an address that is not a web address. They are peers: one
+// entry each, and the panel is drawn from the entry. byKey: the service can
+// also be asked at a web address with an API key (nexus_claude.py).
+const CLOUD = [
+  { id: "claude", name: "Claude", program: "Claude Code", exe: "claude", url: "claude-code://this-computer",
+    signIn: "claude", pictures: true, byKey: CLAUDE_URL },
+  { id: "codex", name: "Codex", program: "Codex CLI", exe: "codex", url: "codex://this-computer",
+    signIn: "codex login", pictures: true },
+  { id: "grok", name: "Grok", program: "Grok Build", exe: "grok", url: "grok://this-computer",
+    signIn: "grok login", pictures: false },
+];
+// The service a saved address means, through its program or with a key.
+const cloudOf = (url) => {
+  const u = String(url || "").trim().toLowerCase();
+  return CLOUD.find((s) => u.startsWith(s.url.split("//")[0] + "//")) || (isClaude(u) ? CLOUD[0] : null);
+};
+const cloudByKey = (url) => isClaude(url);
 let PREFS = { look: "obsidian", font_px: 13, font_px_full: 11, live_preview: false, llm: { ...LLM_DEFAULTS } };
 let PREFS_LOADED = false;
 let PREFS_LOADING = null;
@@ -934,6 +949,7 @@ app.registerExtension({
         song: () => !!st.song,
         locked: () => rendering() ? "Wait for the render to finish." : enhBusy ? "The LLM is busy with a description or the enhancer." : "",
         problem: () => !llmReady() ? "Pick the LLM under Enhancer first."
+          : blind() ? `${blind().program} can't be handed pictures, and every clip after the first is written from how the last one ended. Pick another LLM under Enhancer.`
           : !canVision() ? "Pick a vision file (mmproj) under Enhancer: every clip after the first is written from how the last one ended." : "",
         ask: async (path, more = {}) => {
           const send = () => storyPost(`/h3_motion_context/story/${path}`, { nexus: storyState(), node: ensureIoId(), ...more });
@@ -3290,8 +3306,8 @@ app.registerExtension({
           sum: () => st.refine !== false ? `${st.start_noise}% · ${st.upscale_steps} steps` : "off", body: refineBody },
         { key: "video", side: "right", label: "Video", keys: "video codec h.264 h.265 hevc prores crf low-res quality encode speed keep frames",
           sum: () => `${st.codec}${st.codec !== "ProRes" ? ` · CRF ${st.crf}` : ""}`, body: videoBody },
-        { key: "enhancer", label: "Enhancer", keys: "enhancer llm llama llama.cpp server gguf mmproj vision describe caption system prompt context gpu layers",
-          sum: () => LC().own_server ? (isClaudeCode(LC().url) ? "Claude Code" : isClaude(LC().url) ? "Claude" : "your server") : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
+        { key: "enhancer", label: "Enhancer", keys: "enhancer llm llama llama.cpp server gguf mmproj vision describe caption system prompt context gpu layers cloud services claude codex grok",
+          sum: () => LC().own_server ? (cloudOf(LC().url) ? (cloudByKey(LC().url) ? cloudOf(LC().url).name : cloudOf(LC().url).program) : "your server") : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
         { key: "look", label: "Appearance", keys: "appearance look theme color colour obsidian console mint chocolate cyber text size font",
           sum: () => `${(LOOKS.find((l) => l.id === PREFS.look) || LOOKS[0]).label} · ${fontNow()} px`, body: lookBody },
         { key: "help", label: "Help", keys: "help guide how " + HELP.map((t) => `${t.title} ${t.keys} ${t.points.join(" ")}`).join(" "),
@@ -4209,7 +4225,9 @@ app.registerExtension({
       const libFor = (k) => (LLM && LLM.prompts && LLM.prompts[k]) || [BUILT_IN];
       const sysName = (k) => { const n = (st.sys_prompts || {})[k]; return n && libFor(k).includes(n) ? n : BUILT_IN; };
       const llmReady = () => LC().own_server ? !!String(LC().url || "").trim() : !!LC().model;
-      const canVision = () => llmReady() && (LC().own_server || !!LC().mmproj);
+      // a cloud service whose program can't be handed pictures
+      const blind = () => { const s = LC().own_server && cloudOf(LC().url); return s && !s.pictures && !cloudByKey(LC().url) ? s : null; };
+      const canVision = () => llmReady() && !blind() && (LC().own_server || !!LC().mmproj);
       const rendering = () => busy() || !!job || jobs.length > 0;
       const rmInfo = (name) => (RMLIB && name ? RMLIB[name] : null);
       const rmText = (d) => {
@@ -4239,6 +4257,7 @@ app.registerExtension({
       };
       const describeWhy = () => rendering() ? "Wait for the render to finish."
         : !llmReady() ? "Set up the LLM under Enhancer first."
+        : blind() ? `${blind().program} can't be handed pictures. Pick another LLM under Enhancer to describe them.`
         : !canVision() ? "Pick a vision file (mmproj) under Enhancer to describe pictures." : "";
       const notesBlock = () => {
         const t = noteTargets();
@@ -4507,20 +4526,23 @@ app.registerExtension({
       const enhBody = () => {
         const L = LLM || {};
         const C = LC();
-        const own = !!C.own_server, cc = own && isClaudeCode(C.url), cl = cc || (own && isClaude(C.url));
+        const own = !!C.own_server, svc = own ? cloudOf(C.url) : null, keyed = !!svc && cloudByKey(C.url);
         const run = L.running;
         const models = L.models || [], projs = L.mmproj || [];
         return `
-          <div class="nx-seg full">${[["0", "Nexus runs llama-server"], ["1", "My own server"], ["claude", "Claude"]].map(([v, l]) =>
-            `<button data-llmown="${v}" class="${(cl ? "claude" : own ? "1" : "0") === v ? "on" : ""}">${l}</button>`).join("")}</div>
-          ${cl ? `
-            <div class="nx-seg full" title="How Claude is asked: with an Anthropic API key, or through Claude Code installed on the computer ComfyUI runs on, with the sign-in it has there.">${[["key", "With an API key"], ["cli", "With Claude Code"]].map(([v, l]) =>
-              `<button data-claudevia="${v}" class="${(cc ? "cli" : "key") === v ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}
-          ${cc ? `
-            <div class="nx-field" title="Which Claude model to use: a short name like opus or sonnet, or a full one like ${CLAUDE_MODEL}. Empty: the model Claude Code is set to use."><span class="nx-lbl">Model name</span>
-              <input class="nx-in" data-lf="own_model" value="${esc(C.own_model || "")}" placeholder="Claude Code's own" spellcheck="false"/></div>
-            <span class="nx-note">Nexus runs the claude program on the computer ComfyUI runs on, once for each request, with the sign-in it has there. Install Claude Code on that computer and run claude once to sign in. It is run without tools, so it only writes text, and it can describe pictures. It takes no memory here, so nothing is unloaded for it or before renders. Temperature, the other sampling settings, the seed and the longest answer are not used.</span>`
-          : cl ? `
+          <div class="nx-seg full">${[["0", "Nexus runs llama-server"], ["1", "My own server"], ["cloud", "Cloud services"]].map(([v, l]) =>
+            `<button data-llmown="${v}" class="${(svc ? "cloud" : own ? "1" : "0") === v ? "on" : ""}">${l}</button>`).join("")}</div>
+          ${svc ? `
+            <div class="nx-seg full" title="Which service writes for you. Each is asked through its own program, installed and signed in on the computer ComfyUI runs on.">${CLOUD.map((s) =>
+              `<button data-cloud="${s.id}" class="${s === svc ? "on" : ""}">${s.name}</button>`).join("")}</div>
+            ${svc.byKey ? `
+            <div class="nx-seg full" title="How ${svc.name} is asked: through ${svc.program} installed on the computer ComfyUI runs on, with the sign-in it has there, or with an API key.">${[["cli", `With ${svc.program}`], ["key", "With an API key"]].map(([v, l]) =>
+              `<button data-cloudvia="${v}" class="${(keyed ? "key" : "cli") === v ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}` : ""}
+          ${svc && !keyed ? `
+            <div class="nx-field" title="Which model ${svc.name} uses, named the way ${svc.program} itself takes it. Empty: the model ${svc.program} is set to use."><span class="nx-lbl">Model name</span>
+              <input class="nx-in" data-lf="own_model" value="${esc(C.own_model || "")}" placeholder="${svc.program}'s own" spellcheck="false"/></div>
+            <span class="nx-note">Nexus runs the ${svc.exe} program on the computer ComfyUI runs on, once for each request, with the sign-in it has there. Install ${svc.program} on that computer and run ${svc.signIn} once to sign in. It is run so that it only writes text${svc.pictures ? ", and it can describe pictures" : ". It can't be handed pictures, so Describe and Story need another LLM"}. It takes no memory here, so nothing is unloaded for it or before renders. Temperature, the other sampling settings, the seed and the longest answer are not used.</span>`
+          : keyed ? `
             <div class="nx-field" title="Your Anthropic API key. Kept on this computer, sent only to api.anthropic.com, and never in a workflow. Empty: ANTHROPIC_API_KEY on the computer ComfyUI runs on is used."><span class="nx-lbl">Anthropic API key</span>
               <div class="nx-row"><input class="nx-in" type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${C.api_key_set ? "Saved. Type a new one to replace it" : "Empty: ANTHROPIC_API_KEY is used"}"/>
               ${C.api_key_set ? `<button class="nx-btn sm" data-lkeydel>Remove</button>` : ""}</div></div>
@@ -4559,9 +4581,9 @@ app.registerExtension({
             ${sw('data-lpt="free_comfy"', C.free_comfy !== false, "Make room first", C.free_comfy !== false
               ? "ComfyUI's models are unloaded before the LLM loads. The next render loads them again."
               : "Off: the LLM loads beside whatever ComfyUI has loaded")}`)}`}
-          ${cl ? sw('data-lpt="thinking"', C.thinking === true, "Think harder", C.thinking === true
-            ? `Claude works at high effort on Enhance and every Story step. Slower, and it ${cc ? "uses more of your Claude plan" : "costs more"}.`
-            : "Off: medium effort. Claude always thinks before it answers.")
+          ${svc ? sw('data-lpt="thinking"', C.thinking === true, "Think harder", C.thinking === true
+            ? `${svc.name} works at high effort on Enhance and every Story step. Slower, and it ${keyed ? "costs more" : `uses more of your ${svc.name} plan`}.`
+            : `Off: medium effort. ${svc.name} decides how much to think before it answers.`)
           : sw('data-lpt="thinking"', C.thinking === true, "Thinking", C.thinking === true
             ? "The LLM thinks before Enhance and every Story step. Slower, and it uses more memory."
             : "Off: it answers straight away, which is faster")}
@@ -4579,18 +4601,28 @@ app.registerExtension({
         const $$ = (sel) => scope.querySelectorAll(sel);
         $$("[data-llmown]").forEach((b) => b.onclick = (e) => {
           e.stopPropagation();
-          // Claude is your own server at Anthropic's address: picking it sets
-          // the address, and going back to your own server clears it
-          const v = b.dataset.llmown, was = isClaude(LC().url) || isClaudeCode(LC().url);
+          // a cloud service is your own server at the service's address:
+          // picking Cloud services sets the first one's, and going back to
+          // your own server clears it. A model name belongs to one of them.
+          const v = b.dataset.llmown, was = !!(LC().own_server && cloudOf(LC().url));
           setLLM("own_server", v !== "0");
-          if (v === "claude" && !was) setLLM("url", CLAUDE_URL);
-          if (v === "1" && was) setLLM("url", "");
+          if (v === "cloud" && !was) { setLLM("url", CLOUD[0].url); setLLM("own_model", ""); }
+          if (v === "1" && was) { setLLM("url", ""); setLLM("own_model", ""); }
           renderRail(); renderEnh(); renderRefs();
         });
-        // the two ways to ask Claude are two addresses
-        $$("[data-claudevia]").forEach((b) => b.onclick = (e) => {
+        // the services are addresses, and so are the ways to ask one
+        $$("[data-cloud]").forEach((b) => b.onclick = (e) => {
           e.stopPropagation();
-          setLLM("url", b.dataset.claudevia === "cli" ? CLAUDE_CODE_URL : CLAUDE_URL);
+          const s = CLOUD.find((c) => c.id === b.dataset.cloud);
+          if (!s || s === cloudOf(LC().url)) return;
+          setLLM("url", s.url); setLLM("own_model", "");
+          renderRail(); renderEnh(); renderRefs();
+        });
+        $$("[data-cloudvia]").forEach((b) => b.onclick = (e) => {
+          e.stopPropagation();
+          const s = cloudOf(LC().url);
+          if (!s || !s.byKey) return;
+          setLLM("url", b.dataset.cloudvia === "key" ? s.byKey : s.url);
           renderRail(); renderEnh(); renderRefs();
         });
         $$("[data-lf]").forEach((el) => {

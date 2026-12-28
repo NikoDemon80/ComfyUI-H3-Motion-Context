@@ -390,31 +390,63 @@ async function test(app, api) {
   check(!saves.some((d, i) => i !== keyAt && JSON.stringify(d).includes("sk-secret"))
     && b.field("[data-lkey]").value === "" && !JSON.stringify(b.state()).includes("sk-secret"), "the key is not kept in the page");
   b.change("[data-ln=max_tokens]", "");
-  // Claude: your own server at Anthropic's address, with no address box
+  // Cloud services: Claude, Codex and Grok as peers, each a server of your
+  // own at its service's address, with no address box and no key
   const lastLLM = () => calls.filter(([p]) => p.endsWith("/prefs")).at(-1)[1].llm;
-  b.field("[data-llmown='claude']").click();
-  await new Promise((r) => setTimeout(r, 400));
-  check(lastLLM().own_server === true && lastLLM().url === "https://api.anthropic.com", "Claude sets Anthropic's address");
-  check(b.field("[data-llmown='claude']").classList.contains("on") && !b.field("[data-llmown='1']").classList.contains("on"),
-    "Claude is the one picked");
+  const llmNow = () => Object.assign({}, ...calls.filter(([p, d]) => p.endsWith("/prefs") && d && d.llm).map(([, d]) => d.llm));
+  const prefsSaved = () => new Promise((r) => setTimeout(r, 400));
+  const on = (sel) => b.field(sel).classList.contains("on");
+  b.change("[data-lf=own_model]", "my-local-model");
+  b.field("[data-llmown='cloud']").click();
+  await prefsSaved();
+  check(on("[data-llmown='cloud']") && !on("[data-llmown='1']") && !on("[data-llmown='0']"), "Cloud services is the one picked");
+  const names = [...b.field("[data-cloud]").parentElement.querySelectorAll("[data-cloud]")].map((x) => `${x.dataset.cloud}:${x.textContent}`);
+  check(names.join(" ") === "claude:Claude codex:Codex grok:Grok", "the three services side by side: " + names.join(" "));
+  check(llmNow().own_server === true && llmNow().url === "claude-code://this-computer" && on("[data-cloud='claude']"),
+    "the first service is picked to start with, at its own address");
+  check(b.field("[data-lf=own_model]").value === "", "another server's model name is not carried over");
+  const SERVICES = [["claude", "claude-code://this-computer", "Claude Code", "claude"],
+                    ["codex", "codex://this-computer", "Codex CLI", "codex login"],
+                    ["grok", "grok://this-computer", "Grok Build", "grok login"]];
+  for (const [id, url, program, signIn] of SERVICES) {
+    b.field(`[data-cloud='${id}']`).click();
+    await prefsSaved();
+    check(llmNow().own_server === true && llmNow().url === url, `${id} sets its own address`);
+    check(on("[data-llmown='cloud']") && on(`[data-cloud='${id}']`)
+      && b.field("[data-cloud]").parentElement.querySelectorAll("[data-cloud].on").length === 1, `${id} is the one picked`);
+    check(!b.field("[data-lf=url]") && !b.field("[data-lkey]") && !b.field("[data-ln=max_tokens]")
+      && b.field("[data-lf=own_model]").placeholder === `${program}'s own`, `${id} asks for a model at most`);
+    const note = b.field("[data-lf=own_model]").closest(".nx-field").parentElement.querySelector(".nx-note").textContent;
+    check(note.includes(`Install ${program}`) && note.includes(`run ${signIn} once to sign in`), `${id} says what to install and how to sign in`);
+    check(b.field('[data-lpt="thinking"]').textContent.includes("Think harder"), `${id}: Thinking is Think harder`);
+    b.change("[data-lf=own_model]", `${id}-model`);
+  }
+  check(b.field("[data-lf=own_model]").value === "grok-model", "a model name is kept for the service it was typed for");
+  b.field("[data-cloud='codex']").click();
+  await prefsSaved();
+  check(b.field("[data-lf=own_model]").value === "" && lastLLM().own_model === "", "and not handed to the next service");
+  check(!b.field("[data-cloudvia]"), "a service with one way to be asked shows no second choice");
+  // a service whose program can't be handed pictures says so where pictures are needed
+  b.field("[data-cloud='grok']").click();
+  await prefsSaved();
+  check(b.field("[data-lf=own_model]").closest(".nx-field").parentElement.querySelector(".nx-note").textContent.includes("can't be handed pictures"),
+    "Grok says it can't be handed pictures");
+  // Claude can also be asked with an API key, at Anthropic's address
+  b.field("[data-cloud='claude']").click();
+  await prefsSaved();
+  check(on("[data-cloudvia='cli']") && b.field("[data-cloudvia='cli']").textContent === "With Claude Code", "Claude starts with its program");
+  b.field("[data-cloudvia='key']").click();
+  await prefsSaved();
+  check(lastLLM().url === "https://api.anthropic.com" && on("[data-llmown='cloud']") && on("[data-cloud='claude']") && on("[data-cloudvia='key']"),
+    "Claude with an API key sets Anthropic's address");
   check(!b.field("[data-lf=url]") && b.field("[data-lkey]") && b.field("[data-lf=own_model]").placeholder === "claude-opus-5-6",
-    "Claude asks for a key and a model, not an address");
-  // Claude Code: the other way to ask Claude, with no key and no answer length
-  check(b.field("[data-claudevia='key']").classList.contains("on"), "Claude starts with an API key");
-  b.field("[data-claudevia='cli']").click();
-  await new Promise((r) => setTimeout(r, 400));
-  check(lastLLM().own_server === true && lastLLM().url === "claude-code://this-computer", "Claude Code sets its own address");
-  check(b.field("[data-llmown='claude']").classList.contains("on") && b.field("[data-claudevia='cli']").classList.contains("on")
-    && !b.field("[data-lkey]") && !b.field("[data-ln=max_tokens]") && !b.field("[data-lf=url]")
-    && b.field("[data-lf=own_model]").placeholder === "Claude Code's own", "Claude Code asks for a model at most");
-  b.field("[data-claudevia='key']").click();
-  await new Promise((r) => setTimeout(r, 400));
-  check(lastLLM().url === "https://api.anthropic.com" && !!b.field("[data-lkey]"), "back to the API key");
-  b.field("[data-claudevia='cli']").click();
-  await new Promise((r) => setTimeout(r, 400));
+    "which asks for a key and a model, not an address");
+  b.field("[data-cloudvia='cli']").click();
+  await prefsSaved();
+  check(lastLLM().url === "claude-code://this-computer" && !b.field("[data-lkey]"), "back to Claude Code");
   b.field("[data-llmown='1']").click();
-  await new Promise((r) => setTimeout(r, 400));
-  check(lastLLM().own_server === true && lastLLM().url === "" && b.field("[data-lf=url]").value === "",
+  await prefsSaved();
+  check(llmNow().own_server === true && llmNow().url === "" && b.field("[data-lf=url]").value === "",
     "back to your own server: the address is yours to type");
   b.change("[data-lf=url]", "http://box:8080");
   // Thinking: off to start with, on both kinds of server

@@ -1,10 +1,12 @@
 """Claude as the LLM behind the enhancer, the captions and Story.
 
 Claude is a server of your own whose address is https://api.anthropic.com:
-under Enhancer, Claude sets that address, and asks for an Anthropic API key
-and a Claude model name (empty: claude-opus-5-6). Nothing is
-loaded on this computer, so there is no memory to make room for and
-nothing to unload before a render.
+under Enhancer, Cloud services, Claude, With an API key sets that address,
+and asks for an Anthropic API key and a Claude model name (empty:
+claude-opus-5-6). Nothing is loaded on this computer, so there is no memory
+to make room for and nothing to unload before a render. (The other way to
+ask Claude, and the way Codex and Grok are asked, is the service's own
+program: nexus_cloud.py.)
 
 Requests go through Anthropic's own Python package, which is not part of
 ComfyUI: install it into ComfyUI's Python with `pip install anthropic`. It
