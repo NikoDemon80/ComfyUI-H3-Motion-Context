@@ -116,6 +116,12 @@ def main():
     ud = eng.parse_user_dialogue('Natalie: So I got a new job.\n\nJay: "No way."\nWhat a day.')
     check("your lines parsed", [(l["speaker"], l["text"]) for l in ud] ==
           [("Natalie", "So I got a new job."), ("Jay", "No way."), ("", "What a day.")], ud)
+    ja = eng.parse_user_dialogue("太郎：「もう会えないと思ってた。」\n花子: 私も。\n「風が気持ちいい。」\nそうだ。例：これ")
+    check("a wide colon and corner quotes work", [(l["speaker"], l["text"]) for l in ja] ==
+          [("太郎", "もう会えないと思ってた。"), ("花子", "私も。"), ("", "風が気持ちいい。"), ("", "そうだ。例：これ")], ja)
+    ja = eng.parse_script("太郎：「もう会えない: と思ってた。」\nHana: I know。")
+    check("and in what the LLM writes", [(l["speaker"], l["text"]) for l in ja] ==
+          [("太郎", "もう会えない: と思ってた。"), ("Hana", "I know。")], ja)
     rem = eng.remaining_user_lines(ud, [{"lines": [{"speaker": "Natalie", "text": "So I got a new job."}]}])
     check("your lines not yet spoken", [l["text"] for l in rem] == ["No way.", "What a day."], rem)
 

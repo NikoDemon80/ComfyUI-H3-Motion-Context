@@ -744,14 +744,42 @@ def _decode_video(out, vae, audio_vae, trim, drop, video_path, track=None,
         # Keep the join sound before Trim cuts it away.
         join = view.join_sound(audio["waveform"][0].float().cpu().numpy(),
                                int(audio["sample_rate"]), trim, reg.FPS)
+    last = bool(track and track["last"])
+    whole, sound = images, audio
     images, audio = mc.MiniMaxH3MotionContextTrim().trim(
         images, trim, audio, fps=reg.FPS, match_tail=True, geiru_drop=drop,
-        last_clip=bool(track and track["last"]))
-    encoder = write_clip_video(images, audio, video_path,
-                               **({"kbps": tracks.KBPS} if track else {}), crf=crf)
+        last_clip=last)
+    how = dict({"kbps": tracks.KBPS} if track else {}, crf=crf)
+    encoder = write_clip_video(images, audio, video_path, **how)
+    if drop and not last:
+        _save_ending(whole, sound, int(drop), video_path, how)
     if join is not None:
         view.save_join(view.join_path(video_path), join)
     return images.shape, audio is not None, encoder
+
+
+def _save_ending(images, audio, drop, video_path, how):
+    """Keep the frames and sound Geiru drop cut, beside the clip. Nothing
+    but the chain movie needs them, so a failure costs only that."""
+    try:
+        at = int(images.shape[0]) - drop
+        tail = None
+        if audio is not None and audio.get("waveform") is not None:
+            import torch
+            rate = int(audio["sample_rate"])
+            start = int(round((at - view.END_LEAD) / float(reg.FPS) * rate))
+            want = int(round((at + drop) / float(reg.FPS) * rate)) - start
+            wave = audio["waveform"][..., start:start + want]
+            if int(wave.shape[-1]) < want:
+                wave = torch.nn.functional.pad(
+                    wave, (0, want - int(wave.shape[-1])))
+            tail = {"waveform": wave, "sample_rate": rate}
+        part = os.path.splitext(video_path)[0] + ".part.mp4"
+        write_clip_video(images[at:], tail, part, **how)
+        os.replace(part, view.end_path(video_path))
+    except Exception as e:
+        log.warning("[Nexus] This clip's ending was not kept for the chain "
+                    "movie: %s", e)
 
 
 def _sampler_model(ready, cfg, s, trim):

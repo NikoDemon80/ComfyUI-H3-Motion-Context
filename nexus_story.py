@@ -54,6 +54,11 @@ class NexusWhere(story.Where):
         self.ends = os.path.join(self.folder, self.name + "_story_ends")
         self.progress = os.path.join(self.ends, "progress.json")
 
+    def wipe(self):
+        data = super().wipe()
+        _drop_blank(self.s["chain"])
+        return data
+
     # ---- what the panel says ----
 
     def timing(self):
@@ -246,3 +251,31 @@ def write_for_run(st, node, report):
     report(stage="story", state="done",
            note="%.0fs" % (time.perf_counter() - t0) if wrote else "already written")
     return dict(st, user_prompt=entry["prompt"], use_enhanced=False)
+
+
+def _drop_blank(chain):
+    """Delete the story file once it has been started over and the chain has
+    no clips left. It then only says when that was, which matters while the
+    old film's clips are still there."""
+    folder = os.path.join(view.output_dir(), *reg.chain_rel(chain).split("/"))
+    path = os.path.join(folder, "clip_story.json")
+    try:
+        if any(n.endswith(".safetensors") for n in os.listdir(folder)):
+            return
+        data = eng.load(path)
+        if data["clips"] or set(data) - {"version", "clips", "started"}:
+            return
+        os.remove(path)
+    except (OSError, RuntimeError):
+        pass            # none there, or not readable: leave it
+
+
+def clear_chain(chain):
+    """Clear latents, and the story file with them if it is blank."""
+    done = view.clear_chain(chain)
+    if story.LOCK.acquire(blocking=False):
+        try:
+            _drop_blank(chain)
+        finally:
+            story.LOCK.release()
+    return done

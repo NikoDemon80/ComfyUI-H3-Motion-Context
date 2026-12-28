@@ -10,7 +10,9 @@ const browser = process.argv[2] || (process.platform === "win32"
   ? String.raw`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe` : "chromium");
 const web = (name) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
 const moduleURL = (code) => "data:text/javascript;base64," + Buffer.from(code).toString("base64");
-const shared = web("h3_story_panel.js").replace('import { api } from "../../scripts/api.js";', "const api = window.storyApi;");
+const API = 'import { api } from "../../scripts/api.js";';
+const shared = web("h3_story_panel.js").replace(API, "const api = window.storyApi;")
+  .replace("./h3_file_menu.js", moduleURL(web("h3_file_menu.js").replace(API, "const api = window.storyApi;")));
 const panel = web("h3_story.js").replace('import { app } from "../../scripts/app.js";', "")
   .replace("./h3_story_panel.js", moduleURL(shared));
 

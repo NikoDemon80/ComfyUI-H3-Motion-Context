@@ -11,9 +11,13 @@ const browser = process.argv[2] || (process.platform === "win32"
   ? String.raw`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe` : "chromium");
 const web = (name) => readFileSync(new URL(`../web/h3_nexus${name}.js`, import.meta.url), "utf8");
 const moduleURL = (code) => "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+const fileMenu = moduleURL(readFileSync(new URL("../web/h3_file_menu.js", import.meta.url), "utf8")
+  .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;"));
 const panel = web("").replace('import { app } from "../../scripts/app.js";', "")
   .replace('import { api } from "../../scripts/api.js";', "")
+  .replace("./h3_file_menu.js", fileMenu)
   .replace("./h3_story_panel.js", moduleURL(readFileSync(new URL("../web/h3_story_panel.js", import.meta.url), "utf8")
+    .replace("./h3_file_menu.js", fileMenu)
     .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;")))
   .replace("./h3_nexus_help.js", moduleURL(web("_help")))
   .replace("./h3_nexus_viewer.js", moduleURL(web("_viewer").replace(
@@ -89,6 +93,7 @@ async function test(app, api) {
       picked = body.take;
       data = { picked };
     }
+    else if (path.endsWith("/upscales/clear")) data = body.sure ? { removed: 3, locked: 0 } : { upscales: 3, bytes: 2.44e9 };
     else if (path.endsWith("/chain/clear")) data = { slots: 1, removed: 1, locked: 0 };
     else if (path.endsWith("/upscale_status")) data = picked === 2 && !finishStatus
       ? await new Promise((resolve) => { finishStatus = resolve; }) : videos || { clips: 0 };
@@ -199,6 +204,11 @@ async function test(app, api) {
   const name = a.field("[data-pname]");
   name.value = "With Geiru";
   name.dispatchEvent(new Event("input"));
+  // Enter while picking a Japanese word is not Save
+  const savedBefore = saved.length;
+  name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+  await tick();
+  check(saved.length === savedBefore, "Enter inside a word being typed saves nothing");
   a.field("[data-psave]").click();
   await tick();
   const p = saved.at(-1)?.plugins?.[G];
@@ -239,12 +249,30 @@ async function test(app, api) {
   check(y() === before && rail.scrollTop === scroll && finish() === control
     && a.field("[data-upmain]").textContent.trim() === "Upscale clip 1", "Finish updates in place after pick");
   a.field("[data-cb=clear]").click();
+  for (const [typed, folder] of [["\u30c6\u30b9\u30c8", "\u30c6\u30b9\u30c8"], ["\u6771\u4eac/\u591c 2", "\u6771\u4eac/\u591c_2"], ["e\u0301te\u0301", "\u00e9t\u00e9"], ["\u0939\u093f\u0928\u094d\u0926\u0940", "\u0939\u093f\u0928\u094d\u0926\u0940"], ["a<b>|?*c", "a_b____c"], ["../x", "x"]]) {
+    a.change("[data-c=chain_folder]", typed);
+    check(a.state().chain_folder === folder, `chain name ${typed}: ${a.state().chain_folder}`);
+  }
+  a.change("[data-c=chain_folder]", "Scene A");
+  a.field("[data-cb=clear]").click();
   a.change("[data-c=chain_folder]", "Scene B");
   a.field("[data-cb=clear]").click();
   check(!calls.some(([path]) => path.endsWith("/chain/clear")), "old confirmation invalidated");
   a.field("[data-cb=clear]").click();
   await tick();
   check(calls.filter(([path]) => path.endsWith("/chain/clear")).map(([, data]) => data.chain).join() === "Scene_B", "confirmed folder");
+  const upButton = () => a.field("[data-cb=clearup]"), upCalls = () => calls.filter(([path]) => path.endsWith("/upscales/clear")).map(([, data]) => data);
+  const stopAt = a.field("[data-stopnow]").getBoundingClientRect(), latAt = a.field("[data-cb=clear]").getBoundingClientRect(), upAt = upButton().getBoundingClientRect();
+  check(upAt.top === latAt.top && upAt.left > latAt.left && stopAt.top > latAt.top && stopAt.left === latAt.left && Math.abs(stopAt.right - upAt.right) < 1, "Clear upscales right of Clear latents, Stop full width below");
+  upButton().click();
+  await tick();
+  check(/Sure/.test(upButton().textContent) && upCalls().length === 1 && !upCalls()[0].sure, "Clear upscales asks first");
+  a.change("[data-c=chain_folder]", "Scene A");
+  check(!/Sure/.test(upButton().textContent), "another chain asks again");
+  a.change("[data-c=chain_folder]", "Scene B");
+  upButton().click(); await tick();
+  upButton().click(); await tick();
+  check(upCalls().at(-1).sure === true && upCalls().at(-1).chain === "Scene_B" && !/Sure/.test(upButton().textContent), "Clear upscales on the second click");
   a.field("[data-pload]").click();
   await tick();
   const qualities = calls.filter(([p]) => p.endsWith("/upscale_status")).map(([, data]) => data.mp4.crf);
@@ -589,9 +617,14 @@ async function test(app, api) {
   check(queue.length === had && sn.state().clip_index === 2 && sn.field("[data-ctl]").textContent.includes("the story's last one"),
     "Chain stops at the story's last clip");
   // Start over goes back to clip 1, where the new film starts
-  window.confirm = () => true;
+  window.confirm = () => { throw Error("a popup leaves full screen"); };
   const n2 = calls.length;
-  sn.field('.h3st [data-act="over"]').click();
+  const overBtn = sn.field('.h3st [data-act="over"]');
+  overBtn.click(); await tick();
+  check(overBtn.textContent.includes("Click again") && overBtn.classList.contains("sure")
+    && !calls.some(([path]) => path.endsWith("/start_over")), "Start over asks in the button");
+  overBtn.click();
+  check(overBtn.textContent === "Start over" && !overBtn.classList.contains("sure"), "and is itself again after");
   await new Promise((r) => setTimeout(r, 200));
   const overs = calls.slice(n2).filter(([p]) => p.endsWith("/story/start_over"));
   check(sn.state().clip_index === 1 && overs.at(-1)?.[1].nexus.clip_index === 1, "Start over goes back to clip 1");
@@ -681,6 +714,59 @@ async function test(app, api) {
   await wait(100);
   check(sn.state().scheduler === "bong_tangent" && sched().value === "bong_tangent"
     && sched().selectedOptions[0].textContent.includes("(missing)") && warns().includes("scheduler bong_tangent isn't in this ComfyUI"), "a missing one stays picked and is said");
+  // ---- the file menu ----
+  {
+  const fm = new Node();
+  fm.id = 20; fm.onNodeCreated(); nodes.push(fm);
+  fm.widget.setValue(JSON.stringify({ io_id: "files-io", execState: { chain_folder: "demo", mode: "ref", ref_images: [{ name: "a.png" }] } }));
+  fm.onAdded(); await wait(300);
+  const fetchPlain = api.fetchApi, urlPlain = api.apiURL, asked = [], small = [];
+  api.apiURL = (path) => { if (path.includes("/thumb?")) { small.push(path); return "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="; } return urlPlain(path); };
+  const answer = (d, ok = true) => ({ ok, status: ok ? 200 : 400, json: async () => d });
+  api.fetchApi = async (path, o = {}) => {
+    if (path.includes("/nexus/files/bring")) { asked.push(["bring", JSON.parse(o.body).name]); return answer({ name: "from_output/x_" + JSON.parse(o.body).name.split("/").pop() }); }
+    if (path.includes("/nexus/files?")) {
+      const q = new URL(path, "https://example.invalid").searchParams;
+      asked.push([q.get("from"), q.get("kind")]);
+      return answer({ more: 0, files: q.get("from") === "output" ? [{ name: "Nexus/demo/made.png", size: 5e6, time: 2 }]
+        : [{ name: "one.png", size: 2000, time: 9 }, { name: "faces/<b>two.png", size: 2000, time: 8 }, { name: "faces/old/three.png", size: 2000, time: 7 }] });
+    }
+    return fetchPlain(path, o);
+  };
+  const menu = () => document.querySelector(".h3fm"), mq = (q) => menu().querySelector(q), tiles2 = () => [...menu().querySelectorAll(".tile")];
+  fm.field("[data-refadd=ref_images]").click(); await wait(40);
+  check(menu() && asked.join() === "input,image" && tiles2().length === 3, "Add opens a menu on the page, on the input folder");
+  check(!menu().querySelector(".list b") && tiles2()[1].textContent.includes("<b>two"), "a file name is never read as HTML");
+  check(small.some((p) => p.includes("/nexus/thumb?name=one.png&from=input")), "tiles are small copies");
+  mq("input").value = "three"; mq("input").dispatchEvent(new Event("input"));
+  check(tiles2().length === 1, "search");
+  mq("input").value = ""; mq("select").value = "faces"; mq("select").dispatchEvent(new Event("change"));
+  check(tiles2().length === 2, "a folder, with the ones in it");
+  tiles2()[1].click(); tiles2()[0].click();
+  mq("[data-in=output]").click(); await wait(40);
+  tiles2()[0].click();
+  check(mq("[data-go]").textContent === "Add 3" && tiles2()[0].querySelector(".no").textContent === "3", "several, in the order picked, from both folders");
+  mq("[data-go]").click(); await wait(60);
+  check(!menu() && fm.state().ref_images.map((r) => r.name).join() === "a.png,faces/old/three.png,faces/<b>two.png,from_output/x_made.png", `all added in order: ${JSON.stringify(fm.state().ref_images)}`);
+  check(asked.filter((a) => a[0] === "bring").length === 1, "only the one from output is copied");
+  // no more than H3 takes
+  fm.widget.setValue(JSON.stringify({ io_id: "files-io", execState: { ...fm.state(), ref_images: Array.from({ length: 8 }, (_, i) => ({ name: `${i}.png` })) } })); await wait(40);
+  fm.field("[data-refadd=ref_images]").click(); await wait(40);
+  mq("[data-in=input]").click(); await wait(40);
+  tiles2()[0].click(); await wait(60);
+  check(!menu() && fm.state().ref_images.length === 9, "room for one: a click picks it");
+  // the frame slots, and Esc
+  fm.widget.setValue(JSON.stringify({ io_id: "files-io", execState: { ...fm.state(), mode: "i2v" } })); await wait(40);
+  fm.field("[data-slot=start_image]").click(); await wait(40);
+  check(menu() && !mq("[data-go]"), "a frame slot takes one");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  check(!menu() && !fm.state().start_image, "Esc closes it and changes nothing");
+  fm.field("[data-slot=start_image]").click(); await wait(40);
+  tiles2()[0].click(); await wait(60);
+  check(!menu() && fm.state().start_image === "one.png", "a click fills the slot");
+  api.fetchApi = fetchPlain; api.apiURL = urlPlain;
+  }
+
   // ---- live preview ----
   // a page nobody sees draws no frames: a timer stands in. The panel is
   // one of its own, with nothing queued.
@@ -719,6 +805,10 @@ async function test(app, api) {
   api.dispatchEvent(new CustomEvent("execution_error", { detail: { prompt_id: lr.prompt_id, node_id: String(pn.id), exception_message: "x" } })); await wait(20);
   lsw.click();
   check(pn.state().live_preview === true && lsw.classList.contains("on"), "switched on");
+  await wait(400);
+  check(calls.filter(([p]) => p.endsWith("/prefs")).at(-1)[1].live_preview === true, "and saved for every workflow");
+  pn.widget.setValue(JSON.stringify({ io_id: "live-io", execState: { ...pn.state(), live_preview: false } })); await wait(20);
+  check(pn.state().live_preview === true && lsw.classList.contains("on"), "a workflow saved with it off doesn't turn it off");
   lr = await begin();
   emit("h3mc-nexus/status", { ...loop(3, ["#f00", "#00f", "#0f0"]), ...lr }); await wait(100);
   check(showing() && showing().textContent.includes("step 3 of 8"), "the loop covers the low-res player");

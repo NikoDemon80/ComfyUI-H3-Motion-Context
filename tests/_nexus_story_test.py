@@ -217,6 +217,27 @@ def main():
     w = nx.NexusWhere(s(2, "x"))
     check("a clip made since then still counts", w.next_to_write(eng.load(w.path)) == 2)
 
+    # ---- a blank story file goes with the last clip, either way round ----
+    def slots(rel):
+        folder = os.path.join(fp.get_output_directory(), *rel.split("/"))
+        names = [n for n in os.listdir(folder) if n.endswith(".safetensors")]
+        for n in names:
+            os.remove(os.path.join(folder, n))
+        return len(names)
+    sys.modules["nxst_pkg.nodes"] = types.SimpleNamespace(_clear_clip_slots=slots)
+    w = nx.NexusWhere(s(2, "x"))
+    w.wipe()
+    check("Start over keeps its file while old clips are there", os.path.isfile(w.path))
+    nx.clear_chain("again")
+    check("and Clear latents then takes both", not os.path.exists(w.path)
+          and not any(n.endswith(".safetensors") for n in os.listdir(w.folder)), os.listdir(w.folder))
+    w = nx.NexusWhere(s(1, "x"))
+    story.write(w, eng.load(w.path), 1)
+    nx.clear_chain("again")
+    check("Clear latents keeps a story that is written", len(eng.load(w.path)["clips"]) == 1)
+    w.wipe()
+    check("Start over with no clips left leaves no file", not os.path.exists(w.path))
+
     # ---- the LLM is shared ----
     order = []
     story._not_warm(), setattr(story, "stop_llm", lambda: order.append("stopped"))

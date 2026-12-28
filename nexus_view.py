@@ -48,6 +48,9 @@ TAKE_CAP = 24
 TAKES_SUB = "takes"
 INDEX = "takes.json"
 JOIN_EXT = ".join.npy"
+END_EXT = ".ending"           # an mp4, named so no list of videos shows it
+END_LEAD = 4                  # frames of sound kept before the ending starts:
+#                               compressed sound is rough where a file begins
 FADE_MS = 20.0
 KEEP_PREFIX = "Nexus/kept/Nexus"
 CUTS_SUB = "Nexus/cuts"
@@ -126,6 +129,14 @@ def upscale_dir(chain, clip, out=""):
 
 def join_path(video_path):
     return os.path.splitext(video_path)[0] + JOIN_EXT
+
+
+def end_path(video_path):
+    """The clip's last frames, which Geiru drop cuts from its video for the
+    next clip to make again. The chain movie plays them after the last clip,
+    which has no next one. Its sound starts END_LEAD frames earlier than its
+    picture, for the join."""
+    return os.path.splitext(video_path)[0] + END_EXT
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +253,8 @@ def _take_base(n):
 
 def _take_files(folder, n):
     base = os.path.join(folder, _take_base(n))
-    return base + ".safetensors", base + ".mp4", base + JOIN_EXT
+    return (base + ".safetensors", base + ".mp4", base + JOIN_EXT,
+            base + END_EXT)
 
 
 def _stash(folder, n):
@@ -406,14 +418,15 @@ def _index(folder, *, writing=False):
 
 
 def _install_clip(change, sources, destinations):
-    latent, video, join = sources
-    try:
-        os.stat(join)
-    except FileNotFoundError:
-        join = None
-    change.install(latent, destinations[0])
-    change.install(video, destinations[1])
-    change.install(join, destinations[2])
+    """Latent and video, then the join sound and the ending: a clip without
+    one of those also removes what the clip before it left there."""
+    for i, (src, dst) in enumerate(zip(sources, destinations)):
+        if i > 1:
+            try:
+                os.stat(src)
+            except FileNotFoundError:
+                src = None
+        change.install(src, dst)
 
 
 def _select_take(change, chain, clip, idx, take, out, slot, *, new=False):
@@ -421,7 +434,8 @@ def _select_take(change, chain, clip, idx, take, out, slot, *, new=False):
     folder = change.folder
     if slot is not None:
         dst = clip_video(chain, clip)
-        _install_clip(change, _take_files(folder, take), (slot, dst, join_path(dst)))
+        _install_clip(change, _take_files(folder, take), 
+                      (slot, dst, join_path(dst), end_path(dst)))
     change.switch_upscale(upscale_dir(chain, clip, out), idx["picked"], take, new)
     idx["picked"] = take
     while new and len(idx["takes"]) > TAKE_CAP:
@@ -461,7 +475,8 @@ def _record_take(chain, clip, latent_path, video_path, meta, out, slot):
         idx["slot"] = os.path.relpath(slot or latent_path, output_dir()).replace(
             os.sep, "/")
         with _TakeChange(folder) as change:
-            _install_clip(change, (latent_path, video_path, join_path(video_path)),
+            _install_clip(change, (latent_path, video_path, join_path(video_path),
+                                   end_path(video_path)),
                           _take_files(folder, n))
             _select_take(change, chain, clip, idx, n, out, slot, new=True)
         return n
@@ -480,7 +495,7 @@ def _list_takes(chain, clip, out):
     idx = _index(folder)
     rows = []
     for t in idx["takes"]:
-        _, video, join = _take_files(folder, t["take"])
+        _, video, join, _ = _take_files(folder, t["take"])
         if not os.path.isfile(video):
             continue
         sub, name = where(video)
@@ -507,7 +522,7 @@ def pick_take(chain, clip, take, out=""):
         idx = _index(folder, writing=True)
         if not any(t["take"] == int(take) for t in idx["takes"]):
             raise ValueError("Clip %d has no take %d." % (int(clip), int(take)))
-        latent, video, _ = _take_files(folder, int(take))
+        latent, video = _take_files(folder, int(take))[:2]
         if not (os.path.isfile(latent) and os.path.isfile(video)):
             raise FileNotFoundError("Take %d of clip %d is missing its files."
                                     % (int(take), int(clip)))
@@ -543,14 +558,161 @@ def delete_take(chain, clip, take):
     return {"deleted": int(take), "picked": idx["picked"], "gone": gone}
 
 
+def _delete_tree(folder):
+    """Delete a folder, leaving what Windows has open. How many files."""
+    stuck = []
+    keep = lambda fn, path, exc: stuck.append(path)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=keep)
+    else:
+        shutil.rmtree(folder, onerror=keep)
+    return sum(1 for p in stuck if os.path.isfile(p))
+
+
 def clear_chain(chain):
-    """Clear one confirmed chain without interleaving a pick or publication."""
+    """Clear one confirmed chain without interleaving a pick or publication:
+    its latents, takes and low-res clip videos. The chain movie, upscales,
+    saved copies and files named by hand stay."""
     from . import nexus_registry as reg, nodes as mc
     if not chain or chain != reg.clean_folder(chain):
         raise ValueError("Confirm the chain folder before clearing it.")
     with _LOCK:
         slots = mc._clear_clip_slots(reg.chain_rel(chain))
-        return dict(_clear_takes(chain), slots=slots)
+        done = _clear_takes(chain)
+        videos, locked = _clear_videos(chain)
+        return dict(done, slots=slots, videos=videos,
+                    locked=done["locked"] + locked)
+
+
+def _upscale_folders(chain, out):
+    """Every clip's upscale in the chain's upscale folder, those of clips
+    that have since left the chain included, and the ones put away with
+    takes that are not in use. (them, what is of no use without them, the
+    upscale folder)."""
+    from . import nexus_registry as reg
+    from . import upscale_plan as plan
+    root = os.path.join(output_dir(),
+                        *reg.upscale_rel(_clean(chain), out).split("/"))
+    owner = plan.read_json(os.path.join(root, "chain.json")).get("chain")
+    ours = os.path.normcase(reg.chain_rel(chain)).replace("\\", "/")
+    if owner and owner != ours:
+        raise ValueError("%s holds the upscales of another chain (%s). Set "
+                         "this chain's own upscale output folder first."
+                         % (reg.upscale_rel(_clean(chain), out), owner))
+    found = [os.path.join(root, n)
+             for n in (os.listdir(root) if os.path.isdir(root) else ())
+             if plan.CLIP_DIR.match(n)]
+    takes = os.path.join(chain_video_dir(chain), TAKES_SUB)
+    for clip in (os.listdir(takes) if os.path.isdir(takes) else ()):
+        here = os.path.join(takes, clip)
+        if plan.CLIP_DIR.match(clip) and os.path.isdir(here):
+            found += [os.path.join(here, n) for n in os.listdir(here)
+                      if _STASHED.fullmatch(n)]
+    found = [p for p in found if os.path.isdir(p) and not os.path.islink(p)]
+    rest = []
+    thumbs = os.path.join(root, "thumbs")       # the clips' small previews
+    if os.path.isfile(os.path.join(thumbs, "thumbs.json")) \
+            and not os.path.islink(thumbs):
+        rest.append(thumbs)
+    # chain.json says whose folder this is and how its movie was made
+    record = os.path.join(root, "chain.json")
+    movie = plan.read_json(record).get("movie") or {}
+    names = [os.path.basename(root) + "_upscaled" + e for e in (".mp4", ".mov")]
+    if os.path.isfile(record) and not any(
+            os.path.isfile(os.path.join(root, n))
+            for n in names + [str(movie.get("file") or names[0])]):
+        rest.append(record)
+    return found, rest, root
+
+
+_STASHED = re.compile(r"take_\d{3,}\.upscale")
+
+
+def _tree_size(folder):
+    total = 0
+    for here, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.path.getsize(os.path.join(here, name))
+            except OSError:
+                pass
+    return total
+
+
+def upscales_size(chain, out=""):
+    """What Clear upscales would delete: {"upscales": how many, "rest":
+    other files of theirs, "bytes"}."""
+    with _LOCK:
+        found, rest, _ = _upscale_folders(chain, out)
+    return {"upscales": len(found), "rest": len(rest),
+            "bytes": sum(map(_tree_size, found))}
+
+
+def clear_upscales(chain, out=""):
+    """Delete every clip's upscale: latents, frames and videos. The upscaled
+    movie, saved copies and the low-res chain stay. {"removed": how many,
+    "locked": files Windows had open, left for the next time}."""
+    from . import nexus_registry as reg
+    if not chain or chain != reg.clean_folder(chain):
+        raise ValueError("Confirm the chain folder before clearing it.")
+    with _LOCK:
+        removed = locked = 0
+        found, rest, root = _upscale_folders(chain, out)
+        for folder in found:
+            stuck = _delete_tree(folder)
+            if os.path.isdir(folder):
+                locked += max(1, stuck)
+            else:
+                removed += 1
+        for path in rest if not locked else ():
+            if os.path.isdir(path):
+                locked += _delete_tree(path)
+                continue
+            try:
+                _remove(path)
+            except OSError:
+                locked += 1
+        try:
+            os.rmdir(root)      # only when nothing is left in it
+        except OSError:
+            pass
+    if locked:
+        log.warning("[Nexus] Clear upscales: %d file(s) were in use and stay "
+                    "until the next Clear", locked)
+    return {"removed": removed, "locked": locked}
+
+
+_CLIP_FILE = re.compile(r"clip_\d{5}(?:\.mp4|%s|%s)" % (
+    re.escape(JOIN_EXT), re.escape(END_EXT)))
+
+
+def _clear_videos(chain):
+    """Delete the clip videos and what is kept beside them. Left behind, the
+    next film's chain movie would carry on into them. (clip videos deleted,
+    files in use and left)."""
+    folder = chain_video_dir(chain)
+    videos = locked = 0
+    for name in (os.listdir(folder) if os.path.isdir(folder) else ()):
+        if not _CLIP_FILE.fullmatch(name):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            _remove(path)
+        except OSError:
+            gc.collect()
+            try:
+                _remove(path)
+            except OSError:
+                locked += 1
+                log.warning("[Nexus] Clear: %s is in use and stays until the "
+                            "next Clear", name)
+                continue
+        videos += name.endswith(".mp4")
+    try:
+        os.rmdir(folder)        # only when nothing is left in it
+    except OSError:
+        pass
+    return videos, locked
 
 
 def clear_takes(chain):
@@ -568,13 +730,7 @@ def _clear_takes(chain):
         return {"removed": 0, "locked": 0}
     n = sum(1 for d in os.listdir(folder)
             if os.path.isdir(os.path.join(folder, d)))
-    stuck = []
-    keep = lambda fn, path, exc: stuck.append(path)
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(folder, onexc=keep)
-    else:
-        shutil.rmtree(folder, onerror=keep)
-    locked = sum(1 for p in stuck if os.path.isfile(p))
+    locked = _delete_tree(folder)
     if locked:
         log.warning("[Nexus] Clear: %d take file(s) were in use and stay "
                     "until the next Clear", locked)
@@ -1072,7 +1228,7 @@ def _clip_sound(probe, frames, stream, layout, rate):
     if arr is None:
         return np.zeros((len(stream.codec_context.layout.channels),
                          max(0, n)), np.float32)
-    return _fit(arr, n)
+    return _fit(arr[:, int(round(probe.get("lead", 0) * rate)):], n)
 
 
 # ---------------------------------------------------------------------------
@@ -1350,7 +1506,9 @@ def chain_clip_videos(chain):
 
 
 def _movie_snapshot(chain, work, use_audio):
-    """Called under _LOCK. Capture clip membership, audio and video together."""
+    """Called under _LOCK. Capture clip membership, audio and video together.
+    Returns (videos, joins, whether the last video is the last clip's
+    ending)."""
     paths = chain_clip_videos(chain)
     if len(paths) < 2:
         raise ValueError(
@@ -1371,38 +1529,57 @@ def _movie_snapshot(chain, work, use_audio):
         dst = os.path.join(work, os.path.basename(path))
         _link_or_copy(path, dst)
         copies.append(dst)
-    return copies, joins
+    ending = end_path(paths[-1])
+    ended = os.path.isfile(ending)
+    if ended:
+        dst = os.path.join(work, os.path.basename(ending))
+        _link_or_copy(ending, dst)
+        copies.append(dst)
+    return copies, joins, ended
 
 
 def chain_movie(chain, use_audio=True, gpu=True):
     """The chain movie: clip 1 to the last clip in a row, each clip's sound
     fading into the next one's own at the join, or the audio track the
-    chain was made over in one unbroken piece."""
+    chain was made over in one unbroken piece. The last clip keeps the
+    ending Geiru drop cut from it."""
     import folder_paths
     from . import nexus_song as tracks
     with work_dirs.folder(folder_paths.get_temp_directory(),
                           "nexus_movie_") as work:
         with _LOCK:
-            paths, joins = _movie_snapshot(chain, work, use_audio)
+            paths, joins, ended = _movie_snapshot(chain, work, use_audio)
             rows = tracks.report(_clean(chain)) if use_audio else []
 
         def join(a, b, k, rate):
-            return chain_join(a, b, joins[k], rate)
+            if k < len(joins):
+                return chain_join(a, b, joins[k], rate)
+            # the ending, joined with the sound kept before its start
+            lead = _decode_audio(paths[k], "stereo", rate)
+            if lead is None:
+                return a, b
+            end = int(round(END_LEAD / 24.0 * rate))
+            fade = int(round(FADE_MS * rate / 1000.0))
+            return chain_join(a, b, lead[:, end - fade:end], rate)
 
         # Reading and encoding can take minutes. The movie is made from the
         # copies taken above, so a new take or render can replace a clip
         # meanwhile without changing the movie.
         with _MOVIE_LOCK:
             probed = _probe_inputs(paths)
+            if ended:
+                probed[0][-1]["lead"] = END_LEAD / 24.0
             sound = tracks.movie_sound(rows, sum(
                 p["frames"] for p in probed[0]))
             ext = _movie_container(probed[1]["codec"], paths[0])
             dst = os.path.join(chain_video_dir(chain), CHAIN_MOVIE + "." + ext)
             info = _build_movie(paths, dst, use_audio, gpu, join, probed,
                                 sound)
-    info["clips"] = len(paths)
+    if ended:
+        info["joins"] = info["joins"][:-1]      # not a join
+    info["clips"] = len(paths) - ended
     log.info("[Nexus] Chain movie of %s: %d clips, %d frames (%s).",
-             _clean(chain), len(paths), info["frames"], info["how"])
+             _clean(chain), info["clips"], info["frames"], info["how"])
     return info
 
 

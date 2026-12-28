@@ -1930,6 +1930,12 @@ export function createUpViewer(opts) {
 
   return {
     root: player.root, player, refresh,
+    // Before the clips' upscales are deleted: Windows keeps a video that is open.
+    letGoOfClips: async () => {
+      if (which === null || which === "movie") return;
+      clear("Deleting the upscales...");
+      await new Promise((r) => setTimeout(r, 150));
+    },
     repaint: () => paint(),
     status: currentStatus,
     showing,

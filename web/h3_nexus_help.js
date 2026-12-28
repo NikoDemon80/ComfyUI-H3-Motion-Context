@@ -22,6 +22,7 @@ export const HELP = [
       "First / Last starts the clip on a picture, ends it on one, or both. Add them on the Frames tab.",
       "Reference uses pictures, video, sound and RefMods. Name them in the prompt as Picture 1, Video 1, Audio 1.",
       "A video placed in a sound slot gives only its sound.",
+      "Files are picked from ComfyUI's input and output folders, without leaving full screen. To have a folder of your own there, put it in ComfyUI/input. Browse PC opens your computer's own window.",
     ],
   },
   {
@@ -30,7 +31,7 @@ export const HELP = [
     points: [
       "Approve keeps the clip and makes the next one, which continues from the end of this one.",
       "Chain keeps making clips one after another until it reaches Chain makes, or until you press Stop. 0 means until Stop.",
-      "Reset returns to clip 1 without deleting anything. Clear latents deletes the numbered latents and takes of the confirmed chain.",
+      "Reset returns to clip 1 without deleting anything. Clear latents deletes the confirmed chain's clips: latents, low-res videos and takes. The chain movie and upscales are kept. Clear upscales deletes every clip's upscale and keeps the upscaled movie.",
       "Carry over is how many frames of the last clip the next one holds onto. More frames carry the motion better.",
       "Sound reaches back is how much of the last clip's sound the model hears.",
     ],
@@ -100,7 +101,7 @@ export const HELP = [
     id: "live", title: "Live preview",
     keys: "live preview watch progress sampling rough sharp blurry taeh3 vae_approx tae",
     points: [
-      "The switch above the low-res player shows the clip being made while it samples: the new part so far, looping at its real speed. It applies from the next run, and never changes the clip.",
+      "The switch above the low-res player shows the clip being made while it samples: the new part so far, looping at its real speed. It applies from the next run, stays as you set it for every workflow, and never changes the clip.",
       "It is rough and blurry on its own, and costs next to nothing.",
       "For a sharp one, put madebyollin's taeh3.safetensors (about 23 MB) in ComfyUI/models/vae_approx. Kijai's older 2D file of the same name does not work here.",
       "The first steps are mostly noise. The x hides the preview for that run.",
@@ -206,6 +207,7 @@ export const HELP = [
     points: [
       "On: the next clip makes the last 17 frames of this one again, for a smoother hand-over. Works with Roycho's Geiru Motion Context Adapter.",
       "Off: the next clip carries on from the very end of this one.",
+      "Leave it the same for every clip, the last one too. The movie keeps the last clip's ending by itself.",
     ],
   },
   {
