@@ -29,6 +29,8 @@
   GET  llm             LLM model files, where llama-server is, what is
                        running, and the system prompt library
   POST llm/stop        stop the LLM Nexus runs
+  GET  llm/now         what Enhance or Describe is doing
+  POST llm/cancel      stop that Enhance or Describe
   POST enhance         write the enhanced prompt
   POST caption         describe one picture, or a video's first frame
   GET  prompts/text    one system prompt's text
@@ -805,13 +807,40 @@ def register_nexus_routes():
             "prompts": enh.library(user_dir()),
             "kind_labels": enh.KIND_LABELS, "built_in": enh.BUILT_IN})
 
+    @routes.post(PREFIX + "/llm/models")
+    @require_same_origin
+    async def _llm_models(request):
+        # which service, and its key, come from this computer's prefs, never
+        # from the request
+        cfg = llm.config(store.load_llm(user_dir()))
+        try:
+            return web.json_response({"service": cfg["service"], "url": cfg["url"],
+                                      "models": await _off(llm.service_models, cfg)})
+        except RuntimeError as e:
+            return _bad(str(e))
+
     @routes.post(PREFIX + "/llm/stop")
     @require_same_origin
     async def _llm_stop(request):
         await _off(llm.stop)
         return web.json_response({"ok": True, "running": None})
 
-    async def _llm_job(work, *args):
+    @routes.get(PREFIX + "/llm/now")
+    async def _llm_now(request):
+        watch = llm.NOW["watch"]
+        return web.json_response({"now": llm.progress(*watch.news) if watch else ""})
+
+    @routes.post(PREFIX + "/llm/cancel")
+    @require_same_origin
+    async def _llm_cancel(request):
+        watch = llm.NOW["watch"]
+        if watch:
+            log.info("[Nexus] Stop was pressed.")
+            watch.gone.set()
+        return web.json_response({"ok": True})
+
+    async def _llm_job(what, work, pictures=False):
+        """Run work(watch) for the panel, one at a time."""
         if _rendering():
             return _bad("Wait for the render to finish. The LLM would take "
                         "memory the video model is using.", 409)
@@ -820,7 +849,9 @@ def register_nexus_routes():
         if not llm.REQUEST.acquire(blocking=False):
             return _bad("The LLM is still busy with the last request.", 409)
         try:
-            return web.json_response(await _off(work, *args))
+            cfg = enh.llm_config(user_dir())
+            return web.json_response(await _off(
+                llm.followed, llm.Watch(what), cfg, work, pictures))
         except (RuntimeError, ValueError, OSError) as e:
             return _bad(str(e))
         except ImportError as e:
@@ -836,8 +867,8 @@ def register_nexus_routes():
             return _bad("Bad request body.")
         st = data.get("state") if isinstance(data.get("state"), dict) else {}
         mods = data.get("refmods") if isinstance(data.get("refmods"), list) else []
-        return await _llm_job(
-            lambda: dict(enh.enhance(st, user_dir(), mods), running=llm.running_shown()))
+        return await _llm_job("Writing the prompt", lambda watch: dict(
+            enh.enhance(st, user_dir(), mods, watch=watch), running=llm.running_shown()))
 
     @routes.post(PREFIX + "/caption")
     @require_same_origin
@@ -852,8 +883,9 @@ def register_nexus_routes():
         role = data.get("role")
         role = role if role in enh.CAPTION_ROLES else None
         return await _llm_job(
-            lambda: {"text": enh.caption(path, st, user_dir(), role=role),
-                     "running": llm.running_shown()})
+            "Describing %s" % os.path.basename(path),
+            lambda watch: {"text": enh.caption(path, st, user_dir(), role=role, watch=watch),
+                           "running": llm.running_shown()}, pictures=True)
 
     @routes.get(PREFIX + "/prompts/text")
     async def _prompt_text(request):

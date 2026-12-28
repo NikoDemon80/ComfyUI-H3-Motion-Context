@@ -41,6 +41,7 @@ import re
 from . import nexus_llm as llm
 from . import nexus_presets as store
 from .safe_paths import open_media, open_picture
+from .story_engine import made_up_refs, refs_rejected
 
 log = logging.getLogger("h3_motion_context")
 
@@ -302,8 +303,9 @@ def llm_config(user_root):
     return cfg
 
 
-def enhance(st, user_root, refmods=None, on_wait=None):
-    """{"text", "kind", "prompt_name"}: the enhanced prompt."""
+def enhance(st, user_root, refmods=None, on_wait=None, watch=None):
+    """{"text", "kind", "prompt_name", "warning"}: the enhanced prompt, and
+    what is wrong with it when asking again didn't mend it."""
     kind = kind_for(st)
     names = st.get("sys_prompts") if isinstance(st.get("sys_prompts"), dict) else {}
     # a saved prompt that is gone (deleted, or a workflow from another
@@ -312,14 +314,17 @@ def enhance(st, user_root, refmods=None, on_wait=None):
     system = read_prompt(user_root, kind, pname)
     message = build_message(st, kind, refmods)
     cfg = llm_config(user_root)
-    url = llm.server_url(cfg, for_caption=False, on_wait=on_wait)
+    watch = watch or llm.Watch("Writing the prompt")
+    url = llm.server_url(cfg, for_caption=False, on_wait=on_wait or watch.check)
 
-    def ask(thinking):
-        return llm.chat(url, system, message, model=cfg["model"] if cfg["own_server"] else "",
+    def ask(thinking, more=""):
+        watch.check()
+        return llm.chat(url, system, message + more, model=cfg["model"] if cfg["own_server"] else "",
                         temperature=cfg["temperature"], sampling=cfg["sampling"],
-                        thinking=thinking, api_key=cfg["api_key"],
+                        thinking=thinking, api_key=cfg["api_key"], service=cfg["service"],
+                        cancelled=watch.gone.is_set, tell=watch.hear,
                         max_tokens=llm.answer_room(cfg, llm.MAX_TOKENS, thinking),
-                        timeout=llm.THINK_TIMEOUT if thinking or cfg["max_tokens"]
+                        timeout=llm.THINK_TIMEOUT if thinking or cfg["max_tokens"] or cfg["service"] not in ("", llm.OWN)
                         else llm.CHAT_TIMEOUT)
     try:
         text = ask(cfg["thinking"])
@@ -328,7 +333,19 @@ def enhance(st, user_root, refmods=None, on_wait=None):
             raise
         log.info("[Nexus] The LLM ran out of room while thinking; asking again without.")
         text = ask(False)
-    return {"text": text, "kind": kind, "prompt_name": pname}
+    odd = made_up_refs(text, message)
+    if odd:
+        log.info("[Nexus] The LLM used %s, which there isn't. Asking it again.", ", ".join(odd))
+        try:
+            again = ask(False, "\n\nYOUR LAST DRAFT WAS REJECTED. " + refs_rejected(odd))
+            still = made_up_refs(again, message)
+            if len(still) < len(odd):
+                text, odd = again, still
+        except RuntimeError as e:       # the first draft is better than none
+            log.info("[Nexus] Asking again didn't work (%s); the first draft is kept.", e)
+    return {"text": text, "kind": kind, "prompt_name": pname, "warning":
+            "The prompt uses %s, and there is no such reference. Fix it by hand, or press "
+            "Enhance again." % ", ".join(odd) if odd else ""}
 
 
 def picture_bytes(path, edge=CAPTION_EDGE):
@@ -377,7 +394,7 @@ def caption_message(role):
     return (lead + " " if lead else "") + "Describe this picture."
 
 
-def caption(path, st, user_root, on_wait=None, role=None):
+def caption(path, st, user_root, on_wait=None, role=None, watch=None):
     """Describe one picture or the first frame of one video. role: first,
     last, appearance, scene, reference or video (see CAPTION_ROLES)."""
     if re.search(r"\.(mp4|webm|mkv|mov|m4v|avi|gif)$", path, re.I):
@@ -387,8 +404,10 @@ def caption(path, st, user_root, on_wait=None, role=None):
     names = st.get("sys_prompts") if isinstance(st.get("sys_prompts"), dict) else {}
     system = read_prompt(user_root, "caption", names.get("caption") or BUILT_IN)
     cfg = llm_config(user_root)
-    url = llm.server_url(cfg, for_caption=True, on_wait=on_wait)
+    watch = watch or llm.Watch("Describing")
+    url = llm.server_url(cfg, for_caption=True, on_wait=on_wait or watch.check)
     model = (cfg["caption_model"] or cfg["model"]) if cfg["own_server"] else ""
     return llm.chat(url, system, caption_message(role), images=[img],
                     max_tokens=llm.answer_room(cfg, CAPTION_TOKENS, False),
-                    temperature=0.2, model=model, api_key=cfg["api_key"])
+                    temperature=0.2, model=model, api_key=cfg["api_key"],
+                    service=cfg["service"], cancelled=watch.gone.is_set, tell=watch.hear)

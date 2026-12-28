@@ -135,7 +135,10 @@ def sampling_problem(sampler, scheduler=None):
 # Reference mode limits, the same as ComfyUI's Reference to Video node,
 # plus RefMods (Luisacaotica's ComfyUI-MiniMaxH3Mod, optional).
 REF_LIMITS = {"images": 9, "videos": 3, "audios": 3}
-REF_SIZES = ("match", "max")
+# "size": Nexus shrinks the pictures to a short side of the user's choice,
+# in the steps of 32 H3 works in (smallest, largest, to start with)
+REF_SIZES = ("match", "size", "max")
+REF_PX = (256, 2048, 1024)
 REFMOD_SLOTS = 8
 REFMOD_COPIES_MAX = 10
 REFMOD_LOADER = "MiniMaxH3RefModsLoader"
@@ -478,7 +481,7 @@ def client_spec():
         "samplers": samplers,
         "schedulers": schedulers,
         "seed_max": SEED_MAX,
-        "refs": {"limits": dict(REF_LIMITS), "sizes": list(REF_SIZES),
+        "refs": {"limits": dict(REF_LIMITS), "sizes": list(REF_SIZES), "px": list(REF_PX),
                  "refmod_slots": REFMOD_SLOTS,
                  "refmod_copies_max": REFMOD_COPIES_MAX},
         "model_patches": [{

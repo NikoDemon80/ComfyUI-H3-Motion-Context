@@ -39,10 +39,16 @@ async function test() {
     let result = {};
     if (refuse && path.endsWith("/story/edit")) { refuse--; return { ok: false, status: 409, json: async () => ({ error: "busy" }) }; }
     if (path.endsWith("/story/state")) result = stateView;
+    else if (path.endsWith("/story/describe")) result = { ...stateView, started: true };
     else if (path.endsWith("/story/write")) result = { ...VIEW, started: true, busy: true, step: "Starting" };
     else if (path.endsWith("/story/edit")) result = { ...VIEW, note: "Saved." };
-    else if (path.endsWith("/nexus/prefs") && opts.method === "POST") { prefs = { ...prefs, ...body, llm: { ...prefs.llm, ...body.llm } }; result = prefs; }
+    else if (path.endsWith("/nexus/prefs") && opts.method === "POST") {
+      const { api_key, ...llm } = body.llm || {};      // the key is kept apart and never sent back
+      prefs = { ...prefs, ...body, llm: { ...prefs.llm, ...llm, ...(api_key === undefined ? {} : { api_key_set: !!api_key }) } };
+      result = prefs;
+    }
     else if (path.endsWith("/nexus/prefs")) result = prefs;
+    else if (path.endsWith("/nexus/llm/models")) result = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
     else if (path.endsWith("/nexus/llm")) result = { models: ["qwen.gguf", "gemma.gguf"], mmproj: ["mmproj-qwen.gguf"], flags_ok: ["-fa", "-t"] };
     return { ok: true, json: async () => result };
   };
@@ -78,6 +84,14 @@ async function test() {
   await wear("mint");
   check([root, twin.w.el].every((r) => r.dataset.look === "mint" && r.dataset.over === "light")
     && twin.w.el.querySelector("[data-lookpick]").value === "mint" && prefs.look === "mint", "both nodes change, and it's saved");
+  // the LLM setup too: neither node shows, or saves, an old one
+  const from = (r) => r.querySelector('[data-llmown][aria-pressed="true"]').dataset.llmown;
+  twin.w.el.querySelector('[data-llmown="online"]').click();
+  await tick(50);
+  check(from(root) === "online" && from(twin.w.el) === "online", "an online service picked on one node shows on the other");
+  root.querySelector('[data-llmown="0"]').click();
+  await tick(50);
+  check(from(root) === "0" && from(twin.w.el) === "0", "and back");
   await wear("custom:t1");
   check([root, twin.w.el].every((r) => r.dataset.look === "custom" && r.style.getPropertyValue("--accent") === "#C03000"
     && r.style.getPropertyValue("--text") === "#17191E") && prefs.look === "custom:t1", "your own look works here");
@@ -142,6 +156,10 @@ async function test() {
   stopBtn.click();
   await tick(50);
   check(calls.some((c) => c.path.endsWith("/story/cancel")) && stopBtn.disabled, "Stop sent");
+  emit({ step: "Writing the prompt" });
+  emit({ view: redrawn });
+  await tick();
+  check(st().includes("Stopping") && !st().includes("Writing"), "it says Stopping until the write has ended");
   emit({ done: true, error: "", view: { ...TWO, note: "Clip 2 written." } });
   await tick(100);
   const late = calls.find((c) => c.path.endsWith("/story/edit"));
@@ -155,6 +173,19 @@ async function test() {
   root.querySelector('[data-act="write"]').click();
   await tick(100);
   check(st().includes("Writing"), "second write started");
+  const slowBefore = api.fetchApi;
+  let statesOut = 0, mostOut = 0;
+  api.fetchApi = async (path, opts) => {
+    if (!path.endsWith("/story/state")) return slowBefore(path, opts);
+    mostOut = Math.max(mostOut, ++statesOut);
+    await tick(7000);
+    statesOut--;
+    return { ok: true, json: async () => ({ ...TWO, busy: true, writing_clip: 2, step: "slow" }) };
+  };
+  await tick(16500);
+  check(mostOut === 1, `one progress question at a time (${mostOut})`);
+  api.fetchApi = slowBefore;
+  await tick(1500);
   stateView = { ...TWO, busy: false, note: "Clip 2 written." };
   await tick(3500);
   check(!root.querySelector('[data-act="write"]').disabled && st().includes("Clip 2 written"), "missed event recovered by polling");
@@ -323,6 +354,51 @@ async function test() {
   check(root.querySelector("[data-llm]").textContent.includes("set the context size to 8192"), "small context flag warned");
   check(!("flags" in JSON.parse(node.w.getValue()).story), "flags never in the workflow");
   check(root.querySelector('[data-l="temperature"]').placeholder === "0.7", "empty temperature shows 0.7");
+  // your own server or an online service, as in Nexus
+  const L = (sel) => root.querySelector(`[data-llm] ${sel}`);
+  root.querySelector('[data-sec="llm"]').open = true;
+  const setLlm = async (sel, v) => { const el = L(sel); el.value = v; el.dispatchEvent(new Event("change")); await tick(50); };
+  const llmSaves = () => calls.filter((c) => c.path.endsWith("/nexus/prefs") && c.body.llm).map((c) => c.body.llm);
+  check(L('[data-llmown="0"]').getAttribute("aria-pressed") === "true" && L('[data-l="mmproj"]') && !L("[data-lkey]"), "starts on llama-server");
+  L('[data-llmown="1"]').click(); await tick(50);
+  check(llmSaves().at(-1).own_server === true && llmSaves().at(-1).online === false && L('[data-l="url"]') && !L('[data-l="mmproj"]')
+    && L('[data-l="temperature"]'), "your own server has its own boxes");
+  await setLlm('[data-l="url"]', " http://box:8080 ");
+  check(llmSaves().at(-1).url === "http://box:8080", "its address is saved");
+  L('[data-llmown="online"]').click(); await tick(50);
+  check(JSON.stringify(llmSaves().at(-1)) === '{"online":true}' && prefs.llm.own_server === true, "online leaves your server's choice alone");
+  check(L('[data-l="service"]').options.length === 5 && /sent to this service/.test(L("[data-svcmodels]").closest("[data-llm]").textContent)
+    && !L('[data-l="temperature"]') && !L('[data-l="mmproj"]') && !L('[data-l="service_url"]'), "five services, what is sent, and no local boxes");
+  await setLlm("[data-lkey]", "sk-secret");
+  check(llmSaves().at(-1).api_key === "sk-secret" && L("[data-lkey]").value === "" && /^Saved/.test(L("[data-lkey]").placeholder)
+    && !!L("[data-lkeydel]") && !root.outerHTML.includes("sk-secret") && !node.w.getValue().includes("sk-secret"), "the key is saved and not kept in the page");
+  L("[data-svcmodels]").click(); await tick(50);
+  check(L("datalist").options.length === 2 && /2 models found, 1 of them free/.test(L("[data-svcmsg]").textContent), "Find models fills the list");
+  await setLlm('[data-l="model_openrouter"]', "a/one");
+  check(llmSaves().at(-1).model_openrouter === "a/one" && /free\. It can see/.test(L("[data-svcpick]").textContent) && !L("[data-svcmix]"), "a model is picked");
+  await setLlm('[data-l="model_openrouter"]', "openrouter/free");
+  check(/free one at random/.test(L("[data-svcmix]").textContent), "the random pick says so");
+  await setLlm('[data-l="online_max_tokens"]', "9000");
+  check(llmSaves().at(-1).online_max_tokens === 9000, "longest answer is a number");
+  // the box being typed in keeps its text when another change draws the section again
+  L('[data-l="model_openrouter"]').focus();
+  L('[data-l="model_openrouter"]').value = "half a na";
+  const longest = L('[data-l="online_max_tokens"]');
+  longest.value = ""; longest.dispatchEvent(new Event("change")); await tick(50);
+  check(llmSaves().at(-1).online_max_tokens === null && document.activeElement === L('[data-l="model_openrouter"]')
+    && document.activeElement.value === "half a na", "typing isn't lost");
+  document.activeElement.blur(); await tick(50);
+  // a button pressed while a save comes back still gets its click
+  const remove = L("[data-lkeydel]");
+  remove.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  await setLlm('[data-l="online_max_tokens"]', "8000");
+  check(L("[data-lkeydel]") === remove, "not drawn again under a pressed button");
+  remove.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  remove.click(); await tick(50);
+  check(llmSaves().at(-1).api_key === "" && !L("[data-lkeydel]") && L('[data-l="online_max_tokens"]').value === "8000", "Remove works, then it's drawn again");
+  check(!/online|sk-|openrouter/.test(node.w.getValue()), "none of it is in the workflow");
+  L('[data-llmown="0"]').click(); await tick(50);
+  check(L('[data-l="mmproj"]') && prefs.llm.model_openrouter === "openrouter/free", "back to llama-server, the service's model kept");
   // typed dialogue: an empty line starts the next clip's
   const dbox = root.querySelector('[data-k="dialogue"]'), dhint = root.querySelector("[data-dhint]");
   const typed = (t) => { dbox.value = t; dbox.dispatchEvent(new Event("input")); return dhint.textContent; };
@@ -348,8 +424,41 @@ async function test() {
   check(root.querySelector("[data-clips]").textContent.includes("Clips 1 to 3 were made without Story")
         && root.querySelector("[data-clips]").textContent.includes("recorded for clip 2"), "joined clips said");
   check(root.querySelector('[data-note="video: dance.mp4"]').placeholder.includes("the LLM watches it")
-        && root.querySelector('[data-note="audio: song.mp3"]').placeholder.includes("the song")
+        && root.querySelector('[data-note="audio: song.mp3"]').placeholder.startsWith("The song")
         && root.querySelectorAll("[data-again]").length === 2, "reference video and sound rows");
+  // the LLM's own descriptions show in the boxes, and changing one makes it yours
+  const REFS = { ...VIEW, note: "", refs: [{ n: 1, name: "a.png", key: "a.png" }, { n: 2, name: "b.png", key: "b.png" }], told: null, about: "" };
+  const noteOf = (k) => root.querySelector(`[data-note="${k}"]`), savedNote = (k) => JSON.parse(node.w.getValue()).story.ref_notes[k];
+  emit({ view: { ...REFS, described: { "a.png": "A red door.\nBrass handle." } } });
+  await tick();
+  check(noteOf("a.png").value === "A red door.\nBrass handle." && !savedNote("a.png") && noteOf("b.png").value === "" && root.querySelectorAll("[data-its]").length === 1,
+    "a description the LLM made is shown, and is not a note");
+  noteOf("a.png").value = "A blue door.";
+  noteOf("a.png").dispatchEvent(new Event("input"));
+  check(savedNote("a.png") === "A blue door." && !root.querySelector("[data-its]"), "changed, it's your note");
+  // Describe: now, with its progress beside it, and the note is the answer
+  stateView = { ...REFS, busy: true, about: "a.png", step: "Describing the picture (waiting for OpenRouter, 5 s)" };
+  const again = (k) => root.querySelector(`[data-again="${k}"]`);
+  again("a.png").click();
+  await tick(50);
+  check(calls.filter((c) => c.path.endsWith("/story/describe")).at(-1)?.body.name === "a.png", "Describe asks at once");
+  const nowEl = root.querySelector("[data-now]");
+  check(/waiting for OpenRouter, 5 s/.test(nowEl?.textContent) && nowEl.previousElementSibling.contains(noteOf("a.png"))
+    && /^Describing the picture/.test(root.querySelector("[data-status]").textContent) && !root.querySelector('[data-act="cancel"]').hidden, "progress beside the picture, with Stop");
+  stateView = { ...REFS, busy: false, about: "a.png", step: "", note: "Described.", told: { id: 5, key: "a.png", text: "A green door." } };
+  emit({ view: stateView, done: true, error: "" });
+  await tick();
+  check(noteOf("a.png").value === "A green door." && savedNote("a.png") === "A green door." && !root.querySelector("[data-now]")
+    && root.querySelector("[data-status]").textContent === "Described.", "the note is the new description");
+  stateView = { ...REFS, busy: true, about: "b.png", step: "Describing the picture" };
+  again("b.png").click();
+  await tick(50);
+  stateView = { ...REFS, busy: false, about: "b.png", error: "OpenRouter is busy. Set it under Enhancer." };
+  emit({ view: stateView, done: true, error: stateView.error });
+  await tick();
+  check(/^Not described: OpenRouter is busy\. Set it under LLM/.test(root.querySelector(".st-ref + .st-warn")?.textContent) && !savedNote("b.png")
+    && noteOf("a.png").value === "A green door.", "a failure is said beside it, and nothing is lost");
+  stateView = VIEW;
   // reference pictures: a small copy, or the picture itself when there is none
   emit({ view: { ...VIEW, refs: [{ n: 1, name: "sub/natalie.png", key: "sub/natalie.png" }] } });
   const pic1 = root.querySelector(".st-ref img");
@@ -507,7 +616,7 @@ try {
     (${test})().then(() => report(window.failure || "PASS"), e => report(e.stack));
     </script>`);
   const html = execFileSync(browser, ["--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking",
-    `--user-data-dir=${join(dir, "profile")}`, "--virtual-time-budget=20000", "--dump-dom", pathToFileURL(file).href],
+    `--user-data-dir=${join(dir, "profile")}`, "--virtual-time-budget=60000", "--dump-dom", pathToFileURL(file).href],
     { encoding: "utf8", timeout: 30000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   const result = /<pre id="result">([\s\S]*?)<\/pre>/.exec(html)?.[1];
   if (result !== "PASS") throw Error(result?.slice(0, 900) || "No browser result");

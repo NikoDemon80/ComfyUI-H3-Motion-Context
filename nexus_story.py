@@ -37,6 +37,7 @@ def on(st):
 class NexusWhere(story.Where):
     """Nexus's chain, clip, settings and references, for Story."""
 
+    shows_refs = False         # Nexus has its own list of them
     llm_place = "Enhancer"
 
     def __init__(self, st, own_id=None):

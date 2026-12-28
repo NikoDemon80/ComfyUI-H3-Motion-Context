@@ -331,7 +331,8 @@ def cond_key(s, cfg, chaining, weights=None):
         for k in ("ref_images", "ref_videos", "ref_audios"):
             files.append([[i["name"], i.get("use_audio"), refs.stamp(i["name"])]
                           for i in r[k]])
-        files.append(r["ref_image_size"])
+        files.append(r["ref_image_px"] if r["ref_image_size"] == "size"
+                     else r["ref_image_size"])
     if weights is None:
         weights = models.file_keys(cfg)
     clip_loras = [(identity, row["strength_clip"])

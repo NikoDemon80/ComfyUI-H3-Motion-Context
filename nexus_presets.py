@@ -28,6 +28,8 @@ import time
 import uuid
 from datetime import datetime
 
+from . import nexus_online as online
+
 PRESETS_FILE = "presets.json"
 PREFS_FILE = "prefs.json"
 
@@ -50,14 +52,21 @@ LLM_DEFAULTS = {"own_server": False, "url": "", "own_model": "", "exe": "", "mod
                 "temperature": None, "top_p": None, "top_k": None,
                 "min_p": None, "presence_penalty": None,
                 "repeat_penalty": None, "flags": "", "own_unload": True,
-                "max_tokens": None}
+                "max_tokens": None,
+                # an online service (nexus_online.py), each with its own model
+                "online": False, "service": online.DEFAULT, "service_url": "",
+                "online_max_tokens": None,
+                **{"model_" + k: "" for k in online.SERVICES}}
 # Sampling: (lowest, highest); None = the server's own default.
 LLM_NUMBERS = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0),
                "top_k": (0, 500), "min_p": (0.0, 1.0),
                "presence_penalty": (0.0, 2.0), "repeat_penalty": (0.0, 2.0),
                # the longest answer from your own server; None = automatic
-               "max_tokens": (256, 131072)}
-LLM_TEXT = ("url", "own_model", "exe", "model", "caption_model", "mmproj")
+               "max_tokens": (256, 131072),
+               # and from an online service
+               "online_max_tokens": (256, 131072)}
+LLM_TEXT = ("url", "own_model", "exe", "model", "caption_model", "mmproj", "service_url",
+            *("model_" + k for k in online.SERVICES))
 LLM_TEXT_MAX = 1000
 CTX_MIN, CTX_MAX = 2048, 131072
 
@@ -246,7 +255,9 @@ def clean_llm(data):
     whether a program may be run is checked when it is about to be
     (nexus_llm.server_problem)."""
     data = data if isinstance(data, dict) else {}
-    out = {"own_server": data.get("own_server") is True}
+    out = {"own_server": data.get("own_server") is True,
+           "online": data.get("online") is True,
+           "service": online.clean_id(data.get("service"))}
     for k in LLM_TEXT:
         v = str(data.get(k) or "")
         v = "".join(c for c in v if c >= " " and c != "\x7f")
@@ -313,12 +324,13 @@ def clean_prefs(data):
 
 
 # ---------------------------------------------------------------------------
-# The API key for your own LLM server
+# The API keys for your own LLM server and for online services
 # ---------------------------------------------------------------------------
-# Kept apart from prefs.json, which the browser reads: the key goes in from
-# the panel and never comes back out to a browser. It is saved with the
+# Kept apart from prefs.json, which the browser reads: a key goes in from
+# the panel and never comes back out to a browser. Each is saved with the
 # server it was typed for and only ever handed over for that one, so
-# changing the address cannot send it somewhere else.
+# changing the address cannot send it somewhere else. One is kept for your
+# own server, one for each service, and no others.
 
 def _key_path(folder):
     """In ComfyUI's system folder where there is one (ComfyUI serves no file
@@ -345,20 +357,34 @@ def _server(url):
         return None
 
 
+def _keys(folder):
+    """{server: key} of what is saved."""
+    kept = _read(_key_path(folder), {})
+    if not isinstance(kept, dict):
+        return {}
+    if kept.get("server"):              # one key, as saved before 1.2.0
+        return {str(kept["server"]): str(kept.get("key") or "")}
+    kept = kept.get("keys")
+    return {str(k): str(v) for k, v in kept.items() if v} if isinstance(kept, dict) else {}
+
+
 def load_key(folder, url):
     """The key saved for the server at this address, or ""."""
-    kept = _read(_key_path(folder), {})
-    if not isinstance(kept, dict) or not kept.get("server") or kept["server"] != _server(url):
-        return ""
-    return str(kept.get("key") or "")
+    return _keys(folder).get(_server(url) or "", "")
 
 
-def save_key(folder, url, key):
-    """Save the key for the server at this address. An empty one forgets it."""
+def save_key(folder, url, key, others=()):
+    """Save the key for the server at this address. An empty one forgets it.
+    others: addresses whose keys stay; any other key is forgotten."""
     key = str(key or "").strip()
     if key.lower().startswith("bearer "):
         key = key[7:].strip()
+    keep = {_server(u) for u in others}
+    keys = {k: v for k, v in _keys(folder).items() if k in keep and k != _server(url)}
     if not key:
+        if keys:
+            _write(_key_path(folder), {"keys": keys})
+            return
         try:
             os.remove(_key_path(folder))
         except FileNotFoundError:
@@ -368,19 +394,38 @@ def save_key(folder, url, key):
         raise ValueError("That API key has spaces or characters a key can't have.")
     if not _server(url):
         raise ValueError("Type your server's address first, then its API key.")
-    _write(_key_path(folder), {"server": _server(url), "key": key})
+    keys[_server(url)] = key
+    _write(_key_path(folder), {"keys": keys})
+
+
+def llm_address(setup):
+    """Where requests go with this setup, "" when that isn't settled: the
+    address its key belongs to."""
+    if setup.get("online") is not True:
+        return setup.get("url") or ""
+    try:
+        return online.address(setup)
+    except ValueError:
+        return ""
+
+
+def _key_addresses(setup):
+    """Every address this setup keeps a key for."""
+    other = llm_address(dict(setup, online=True, service="other"))
+    return [u for u in (setup.get("url"), other,
+                        *(s["url"] for s in online.SERVICES.values())) if u]
 
 
 def load_llm(folder):
     """The LLM setup with its API key, for making requests. Never send this
     to a browser."""
     setup = load_prefs(folder)["llm"]
-    return dict(setup, api_key=load_key(folder, setup["url"]))
+    return dict(setup, api_key=load_key(folder, llm_address(setup)))
 
 
 def _tell_key(folder, prefs):
     """prefs for the panel: whether there is a key, never the key."""
-    prefs["llm"]["api_key_set"] = bool(load_key(folder, prefs["llm"]["url"]))
+    prefs["llm"]["api_key_set"] = bool(load_key(folder, llm_address(prefs["llm"])))
     return prefs
 
 
@@ -401,6 +446,6 @@ def save_prefs(folder, data):
         data.pop("llm", None)
     prefs = clean_prefs(dict(old, **data))
     if key is not None:
-        save_key(folder, prefs["llm"]["url"], key)
+        save_key(folder, llm_address(prefs["llm"]), key, _key_addresses(prefs["llm"]))
     _write(os.path.join(folder, PREFS_FILE), prefs)
     return _tell_key(folder, prefs)

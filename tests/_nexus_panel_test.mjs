@@ -13,12 +13,13 @@ const web = (name) => readFileSync(new URL(`../web/h3_nexus${name}.js`, import.m
 const moduleURL = (code) => "data:text/javascript;base64," + Buffer.from(code).toString("base64");
 const fileMenu = moduleURL(readFileSync(new URL("../web/h3_file_menu.js", import.meta.url), "utf8")
   .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;"));
+const storyPanel = moduleURL(readFileSync(new URL("../web/h3_story_panel.js", import.meta.url), "utf8")
+  .replace("./h3_file_menu.js", fileMenu)
+  .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;"));
 const panel = web("").replace('import { app } from "../../scripts/app.js";', "")
   .replace('import { api } from "../../scripts/api.js";', "")
   .replace("./h3_file_menu.js", fileMenu)
-  .replace("./h3_story_panel.js", moduleURL(readFileSync(new URL("../web/h3_story_panel.js", import.meta.url), "utf8")
-    .replace("./h3_file_menu.js", fileMenu)
-    .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;")))
+  .replace("./h3_story_panel.js", storyPanel)
   .replace("./h3_nexus_help.js", moduleURL(web("_help")))
   .replace("./h3_nexus_viewer.js", moduleURL(web("_viewer").replace(
     'import { api } from "../../scripts/api.js";', "const api = window.nexusApi;").replace("./h3_run_watch.js",
@@ -66,7 +67,7 @@ async function test(app, api) {
   };
   const saved = [];
   const history = {};
-  let storyView = null, finishCaption, videos, picked = 1, finishStatus, sigmaAsk = "";
+  let progressNow = "", storyView = null, finishCaption, videos, picked = 1, finishStatus, sigmaAsk = "";
   api.apiURL = (path) => path;
   api.fetchApi = async (path, options = {}) => {
     const url = new URL(path, "https://example.invalid");
@@ -79,7 +80,8 @@ async function test(app, api) {
         if (i >= 0) queue.splice(i, 1);
       }
       data = { queue_pending: queue };
-    } else if (path.endsWith("/models")) data = { spec, plugins, refmods_ready: true, status: { loaded: true },
+    } else if (path.endsWith("/llm/models")) data = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
+    else if (path.endsWith("/models")) data = { spec, plugins, refmods_ready: true, status: { loaded: true },
       loras: ["turbo.safetensors", "Style/Fine_Detail.safetensors", "Style/anime.safetensors"] };
     else if (url.pathname.endsWith("/patch_schema")) data = schemas[url.searchParams.get("node")] || { installed: false, params: [] };
     else if (path.endsWith("/presets/save")) saved.push(body.config);
@@ -108,6 +110,7 @@ async function test(app, api) {
     else if (path.endsWith("/llm")) data = { models: ["tiny.gguf"], mmproj: ["vision.gguf"] };
     else if (path.includes("/story/")) data = storyView;
     else if (path.endsWith("/caption")) data = await new Promise((resolve) => { finishCaption = resolve; });
+    else if (path.endsWith("/llm/now")) data = { now: progressNow };
     else if (path.endsWith("/enhance")) data = { text: "New text", kind: "ref" };
     return { ok: true, json: async () => data };
   };
@@ -375,6 +378,17 @@ async function test(app, api) {
   b.change("[data-lf=mmproj]", "vision.gguf");
   b.field("[data-describe]").click();
   await tick();
+  // how it is going shows by the button pressed and under Enhance, with a Stop
+  const nowOf = () => [...b.root.querySelectorAll("[data-llmnow]")].map((el) => el.textContent);
+  check(nowOf().length === 2 && nowOf().every((t) => /^Describing the first frame/.test(t))
+    && b.field(".nx-noterow + .nx-now"), "a Describe says it is working, beside its button too");
+  progressNow = "waiting for OpenRouter, 5 s";
+  await new Promise((r) => setTimeout(r, 1100));
+  check(nowOf().every((t) => t === "Describing the first frame (waiting for OpenRouter, 5 s)"), "and how it is going");
+  b.field("[data-llmcancel]").click();
+  await tick();
+  check(calls.some(([p]) => p.endsWith("/llm/cancel")) && nowOf().every((t) => t === "Stopping...")
+    && b.field("[data-llmcancel]").disabled, "Stop is passed on");
   check(finishCaption && calls.filter(([p]) => p.endsWith("/prefs")).at(-1)[1].llm.mmproj === "vision.gguf",
     "save vision settings before Describe");
   // your own server: its key goes straight to the server, never into the page's settings
@@ -390,6 +404,47 @@ async function test(app, api) {
   check(!saves.some((d, i) => i !== keyAt && JSON.stringify(d).includes("sk-secret"))
     && b.field("[data-lkey]").value === "" && !JSON.stringify(b.state()).includes("sk-secret"), "the key is not kept in the page");
   b.change("[data-ln=max_tokens]", "");
+  // an online service: its own model, and your server's setup is left alone
+  const llmNow = async () => { await new Promise((r) => setTimeout(r, 400)); return calls.filter(([p]) => p.endsWith("/prefs")).at(-1)[1].llm; };
+  b.field("[data-llmown='online']").click();
+  let L = await llmNow();
+  check(L.online === true && L.own_server === true && L.url === "http://box:8080", "Online service keeps your own server's address");
+  check(b.field("[data-llmown='online']").classList.contains("on") && !b.field("[data-llmown='1']").classList.contains("on")
+    && !b.field("[data-lf=url]") && !b.field("[data-lf=service_url]"), "a named service has no address box");
+  check(b.field("[data-lf=service]").options.length === 5 && /sent to this service/.test(b.field("[data-lf=service]").closest(".nx-field").parentElement.textContent),
+    "five services, and it says what is sent");
+  b.field("[data-svcmodels]").click();
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  check(calls.some(([p]) => p.endsWith("/llm/models")) && b.root.querySelectorAll("#nx-svc-models option").length === 2, "Find models fills the list");
+  b.change("[data-lf=model_openrouter]", "a/one");
+  check(/2 models found, 1 of them free/.test(b.field("[data-svcmsg]").textContent) && b.root.querySelector("#nx-svc-models option").label === "free, sees pictures"
+    && /free\. It can see pictures/.test(b.field("[data-svcpick]").textContent), "the list says what is free and what can see");
+  check(!b.field("[data-svcmix]"), "one model has no warning about mixing");
+  b.change("[data-lf=model_openrouter]", "openrouter/free");
+  check(/free one at random/.test(b.field("[data-svcmix]")?.textContent || ""), "the random free pick says so");
+  b.change("[data-lf=model_openrouter]", "openrouter/auto");
+  check(/picks one for every request/.test(b.field("[data-svcmix]")?.textContent || ""), "and the automatic one");
+  b.change("[data-lf=model_openrouter]", "a/one");
+  b.change("[data-ln=online_max_tokens]", "9000");
+  // changed on a Story node: shown here, and never saved over with the old one
+  const storyMod = await import(window.storyPanelUrl);
+  let told = null;
+  const dropLlm = storyMod.onLlm((p) => { told = p; });
+  storyMod.shareLlm({ model_openrouter: "c/three", api_key: "sk-never" });
+  await tick();
+  check(b.field("[data-lf=model_openrouter]").value === "c/three" && !("api_key" in told), "a Story node's change shows in Nexus, without the key");
+  b.change("[data-ln=online_max_tokens]", "9000");
+  check((await llmNow()).model_openrouter === "c/three" && told.online_max_tokens === 9000, "both changes are kept, and the Story node hears Nexus's");
+  dropLlm();
+  b.change("[data-lf=service]", "claude");
+  check(b.field("[data-lf=model_claude]").value === "" && !b.field("[data-lf=model_openrouter]")
+    && !b.root.querySelectorAll("#nx-svc-models option").length, "each service has its own model and list");
+  b.change("[data-lf=service]", "other");
+  check(!!b.field("[data-lf=service_url]"), "Other asks for an address");
+  b.field("[data-llmown='1']").click();
+  L = await llmNow();
+  check(L.online === false && L.own_server === true && L.model_openrouter === "c/three" && L.online_max_tokens === 9000 && !L.max_tokens
+    && b.field("[data-lf=url]").value === "http://box:8080", "and back to your own server as it was");
   // Thinking: off to start with, on both kinds of server
   const think = () => b.field('[data-lpt="thinking"]').getAttribute("aria-pressed");
   check(think() === "false", "Thinking starts off");
@@ -719,6 +774,20 @@ async function test(app, api) {
   const fm = new Node();
   fm.id = 20; fm.onNodeCreated(); nodes.push(fm);
   fm.widget.setValue(JSON.stringify({ io_id: "files-io", execState: { chain_folder: "demo", mode: "ref", ref_images: [{ name: "a.png" }] } }));
+  // reference size: Match, a size of your own, Max
+  const sizeBtn = (v) => fm.field(`[data-refsize="${v}"]`), pxBox = () => fm.field("[data-refpx]");
+  check(sizeBtn("match").classList.contains("on") && !pxBox(), "Match to start with, and no size box");
+  sizeBtn("size").click();
+  check(pxBox().value === "1024" && fm.state().ref_image_size === "size", "Size starts at 1024");
+  fm.change("[data-refpx]", "1000");
+  check(fm.state().ref_image_px === 992 && pxBox().value === "992", "in steps of 32");
+  fm.change("[data-refpx]", "9000");
+  check(fm.state().ref_image_px === 2048, "inside the limits");
+  fm.change("[data-refpx]", "768");
+  sizeBtn("max").click();
+  check(!pxBox() && fm.state().ref_image_size === "max", "Max has no size box");
+  sizeBtn("size").click();
+  check(pxBox().value === "768", "the size picked is remembered");
   fm.onAdded(); await wait(300);
   const fetchPlain = api.fetchApi, urlPlain = api.apiURL, asked = [], small = [];
   api.apiURL = (path) => { if (path.includes("/thumb?")) { small.push(path); return "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="; } return urlPlain(path); };
@@ -843,7 +912,7 @@ const dir = mkdtempSync(join(tmpdir(), "nexus-dom-"));
 try {
   const file = join(dir, "test.html");
   writeFileSync(file, `<!doctype html><body><pre id="result">Not finished</pre>
-    <script>window.nexusApi = new EventTarget();
+    <script>window.nexusApi = new EventTarget(); window.storyPanelUrl = "${storyPanel}";
     window.onerror = msg => window.failure = msg;
     window.onunhandledrejection = e => window.failure = e.reason.message;</script>
     <script type="module">

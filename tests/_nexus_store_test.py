@@ -15,6 +15,9 @@ _PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 pkg = types.ModuleType("nxstore_pkg")
 pkg.__path__ = [_PKG_DIR]
 sys.modules["nxstore_pkg"] = pkg
+# Run beside a real ComfyUI, this would find its folder_paths and with it the
+# API keys saved on this computer. The test only ever uses its own folder.
+sys.modules["folder_paths"] = None
 
 
 import nxstore_pkg.nexus_registry as reg  # noqa: E402

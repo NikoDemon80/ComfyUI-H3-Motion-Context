@@ -987,6 +987,23 @@ def refs_checks(R):
           r["ref_videos"] == [{"name": "v.mp4", "use_audio": False},
                               {"name": "w.mp4", "use_audio": True}]
           and r["ref_image_size"] == "match", str(r))
+    px = lambda v: R.clean_refs({"ref_image_size": "size", "ref_image_px": v})["ref_image_px"]
+    check("reference size: in steps of 32 and inside the limits",
+          [px(v) for v in (1024, 1000, "768", 10, 99999, None, "x", float("inf"))]
+          == [1024, 992, 768, 256, 2048, 1024, 1024, 1024])
+    check("reference size: the shape is kept, and nothing is enlarged",
+          R.shrunk_size(3840, 2160, 1024) == (1824, 1024)
+          and R.shrunk_size(2000, 3000, 768) == (768, 1152)
+          and R.shrunk_size(1024, 1024, 1024) is None and R.shrunk_size(500, 900, 768) is None)
+    seen = []
+    with patch.object(R, "load_image", lambda name: name), \
+            patch.object(R, "shrink", lambda im, px: seen.append((im, px)) or im + " small"):
+        got = [R.load_reference_set(R.clean_refs(
+            {"ref_images": ["a.png"], "ref_image_size": v, "ref_image_px": 768}), 24)
+            for v in ("match", "size", "max")]
+    check("only Size shrinks, and the H3 node is told max",
+          seen == [("a.png", 768)] and [(g["ref_images"], g["ref_image_size"]) for g in got]
+          == [(["a.png"], "match"), (["a.png small"], "max"), (["a.png"], "max")], got)
     root = sys.modules["folder_paths"].get_output_directory()
     open(os.path.join(root, "ok.png"), "w").close()
     sys.modules["folder_paths"].get_input_directory = lambda: root

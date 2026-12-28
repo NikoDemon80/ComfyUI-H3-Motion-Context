@@ -466,6 +466,29 @@ def fill_fields(cfg, system, msg, prompt, gone, fields, seed, pictures, labels):
     return prompt
 
 
+_REFERENCE = re.compile(r"<(Picture|Video|Audio) ?(\d+)>", re.I)
+_MENTIONED = re.compile(r"\b(Picture|Video|Audio) ?(\d+)\b", re.I)
+
+
+def made_up_refs(prompt, told):
+    """The references a prompt uses that the LLM was never told of, like
+    "<Video 1>" when there is no video. told: the message it was sent, which
+    lists every one there is."""
+    known = {(kind.lower(), int(n)) for kind, n in _MENTIONED.findall(told)}
+    out = []
+    for kind, n in _REFERENCE.findall(prompt):
+        label = "<%s %d>" % (kind.capitalize(), int(n))
+        if (kind.lower(), int(n)) not in known and label not in out:
+            out.append(label)
+    return out
+
+
+def refs_rejected(odd):
+    """What to tell the LLM about them."""
+    return ("It used %s, but there is no such reference. Use only the references listed above, "
+            "and choose the task type and the wording that fit them." % ", ".join(odd))
+
+
 def _log_draft(text):
     """The answer that didn't pass, as the LLM wrote it, so the log shows why."""
     log.info("[Story] What the LLM wrote:\n    %s", "\n    ".join(text.strip().splitlines()))
@@ -475,7 +498,8 @@ def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=()
                   fields=()):
     """Ask for a prompt. If it leaves out a field or two of its format, ask
     for just those. If it copies an earlier clip, or is still missing fields,
-    ask once more for all of it, saying so. If it leaves out a given line or
+    ask once more for all of it, saying so; the same when it uses a reference there isn't.
+    If it leaves out a given line or
     makes up speech, repair it with a focused edit rather than a rewrite.
     Returns (prompt, removed, warnings)."""
     prev = [c["prompt"] for c in earlier]
@@ -489,7 +513,8 @@ def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=()
     if gone and not rep and len(gone) * 2 <= len(fields):
         prompt = fill_fields(cfg, system, msg, prompt, gone, fields, seed, pictures, labels)
         rep, gone = repeats(prompt, earlier, header), missing_fields(prompt, fields)
-    if rep or gone:
+    odd = made_up_refs(prompt, msg)
+    if rep or gone or odd:
         _log_draft(text)
         why = []
         if rep:
@@ -500,16 +525,24 @@ def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=()
             why.append("These fields were missing or empty: %s. Write the whole prompt again "
                        "with every field filled, in this order: %s."
                        % (", ".join(gone), ", ".join(fields)))
+        if odd:
+            why.append(refs_rejected(odd))
         why = " ".join(why)
         log.info("[Story] Asking the LLM again: %s", why)
-        text = cfg.ask(system, msg + "\n\nYOUR LAST DRAFT WAS REJECTED. " + why
-                       + remind,
-                       list(pictures), list(labels), seed=seed + 1)
+        try:
+            text = cfg.ask(system, msg + "\n\nYOUR LAST DRAFT WAS REJECTED. " + why
+                           + remind,
+                           list(pictures), list(labels), seed=seed + 1)
+        except RuntimeError as e:
+            if rep or gone:
+                raise
+            # only a wrong reference: the first draft is better than none
+            log.warning("[Story] Asking again failed (%s); the first draft is kept.", e)
         again, more = clean_answer(text, prev)
         again = tidy_fields(again, fields)
-        lost = missing_fields(again, fields)
-        if rep or len(lost) < len(gone):      # else the first draft was no worse
-            prompt, gone = again, lost
+        lost, still = missing_fields(again, fields), made_up_refs(again, msg)
+        if rep or len(lost) + len(still) < len(gone) + len(odd):   # else the first draft was no worse
+            prompt, gone, odd = again, lost, still
             removed += more
             rep = repeats(prompt, earlier, header)
         if rep:
@@ -517,7 +550,9 @@ def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=()
                             % (rep[0], rep[1] * 100))
         if gone:
             warnings.append("has nothing in these fields: " + ", ".join(gone))
-        if rep or gone:
+        if odd:
+            warnings.append("uses %s, and there is no such reference" % ", ".join(odd))
+        if rep or gone or odd:
             _log_draft(text)
     miss, extra = check_speech(prompt, lines)
     if miss or extra:
@@ -865,17 +900,23 @@ def plan_update(cfg, data, k, motion, inventory, frames, fps, held, trim, seed,
 # references
 # ---------------------------------------------------------------------------
 
+def caption_key(cfg, jpgs, what, prompt="caption"):
+    """What a description is kept under: the pictures' fingerprint (jpgs, or
+    the fingerprint itself), then what they were described as, by which model
+    and with which system prompt."""
+    return "%s:%s" % (jpgs if isinstance(jpgs, str) else fingerprint(*jpgs),
+                      fingerprint(what, cfg.prompt(prompt), getattr(cfg, "identity", "")))
+
+
 def _caption(cfg, data, jpgs, what, labels, seed, blind, prompt="caption"):
     """Pictures in words, asked for once. Kept in cfg.captions when the
-    caller shares them between stories, else in this story. The key starts
-    with the pictures' fingerprint, then what they were described as, by
-    which model and with which system prompt."""
+    caller shares them between stories, else in this story (caption_key)."""
     shared = getattr(cfg, "captions", None)
     cache = data.setdefault("captions", {}) if shared is None else shared
     if not cfg.can_see:
         raise RuntimeError(blind)
     system = cfg.prompt(prompt)
-    key = "%s:%s" % (fingerprint(*jpgs), fingerprint(what, system, getattr(cfg, "identity", "")))
+    key = caption_key(cfg, jpgs, what, prompt)
     if key not in cache:
         ask = ("These pictures are frames from %s, in order. Describe the video." if len(jpgs) > 1
                else "This picture is %s. Describe this picture.") % what

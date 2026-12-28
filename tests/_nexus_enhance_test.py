@@ -252,6 +252,55 @@ def main():
         song = enh.build_message(dict(st, song="a.mp3"))
         check("an audio track tells the enhancer to invent no speech",
               "AUDIO TRACK" in song and "no generated speech" in song and "AUDIO TRACK" not in enh.build_message(st))
+        # a reference the LLM made up is sent back once, then warned about
+        bad = "summary: [video editing] The target video is an edited version of <Video 1>. <Subject 1>: <Picture 1>"
+        good = "summary: [reference generation] <Subject 1> walks. <Subject 1>: <Picture 1>"
+        rst = {"mode": "ref", "user_prompt": "she walks", "ref_images": [{"name": "a.png", "note": "a woman"}]}
+        real_chat, real_url, sent = llm.chat, llm.server_url, []
+        llm.server_url = lambda *a, **k: "u"
+
+        def answers(*texts):
+            left = list(texts)
+            sent.clear()
+
+            def chat(url, system, message, **k):
+                sent.append(message)
+                t = left.pop(0)
+                if isinstance(t, Exception):
+                    raise t
+                return t
+            llm.chat = chat
+            return enh.enhance(rst, user)
+        out = answers(good)
+        check("a good prompt is asked for once", out["text"] == good and not out["warning"] and len(sent) == 1, out)
+        out = answers(bad, good)
+        check("a made-up video is sent back", out["text"] == good and not out["warning"] and len(sent) == 2
+              and sent[1].startswith(sent[0]) and "It used <Video 1>, but there is no such reference" in sent[1], sent[-1][-300:])
+        out = answers(bad, bad)
+        check("and warned about when it stays", out["text"] == bad and "uses <Video 1>" in out["warning"], out)
+        out = answers(bad, RuntimeError("busy"))
+        check("a failed second try keeps the first", out["text"] == bad and out["warning"], out)
+        llm.chat, llm.server_url = real_chat, real_url
+        # followed: the panel sees how it goes, and Stop ends it
+        cfg = {"own_server": True, "service": "openrouter", "model": "a/one"}
+        watch = llm.Watch("Describing a.png")
+
+        def slow(w):
+            w.hear("waiting for OpenRouter")
+            while not w.gone.is_set():
+                time.sleep(0.01)
+            raise RuntimeError("Stopped.")
+        import threading
+        threading.Timer(0.3, watch.gone.set).start()
+        t0 = time.time()
+        check("Stop ends a request at once", raises(llm.followed, watch, cfg, slow) == "Stopped." and time.time() - t0 < 1.5
+              and llm.NOW["watch"] is None and watch.news[0] == "waiting for OpenRouter")
+        check("an answer comes through", llm.followed(llm.Watch("x"), cfg, lambda w: "done") == "done")
+        check("a failure too", raises(llm.followed, llm.Watch("x"), cfg, lambda w: 1 / 0) == "division by zero")
+        check("progress in words", llm.progress("waiting for X", time.time() - 7) == "waiting for X, 5 s"
+              and llm.progress("", time.time()) == "" and llm.waited("Writing", "", time.time() - 12) == "Writing (10 s)"
+              and llm.progress("X is busy, asking again in 5 s", time.time() - 7) == "X is busy, asking again in 5 s")
+        check("the log names the model and where it is", llm.who(cfg) == "a/one on OpenRouter", llm.who(cfg))
         out = enh.enhance(st, user)
         r = json.loads(out["text"])
         check("enhance ran", out["kind"] == "t2v" and out["prompt_name"] == enh.BUILT_IN)

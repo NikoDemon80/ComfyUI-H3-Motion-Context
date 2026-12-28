@@ -8,6 +8,40 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.2.0 - 2026-12-28
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Online services as the LLM.** Under Enhancer, next to llama-server and My
+  own server, pick Online service: OpenRouter, ChatGPT, Gemini, Claude, or
+  Other for any more that speak the OpenAI chat API. It needs an API key and a
+  model name, and Find models lists them, with the free ones marked for
+  OpenRouter. A busy service is asked again by itself. Enhance, Describe and
+  Story all use it, nothing loads on your computer, and no extra package is
+  needed. Your prompts and reference pictures are sent to the service you
+  pick. See Online services in the README.
+- **The Story node can pick its LLM too.** Its LLM section now has the same
+  three choices as Nexus: llama-server, My own server or Online service. It is
+  still one setup, so a change on either node shows on both right away.
+- **The Story node shows what the LLM sees in your references.** Describe has
+  it look at a picture or video right away and write the note. Descriptions it
+  makes by itself while writing show in the box too, ready to change.
+- **Describe and Enhance show how they're going**, with a Stop button: how long
+  it has been and, for an online service, what it is waiting for.
+- **Pick the size of reference pictures.** Reference size now has Match, Size
+  and Max. Size asks for a short side from 256 to 2048, so big pictures don't
+  need shrinking by hand to find the balance between detail and speed. Thanks
+  to osi1880vr for the idea (#76).
+- **An API key for each server.** Your own server and every service keep
+  their own key, so switching between them doesn't mean typing it again.
+- **Enhance and Story catch references that don't exist.** When the LLM
+  writes about a picture, video or sound you didn't add, such as calling the
+  clip an edit of a video there isn't, it is asked once more. If that doesn't
+  help, the panel says what to fix.
+- **Fixed: Ollama ignored Thinking off** and thought before every answer,
+  which made Enhance and Story slower and could cut answers off. Thanks to
+  artokun for finding it, and for the Claude pull request (#77).
+
 ## 1.1.2 - 2026-12-27
 
 Works with the same ComfyUI versions as 1.0.0.

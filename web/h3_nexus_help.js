@@ -127,7 +127,7 @@ export const HELP = [
   },
   {
     id: "enhancer", title: "The enhancer",
-    keys: "enhancer enhance llm llama llama.cpp llama-server gguf model setup install own server lm studio koboldcpp basalt",
+    keys: "enhancer enhance llm llama llama.cpp llama-server gguf model setup install own server lm studio koboldcpp basalt ollama online service api key openrouter chatgpt openai gemini claude",
     points: [
       "Download llama.cpp for your card from the Releases page on github.com/ggml-org/llama.cpp. For NVIDIA, take the CUDA 12 zip and its CUDA 12.4 DLLs.",
       "Unzip both into one folder inside models/LLM. Nexus finds llama-server there by itself.",
@@ -136,7 +136,8 @@ export const HELP = [
       "Thinking lets the LLM think before Enhance and every Story step. It's slower and uses more memory, so start with it off.",
       "The LLM unloads by itself before every render, so it never takes memory the video model needs.",
       "My own server works with any server that speaks the OpenAI chat API. Nexus unloads Basalt before a render, and no other.",
-      "If your server asks for an API key, type it under its address. It stays on this computer and is only sent to that address. Online services also need the Model name.",
+      "If your server asks for an API key, type it under its address. It stays on this computer and is only sent to that address.",
+      "Online service uses OpenRouter, ChatGPT, Gemini, Claude or another one. It needs an API key and a model name; Find models lists them. Your prompts and reference pictures are sent to that service, and it may charge you.",
       "Answers cut off on your own server? Raise Longest answer under its address.",
     ],
   },
@@ -167,6 +168,7 @@ export const HELP = [
       "The role also tells the enhancer how the picture is used. After changing it, press Describe again to rewrite the note.",
       "Describing needs a vision file (mmproj) under Enhancer. A fine-tune without its own can usually use its base model's.",
       "Describe pictures with can be a different model from the enhancer.",
+      "While the LLM works, how long it has been shows by the button and under Enhance. Stop ends it.",
       "With Describe before enhancing on, Enhance fills in any missing notes first.",
     ],
   },

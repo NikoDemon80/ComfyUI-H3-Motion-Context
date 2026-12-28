@@ -21,7 +21,7 @@ import { api } from "../../scripts/api.js";
 import { openFileMenu } from "./h3_file_menu.js";
 import { VIEWER_CSS, createLive, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
 import { HELP } from "./h3_nexus_help.js";
-import { DEFAULTS as STORY, LOOKS, THEME_VARS, createStoryPanel, dragTaller, flagProblem, onLook, post as storyPost, shareLook, themeVars } from "./h3_story_panel.js";
+import { DEFAULTS as STORY, LOOKS, THEME_VARS, LLM_SOURCES, LLM_TIPS, OWN_NOTE, SENT_NOTE, SERVICES, createStoryPanel, dragTaller, findModels, flagProblem, mixNote, onLlm, onLook, pickNote, post as storyPost, serviceKey, serviceOf, shareLlm, shareLook, sourceOf, sourcePatch, themeVars } from "./h3_story_panel.js";
 
 const NODE_ID = "MiniMaxH3MotionContextNexus";
 const WIDGET = "nexus_ui";
@@ -378,6 +378,8 @@ const CSS = `
 .h3nx .nx-enh-bar .nx-sel{flex:1;min-width:0;}
 .h3nx .nx-ver{display:flex;align-items:center;gap:4px;font-family:var(--mono);font-size:.8em;color:var(--dim);white-space:nowrap;flex-shrink:0;}
 .h3nx .nx-msg{font-size:.82em;line-height:1.45;color:var(--dim);overflow-wrap:anywhere;}
+.h3nx .nx-now{display:flex;gap:8px;align-items:center;color:var(--accent);}
+.h3nx .nx-now>span{flex:1;min-width:0;}
 .h3nx .nx-msg.err{color:var(--bad,#E5484D);}
 .h3nx .nx-notes{display:flex;flex-direction:column;gap:6px;}
 .h3nx .nx-noterow{display:flex;gap:6px;align-items:flex-start;}
@@ -608,7 +610,8 @@ async function loadRoom() {
 // workflow from someone else cannot choose a program for Nexus to run.
 const LLM_DEFAULTS = { own_server: false, url: "", own_model: "", exe: "", model: "", caption_model: "", mmproj: "",
                        ctx: 8192, gpu_layers: "auto", free_comfy: true, own_unload: true, thinking: false, flags: "",
-                       max_tokens: null, api_key_set: false };
+                       max_tokens: null, api_key_set: false,
+                       online: false, service: "openrouter", service_url: "", online_max_tokens: null };
 let PREFS = { look: "obsidian", font_px: 13, font_px_full: 11, live_preview: false, llm: { ...LLM_DEFAULTS } };
 let PREFS_LOADED = false;
 let PREFS_LOADING = null;
@@ -624,7 +627,15 @@ const mergePrefs = (base, patch) => {
 const tellPrefs = () => {
   PREF_LISTENERS.forEach((fn) => { try { fn(); } catch { /* */ } });
   if (PREFS_LOADED || PREFS_DIRTY.look) shareLook(PREFS);     // the Story nodes wear it too
+  if (PREFS_LOADED) shareLlm(PREFS.llm);                      // and use the same LLM
 };
+// the LLM setup changed on a Story node, which saves it itself
+onLlm((patch) => {
+  const llm = { ...PREFS.llm, ...patch };
+  if (JSON.stringify(llm) === JSON.stringify(PREFS.llm)) return;
+  PREFS = { ...PREFS, llm };
+  tellPrefs();
+});
 // a look picked on a Story node, which saves it itself
 onLook((p) => {
   if (p.look === PREFS.look) return;
@@ -806,7 +817,7 @@ app.registerExtension({
         geiru_drop: false, dense_after: 12,
         song: "", song_start: 0, song_end: 0,
         start_image: "", end_image: "",
-        ref_images: [], ref_videos: [], ref_audios: [], ref_image_size: "match",
+        ref_images: [], ref_videos: [], ref_audios: [], ref_image_size: "match", ref_image_px: 1024,
         refmods: [],
         start_note: "", end_note: "",
         enhanced: "", enhanced_versions: [], enhanced_index: 0, use_enhanced: false,
@@ -3282,7 +3293,7 @@ app.registerExtension({
         { key: "video", side: "right", label: "Video", keys: "video codec h.264 h.265 hevc prores crf low-res quality encode speed keep frames",
           sum: () => `${st.codec}${st.codec !== "ProRes" ? ` · CRF ${st.crf}` : ""}`, body: videoBody },
         { key: "enhancer", label: "Enhancer", keys: "enhancer llm llama llama.cpp server gguf mmproj vision describe caption system prompt context gpu layers",
-          sum: () => LC().own_server ? "your server" : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
+          sum: () => LC().online ? (LC().service === "other" ? "online service" : SERVICES[LC().service]?.name || "online service") : LC().own_server ? "your server" : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
         { key: "look", label: "Appearance", keys: "appearance look theme color colour obsidian console mint chocolate cyber text size font",
           sum: () => `${(LOOKS.find((l) => l.id === PREFS.look) || LOOKS[0]).label} · ${fontNow()} px`, body: lookBody },
         { key: "help", label: "Help", keys: "help guide how " + HELP.map((t) => `${t.title} ${t.keys} ${t.points.join(" ")}`).join(" "),
@@ -3929,6 +3940,8 @@ app.registerExtension({
             ${name ? `<div class="nx-row"><button class="nx-btn sm" data-peek="${esc(name)}" data-kind="image">View</button><button class="nx-btn sm" data-slotclear="${k}">Remove</button></div>` : ""}</div>
         </div>`;
       };
+      // the short side of reference pictures, in H3's steps of 32
+      const refPx = (v, was) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(2048, Math.max(256, Math.round(n / 32) * 32)) : was; };
       const renderRefs = () => {
         storyPoke();
         const title = work.querySelector("[data-refs-title]"), sub = work.querySelector("[data-refs-sub]");
@@ -3940,8 +3953,10 @@ app.registerExtension({
             ${refGroup("ref_videos", "Video", "Video", "video/*")}
             ${refGroup("ref_audios", "Sound (a video gives its sound)", "Audio", "audio/*,video/*")}
             <div class="nx-field"><span class="nx-lbl">Reference size</span>
-              <div class="nx-seg full">${[["match", "Match", "References are sized to match the clip"], ["max", "Max", "References at the largest size: sharper, slower"]].map(([v, l, t]) =>
+              <div class="nx-seg full">${[["match", "Match", "References are sized to match the clip"], ["size", "Size", "Pick how big reference pictures may be: larger is sharper, but slower"], ["max", "Max", "References at the largest size, up to 2048 on the short side: sharpest, and much slower"]].map(([v, l, t]) =>
                 `<button data-refsize="${v}" class="${st.ref_image_size === v ? "on" : ""}" title="${t}">${l}</button>`).join("")}</div></div>
+            ${st.ref_image_size === "size" ? `${numField("Short side (px)", "data-refpx", st.ref_image_px, 32, 256, 2048, "Pictures are shrunk to this on their short side, with their shape kept. Smaller ones aren't enlarged. As a rough guide, on a small clip each widescreen picture adds about 5% to the work at 768, 8% at 1024, 18% at 1536 and 32% at 2048.")}
+            <span class="nx-note">For reference pictures, not videos. Bigger keeps more detail, but every step takes longer.</span>` : ""}
             ${hooks.notesBlock()}
             <div class="nx-sub-head">RefMods</div>
             ${refmodRows()}`;
@@ -4056,6 +4071,11 @@ app.registerExtension({
           if (v && typeof v === "object") v.use_audio = v.use_audio === false; renderRefs();
         });
         $$("[data-refsize]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); st.ref_image_size = b.dataset.refsize; renderRefs(); });
+        $$("[data-refpx]").forEach((el) => {
+          stop(el);
+          el.addEventListener("keydown", (e) => e.stopPropagation());
+          el.onchange = () => { st.ref_image_px = refPx(el.value, st.ref_image_px); el.value = st.ref_image_px; };
+        });
         $$("[data-refdrop]").forEach((el) => {
           el.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
           el.addEventListener("drop", async (e) => {
@@ -4168,6 +4188,39 @@ app.registerExtension({
       let LLM = null;               // model files, llama-server, what is loaded, the prompt library
       let enhBusy = "";             // what the LLM is doing right now
       let enhMsg = "", enhErr = false;
+      let enhAbout = "";            // the reference being described, or the last one, by its label
+      let llmNow = "", llmTimer = null, llmStopping = false;   // what the server says of it
+      const nowText = () => llmStopping ? "Stopping..." : llmNow || enhBusy;
+      const nowLine = () => `<div class="nx-msg nx-now"><span data-llmnow>${esc(nowText())}</span><button class="nx-btn sm" data-llmcancel${llmStopping ? " disabled" : ""}>Stop</button></div>`;
+      const showNow = () => root.querySelectorAll("[data-llmnow]").forEach((el) => { el.textContent = nowText(); });
+      const bindNow = (box) => box.querySelectorAll("[data-llmcancel]").forEach((b) => b.onclick = async (e) => {
+        e.stopPropagation();
+        llmStopping = true;
+        showNow();
+        root.querySelectorAll("[data-llmcancel]").forEach((x) => { x.disabled = true; });
+        try { await post("/llm/cancel", {}); }
+        catch { llmStopping = false; root.querySelectorAll("[data-llmcancel]").forEach((x) => { x.disabled = false; }); showNow(); }
+      });
+      // asks how it is going until it is done, one question at a time
+      const followLLM = () => {
+        clearInterval(llmTimer);
+        llmNow = ""; llmStopping = false;
+        let asking = false;
+        const timer = llmTimer = setInterval(async () => {
+          if (!enhBusy || removed) { clearInterval(timer); return; }
+          if (asking) return;
+          asking = true;
+          try {
+            const r = await api.fetchApi(`${BASE}/llm/now`, { timeoutMs: null });
+            const d = await r.json();
+            if (timer === llmTimer && enhBusy && d.now) {
+              llmNow = `${enhBusy.split(".")[0]} (${d.now})`;
+              showNow();
+            }
+          } catch { /* the next one asks again */ }
+          asking = false;
+        }, 1000);
+      };
       let RMLIB = null;             // RefMod library: name -> {concept, description}
       let confirmSysDel = false;
       const VERSIONS_MAX = 12;
@@ -4199,8 +4252,10 @@ app.registerExtension({
         : st.mode === "i2v" ? (st.start_image && st.end_image ? "fl2v" : st.end_image ? "l2v" : "i2v") : "t2v";
       const libFor = (k) => (LLM && LLM.prompts && LLM.prompts[k]) || [BUILT_IN];
       const sysName = (k) => { const n = (st.sys_prompts || {})[k]; return n && libFor(k).includes(n) ? n : BUILT_IN; };
-      const llmReady = () => LC().own_server ? !!String(LC().url || "").trim() : !!LC().model;
-      const canVision = () => llmReady() && (LC().own_server || !!LC().mmproj);
+      const svcOf = (C = LC()) => serviceOf(C);
+      const llmReady = () => LC().online ? !!LC()["model_" + svcOf()] && (svcOf() === "other" ? !!LC().service_url : !!LC().api_key_set)
+        : LC().own_server ? !!String(LC().url || "").trim() : !!LC().model;
+      const canVision = () => llmReady() && (LC().online || LC().own_server || !!LC().mmproj);
       const rendering = () => busy() || !!job || jobs.length > 0;
       const rmInfo = (name) => (RMLIB && name ? RMLIB[name] : null);
       const rmText = (d) => {
@@ -4240,11 +4295,13 @@ app.registerExtension({
           <div class="nx-notes">${t.map((x, i) => `<div class="nx-noterow"><b>${esc(x.label)}</b>
             <div class="nx-tawrap nx-notewrap"><textarea data-note="${i}" spellcheck="true" placeholder="${x.describe ? "What it shows. Describe fills this in." : "What it is: a voice, music, sound effects."}"${open[`ta_note_${x.label}`] ? ` style="height:${open[`ta_note_${x.label}`] | 0}px"` : ""}>${esc(x.get() || "")}</textarea>
             <div class="nx-tagrip sm" data-tagrip="${esc(`note_${x.label}`)}" data-noteta="${i}" role="separator" aria-orientation="horizontal" title="Drag to make the box taller or shorter. Double-click to put it back."></div></div>
-            ${x.describe ? `<button class="nx-btn sm" data-describe="${i}"${dis} title="${esc(why || "Have the LLM look at it and describe it")}">Describe</button>` : ""}</div>`).join("")}</div>
+            ${x.describe ? `<button class="nx-btn sm" data-describe="${i}"${dis} title="${esc(why || "Have the LLM look at it and describe it")}">Describe</button>` : ""}</div>${enhBusy && enhAbout === x.label ? nowLine()
+              : !enhBusy && enhErr && enhAbout === x.label ? `<div class="nx-msg err">${esc(enhMsg)}</div>` : ""}`).join("")}</div>
           ${can.length > 1 ? `<button class="nx-btn sm" data-describeall style="align-self:flex-start"${dis} title="${esc(why || "Describe every picture and video that has no note yet")}">Describe all without a note</button>` : ""}`;
       };
       const bindNotes = () => {
         const t = noteTargets();
+        bindNow(refsBox);
         refsBox.querySelectorAll("[data-note]").forEach((el) => {
           el.addEventListener("keydown", (e) => e.stopPropagation());
           el.addEventListener("input", () => { const x = t[+el.dataset.note]; if (x) x.set(el.value); });
@@ -4266,12 +4323,13 @@ app.registerExtension({
           promptTa.value = st.user_prompt;
         });
       };
-      const LOAD_NOTE = " The first time loads the LLM, which can take a minute.";
+      const loadNote = () => LC().online || LC().own_server ? "" : " The first time loads the LLM, which can take a minute.";
       const runDescribe = async (targets) => {
         if (enhBusy || rendering()) return false;
         for (const t of targets) {
-          enhBusy = `Describing ${t.label === "First" || t.label === "Last" ? `the ${t.label.toLowerCase()} frame` : t.label}.${LOAD_NOTE}`;
-          enhErr = false; renderEnh(); renderRefs();
+          enhBusy = `Describing ${t.label === "First" || t.label === "Last" ? `the ${t.label.toLowerCase()} frame` : t.label}.${loadNote()}`;
+          enhAbout = t.label;
+          enhErr = false; followLLM(); renderEnh(); renderRefs();
           try {
             const original = t.get();
             await flushPrefs();
@@ -4283,7 +4341,8 @@ app.registerExtension({
             current.set(d.text || "");
             if (d.running && LLM) LLM.running = d.running;
           } catch (e) {
-            enhBusy = ""; enhMsg = `${t.label} not described: ${e.message}`; enhErr = true;
+            const stopped = e.message === "Stopped.";
+            enhBusy = ""; enhMsg = stopped ? e.message : `${t.label} not described: ${e.message}`; enhErr = !stopped;
             renderEnh(); renderRefs(); return false;
           }
         }
@@ -4298,7 +4357,7 @@ app.registerExtension({
           const miss = noteTargets().filter((t) => t.describe && !(t.get() || "").trim());
           if (miss.length && !(await runDescribe(miss))) return;
         }
-        enhBusy = `Writing the prompt.${LOAD_NOTE}`; enhErr = false; renderEnh();
+        enhBusy = `Writing the prompt.${loadNote()}`; enhErr = false; enhAbout = ""; followLLM(); renderEnh();
         try {
           await flushPrefs();
           const d = await post("/enhance", { state: st, refmods: refmodInfo() });
@@ -4307,7 +4366,8 @@ app.registerExtension({
           if (d.running && LLM) LLM.running = d.running;
           enhMsg = `Written with the ${d.prompt_name === BUILT_IN ? "built-in" : `"${d.prompt_name}"`} ${KIND_LABEL[d.kind] || ""} system prompt. It is what gets rendered now.`;
           enhErr = false;
-        } catch (e) { enhMsg = e.message; enhErr = true; }
+          if (d.warning) { enhMsg = d.warning; enhErr = true; }
+        } catch (e) { enhMsg = e.message; enhErr = e.message !== "Stopped."; }
         enhBusy = ""; renderEnh(); if (open.enhancer) renderRail();
       };
       const setVersion = (i) => {
@@ -4360,8 +4420,9 @@ app.registerExtension({
             <div class="nx-seg">${[["0", "Yours"], ["1", "Enhanced"]].map(([v, l]) =>
               `<button data-usee="${v}" class="${(st.use_enhanced && has ? "1" : "0") === v ? "on" : ""}"${v === "1" && !has ? " disabled" : ""}>${l}</button>`).join("")}</div>
           </div>
-          ${enhBusy || enhMsg ? `<div class="nx-msg${enhErr && !enhBusy ? " err" : ""}">${esc(enhBusy || enhMsg)}</div>` : ""}`;
+          ${enhBusy ? nowLine() : enhMsg ? `<div class="nx-msg${enhErr ? " err" : ""}">${esc(enhMsg)}</div>` : ""}`;
         enhRedraw = false;
+        bindNow(enhBox);
         bindEnh();
         if (typing) {
           const ta = enhBox.querySelector("[data-enhta]");
@@ -4495,29 +4556,56 @@ app.registerExtension({
             `<button data-lgl="${v}" class="${m === v ? "on" : ""}">${l}</button>`).join("")}</div>
           ${m === "num" ? `<input class="nx-in num" type="number" data-ln="gpu_layers" value="${esc(LC().gpu_layers)}" min="0" max="999" step="1" aria-label="GPU layers"/>` : ""}</div>`;
       };
+      // The models of the service picked, once Find models has asked for them.
+      let svcModels = { key: "", list: [], msg: "", busy: false };
+      const svcKey = () => serviceKey(LC());
+      const onlineBody = (C) => {
+        const id = svcOf(C), S = SERVICES[id], mk = "model_" + id;
+        const found = svcModels.key === svcKey() ? svcModels : { list: [], msg: "" };
+        const pick = found.list.find((m) => m.id === C[mk]);
+        return `
+            <div class="nx-field"><span class="nx-lbl">Service</span>
+              <select class="nx-sel" data-lf="service">${Object.entries(SERVICES).map(([v, s]) => `<option value="${v}"${v === id ? " selected" : ""}>${s.name}</option>`).join("")}</select></div>
+            <span class="nx-note">${S.note}</span>
+            ${id === "other" ? `<div class="nx-field" title="${LLM_TIPS.service_url}"><span class="nx-lbl">Service address</span>
+              <input class="nx-in" data-lf="service_url" value="${esc(C.service_url || "")}" placeholder="https://api.example.com/v1" spellcheck="false"/></div>` : ""}
+            <div class="nx-field" title="${LLM_TIPS.service_key}"><span class="nx-lbl">API key</span>
+              <div class="nx-row"><input class="nx-in" type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${C.api_key_set ? "Saved. Type a new one to replace it" : S.keys ? `From ${S.keys}` : "The service's API key"}"/>
+              ${C.api_key_set ? `<button class="nx-btn sm" data-lkeydel>Remove</button>` : ""}</div></div>
+            <div class="nx-field" title="${LLM_TIPS.service_model}"><span class="nx-lbl">Model name</span>
+              <div class="nx-row"><input class="nx-in" data-lf="${mk}" list="nx-svc-models" value="${esc(C[mk] || "")}" placeholder="Press Find models, then pick or type" spellcheck="false"/>
+              <button class="nx-btn sm" data-svcmodels${svcModels.busy ? " disabled" : ""}>${svcModels.busy ? "Looking…" : "Find models"}</button></div>
+              <datalist id="nx-svc-models">${found.list.map((m) => `<option value="${esc(m.id)}"${m.note ? ` label="${esc(m.note)}"` : ""}></option>`).join("")}</datalist></div>
+            ${pick?.note ? `<span class="nx-note" data-svcpick>${pickNote(pick)}</span>` : ""}
+            ${mixNote(C) ? `<span class="nx-note" data-svcmix>${mixNote(C)}</span>` : ""}
+            ${found.msg ? `<span class="nx-note" data-svcmsg>${esc(found.msg)}</span>` : ""}
+            <div class="nx-field" title="${LLM_TIPS.service_longest}"><span class="nx-lbl">Longest answer (tokens)</span>
+              <input class="nx-in num" type="number" data-ln="online_max_tokens" value="${esc(C.online_max_tokens ?? "")}" min="256" max="131072" step="256" placeholder="Auto"/></div>
+            <span class="nx-note">${SENT_NOTE}</span>`;
+      };
       const enhBody = () => {
         const L = LLM || {};
         const C = LC();
-        const own = !!C.own_server;
+        const away = !!C.online, own = !away && !!C.own_server;
         const run = L.running;
         const models = L.models || [], projs = L.mmproj || [];
         return `
-          <div class="nx-seg full">${[["0", "Nexus runs llama-server"], ["1", "My own server"]].map(([v, l]) =>
-            `<button data-llmown="${v}" class="${(own ? "1" : "0") === v ? "on" : ""}">${l}</button>`).join("")}</div>
-          ${own ? `
-            <div class="nx-field" title="Any server that speaks the OpenAI chat API: llama-server, LM Studio, koboldcpp, Basalt."><span class="nx-lbl">Server address</span>
+          <div class="nx-seg full">${LLM_SOURCES.map(([v, l]) =>
+            `<button data-llmown="${v}" class="${sourceOf(C) === v ? "on" : ""}">${l}</button>`).join("")}</div>
+          ${away ? onlineBody(C) : own ? `
+            <div class="nx-field" title="${LLM_TIPS.url}"><span class="nx-lbl">Server address</span>
               <input class="nx-in" data-lf="url" value="${esc(C.url || "")}" placeholder="http://127.0.0.1:8080" spellcheck="false"/></div>
-            <div class="nx-field" title="Only for a server that asks for one. Kept on this computer, sent only to the address above, and never in a workflow."><span class="nx-lbl">API key</span>
+            <div class="nx-field" title="${LLM_TIPS.key}"><span class="nx-lbl">API key</span>
               <div class="nx-row"><input class="nx-in" type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${C.api_key_set ? "Saved. Type a new one to replace it" : "Only if your server asks for one"}"/>
               ${C.api_key_set ? `<button class="nx-btn sm" data-lkeydel>Remove</button>` : ""}</div></div>
-            <div class="nx-field" title="Which of the server's models to use, as the server names it. Online services need it. A server with one model loaded usually doesn't."><span class="nx-lbl">Model name</span>
+            <div class="nx-field" title="${LLM_TIPS.own_model}"><span class="nx-lbl">Model name</span>
               <input class="nx-in" data-lf="own_model" value="${esc(C.own_model || "")}" placeholder="Only if your server has several" spellcheck="false"/></div>
-            <div class="nx-field" title="The most tokens the LLM may write in one answer, its thinking included. Empty: 3072 for Enhance, 400 for Describe and 4096 for Story, with 12288 more when thinking is on. Raise it if answers get cut off, for example with a model that always thinks. Keep it below your server's context size."><span class="nx-lbl">Longest answer (tokens)</span>
+            <div class="nx-field" title="${LLM_TIPS.longest}"><span class="nx-lbl">Longest answer (tokens)</span>
               <input class="nx-in num" type="number" data-ln="max_tokens" value="${esc(C.max_tokens ?? "")}" min="256" max="131072" step="256" placeholder="Auto"/></div>
             ${sw('data-lpt="own_unload"', C.own_unload !== false, "Unload Basalt before renders", C.own_unload !== false
               ? "Basalt drops its model before a render and loads it again when it's next needed"
               : "Off: it stays loaded, for Basalt on another card or computer")}
-            <span class="nx-note">Nexus can't unload any other server, so those keep their memory during renders. To describe pictures, load a vision model there with its mmproj. Start Basalt with --vision dynamic, and for Story with a context of 24576 or more.</span>`
+            <span class="nx-note">${OWN_NOTE}</span>`
           : `
             ${L.exe ? "" : exeField(L)}
             <div class="nx-field"><span class="nx-lbl">Enhancer model</span>
@@ -4534,23 +4622,28 @@ app.registerExtension({
             ${sw('data-lpt="free_comfy"', C.free_comfy !== false, "Make room first", C.free_comfy !== false
               ? "ComfyUI's models are unloaded before the LLM loads. The next render loads them again."
               : "Off: the LLM loads beside whatever ComfyUI has loaded")}`)}`}
-          ${sw('data-lpt="thinking"', C.thinking === true, "Thinking", C.thinking === true
+          ${sw('data-lpt="thinking"', C.thinking === true, "Thinking", away ? (C.thinking === true
+            ? "The LLM thinks hard before Enhance and every Story step. Slower, and it costs more."
+            : "Off: it's asked to think as little as it can. Some online models always think a bit.") : C.thinking === true
             ? "The LLM thinks before Enhance and every Story step. Slower, and it uses more memory."
             : "Off: it answers straight away, which is faster")}
           ${sw('data-lt="llm_auto_describe"', st.llm_auto_describe !== false, "Describe before enhancing", st.llm_auto_describe !== false
             ? "Pictures and videos without a note are described first"
             : "Off: only the notes already written are used")}
           <div class="nx-row" style="align-items:center">
-            <span class="nx-note" style="flex:1">${run ? `Loaded: ${esc(leaf(run.model))}${run.mmproj ? " with vision" : ""}. It stops by itself before each render.` : own ? "" : "Not loaded."}</span>
+            <span class="nx-note" style="flex:1">${run ? `Loaded: ${esc(leaf(run.model))}${run.mmproj ? " with vision" : ""}. It stops by itself before each render.` : own || away ? "" : "Not loaded."}</span>
             ${run ? `<button class="nx-btn sm" data-llmstop>Unload</button>` : ""}
             <button class="nx-btn sm" data-llmrefresh title="Look again for models and llama-server">Refresh</button>
           </div>
-          <span class="nx-note">This setup is kept on this computer and shared by every Nexus node. Workflows and presets never carry it.</span>`;
+          <span class="nx-note">This setup is kept on this computer and shared by every Nexus and Story node. Workflows and presets never carry it.</span>`;
       };
       const bindLLM = () => {
         const $$ = (sel) => scope.querySelectorAll(sel);
         $$("[data-llmown]").forEach((b) => b.onclick = (e) => {
-          e.stopPropagation(); setLLM("own_server", b.dataset.llmown === "1"); renderRail(); renderEnh(); renderRefs();
+          e.stopPropagation();
+          const v = b.dataset.llmown;
+          setPrefs({ llm: sourcePatch(v) });
+          renderRail(); renderEnh(); renderRefs();
         });
         $$("[data-lf]").forEach((el) => {
           stop(el);
@@ -4565,6 +4658,17 @@ app.registerExtension({
               catch (err) { errorText = err.message; renderStrip(); }
             }
           };
+        });
+        scope.querySelector("[data-svcmodels]")?.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const key = svcKey();
+          svcModels = { key, list: [], msg: "", busy: true };
+          renderRail();
+          try {
+            await flushPrefs();      // it asks the service that is saved
+            svcModels = await findModels(key);
+          } catch (err) { svcModels = { key, list: [], msg: err.message, busy: false }; }
+          if (!removed) renderRail();
         });
         // the key goes straight to the server and is never kept in the page
         const saveKey = async (key) => {
@@ -4597,8 +4701,8 @@ app.registerExtension({
           el.addEventListener("keydown", (e) => e.stopPropagation());
           el.onchange = () => {
             const k = el.dataset.ln, v = parseInt(el.value, 10);
-            const lim = k === "ctx" ? [2048, 131072] : k === "max_tokens" ? [256, 131072] : [0, 999];
-            if (k === "max_tokens" && el.value === "") { setLLM(k, null); renderRail(); return; }
+            const lim = k === "ctx" ? [2048, 131072] : k === "max_tokens" || k === "online_max_tokens" ? [256, 131072] : [0, 999];
+            if ((k === "max_tokens" || k === "online_max_tokens") && el.value === "") { setLLM(k, null); renderRail(); return; }
             if (stepping) {
               // Commit this preference once instead of scheduling a POST per tick.
               stepping.pref = { key: k, value: Math.min(lim[1], Math.max(lim[0], v)) };
@@ -4698,7 +4802,8 @@ app.registerExtension({
         // changing it quietly would change the picture
         for (const k of ["sampler_name", "scheduler"]) if (typeof out[k] !== "string" || !out[k].trim()) out[k] = d[k];
         out.seed_control = oneOf(out.seed_control, ["randomize", "increment", "fixed"], d.seed_control);
-        out.ref_image_size = oneOf(out.ref_image_size, ["match", "max"], d.ref_image_size);
+        out.ref_image_size = oneOf(out.ref_image_size, ["match", "size", "max"], d.ref_image_size);
+        out.ref_image_px = refPx(out.ref_image_px, d.ref_image_px);
         out.aspect_lock = oneOf(out.aspect_lock, ["", ...RATIOS], "");
         out.auto_upscale = oneOf(out.auto_upscale, ["off", "approve", "all"], d.auto_upscale);
         out.scale = oneOf(out.scale, U.scales, d.scale);

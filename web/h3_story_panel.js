@@ -87,6 +87,62 @@ export const shareLook = (p) => {
   LOOK_SUBS.forEach((fn) => { try { fn(now); } catch (e) { console.warn("[Story] look", e); } });
 };
 
+// One LLM setup for every node (Nexus's prefs): whichever node changes it
+// tells the others what changed, so none shows, or saves over it with, an
+// old one. The key itself is never among it, only whether there is one.
+const LLM_SUBS = new Set();
+let svcLists = 0;
+export const onLlm = (fn) => { LLM_SUBS.add(fn); return () => LLM_SUBS.delete(fn); };
+export const shareLlm = (patch) => {
+  const { api_key: _, ...told } = patch || {};
+  LLM_SUBS.forEach((fn) => { try { fn(told); } catch (e) { console.warn("[Story] LLM setup", e); } });
+};
+
+// What Nexus's Enhancer section and the Story node's LLM section both say
+// and offer, so they never differ.
+// The online services (nexus_online.py), and where each one gives out keys.
+export const SERVICES = {
+  openrouter: { name: "OpenRouter", keys: "openrouter.ai/settings/keys", note: "One key for Claude, ChatGPT, Gemini and hundreds of other models." },
+  openai: { name: "ChatGPT", keys: "platform.openai.com/api-keys", note: "Billed to your OpenAI API account. A ChatGPT subscription doesn't cover it." },
+  gemini: { name: "Gemini", keys: "aistudio.google.com/apikey", note: "Uses your Google AI Studio key." },
+  claude: { name: "Claude", keys: "platform.claude.com/settings/keys", note: "Billed to your Anthropic API account. A Claude subscription's sign-in doesn't work here." },
+  other: { name: "Other", keys: "", note: "Any service that speaks the OpenAI chat API." },
+};
+export const LLM_SOURCES = [["0", "Nexus runs llama-server"], ["1", "My own server"], ["online", "Online service"]];
+export const sourceOf = (C) => C.online ? "online" : C.own_server ? "1" : "0";
+// an online service leaves the choice under it as it was
+export const sourcePatch = (v) => v === "online" ? { online: true } : { online: false, own_server: v === "1" };
+export const serviceOf = (C) => Object.hasOwn(SERVICES, C.service || "") ? C.service : "openrouter";
+export const serviceKey = (C) => `${serviceOf(C)}|${serviceOf(C) === "other" ? C.service_url || "" : ""}`;
+export const LLM_TIPS = {
+  service_url: "The service's OpenAI-style address, as its own guide gives it.",
+  service_key: "Kept on this computer, sent only to this service, and never in a workflow. Each service keeps its own.",
+  service_model: "The model's name as the service writes it. Find models fills the list. Story and Describe need one that can see pictures.",
+  service_longest: "The most tokens the LLM may write in one answer, its thinking included. Empty: 15360 for Enhance, 12688 for Describe and 16384 for Story. You only pay for what it writes. Raise it if answers get cut off.",
+  url: "Any server that speaks the OpenAI chat API: llama-server, Ollama, LM Studio, koboldcpp, Basalt.",
+  key: "Only for a server that asks for one. Kept on this computer, sent only to the address above, and never in a workflow.",
+  own_model: "Which of the server's models to use, as the server names it. Ollama needs it. A server with one model loaded usually doesn't.",
+  longest: "The most tokens the LLM may write in one answer, its thinking included. Empty: 3072 for Enhance, 400 for Describe and 4096 for Story, with 12288 more when thinking is on. Raise it if answers get cut off, for example with a model that always thinks. Keep it below your server's context size.",
+};
+export const SENT_NOTE = "<b>Your prompts and reference pictures are sent to this service.</b> It may charge for them, and it may decline some prompts. Nothing loads on your computer, so renders keep all of its memory. The LLM's sampling settings aren't sent.";
+export const OWN_NOTE = "Nexus can't unload any other server, so those keep their memory during renders. To describe pictures, load a vision model there with its mmproj. Start Basalt with --vision dynamic, and for Story with a context of 24576 or more.";
+export const pickNote = (m) => m?.note ? `${m.free ? "This model is free. " : "This model costs money. "}${m.sees ? "It can see pictures." : "It can't see pictures, so Describe won't work with it."}` : "";
+export const mixNote = (C) => {
+  const name = String(C.model_openrouter || "").trim();
+  return serviceOf(C) === "openrouter" && /^openrouter\/(free|auto)\b/i.test(name)
+    ? `<b>This isn't one model.</b> OpenRouter ${/\/free/i.test(name) ? "picks a free one at random" : "picks one"} for every request, so results vary. Story sends several for each clip and works best with one model picked by name.` : "";
+};
+// The models of the service saved now: {key, list, msg, busy}, for serviceKey(C)
+export const findModels = async (key) => {
+  try {
+    const d = await post("/h3_motion_context/nexus/llm/models", {});
+    const list = d.models || [], free = list.filter((m) => m.free).length;
+    return { key, list, busy: false, msg: list.length
+      ? `${list.length} models found${free ? `, ${free} of them free` : ""}. Clear the box and type part of a name${free ? `, or "free"` : ""}.`
+      : "The service listed no models. Type the name instead." };
+  } catch (err) { return { key, list: [], msg: err.message, busy: false }; }
+};
+
 const CSS = `
 .h3st:not(.embed){
   --bg:#07080A;--panel:#14171B;--panel2:#1B1F24;--line:#2A2F36;--text:#E8EAED;
@@ -183,12 +239,20 @@ const CSS = `
 .h3st .st-line{font-size:12px;}
 .h3st .st-line b{color:var(--accent);font-weight:600;}
 .h3st .st-dim{color:var(--dim);font-size:12px;}
+.h3st .st-source{display:flex;flex-wrap:wrap;gap:6px;}
+.h3st .st-source>button{flex:1 1 auto;}
+.h3st .st-pair{display:flex;gap:6px;}
+.h3st .st-pair>input{flex:1;min-width:0;}
+.h3st .st-pair>button{flex:none;}
 .h3st .st-warn{color:var(--warn);font-size:12px;white-space:pre-wrap;}
 .h3st .st-beat{display:flex;gap:6px;align-items:flex-start;font-size:12px;}
 .h3st .st-beat .n{color:var(--accent);font-family:var(--mono);min-width:22px;}
-.h3st .st-ref{display:flex;gap:8px;align-items:center;}
+.h3st .st-ref{display:flex;gap:8px;align-items:flex-start;}
+.h3st .st-refnote{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;}
+.h3st .st-refnote>.st-dim{overflow-wrap:anywhere;}
+.h3st .st-refdo{display:flex;flex-direction:column;gap:6px;}
+.h3st .st-now{color:var(--accent);}
 .h3st .st-ref img{width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--line);}
-.h3st .st-ref input{flex:1;}
 .h3st .st-toggle{flex-direction:row;align-items:center;gap:6px;color:var(--text);font-size:12px;}
 .h3st pre{margin:0;white-space:pre-wrap;font-family:var(--mono);font-size:11px;color:var(--dim);}
 `;
@@ -326,6 +390,7 @@ export function createStoryPanel(host) {
   const locked = () => (host.locked && host.locked()) || "";
   let closeMenu = null;
   let view = null, busy = false, writing = false, redraw = false, pollTimer = null, llmPrefs = null, llmFiles = { models: [], mmproj: [] };
+  let llmSaves = Promise.resolve(), pressing = false, due = false, described = {}, asked = null, notDone = null, nowText = "", svc = { key: "", list: [], msg: "", busy: false };
 
   const root = document.createElement("div");
   root.className = embed ? "h3st embed" : "h3st";
@@ -399,7 +464,7 @@ export function createStoryPanel(host) {
   // never counts as a change to the run), and survive the panel redrawing.
   const sizes = {};
   const sizeKey = (ta) => ta.dataset.k ? `k_${ta.dataset.k}` : ta.dataset.prompt ? `p_${ta.dataset.prompt}`
-    : ta.dataset.beat ? `b_${ta.dataset.beat}` : null;
+    : ta.dataset.beat ? `b_${ta.dataset.beat}` : ta.dataset.note ? `n_${ta.dataset.note}` : null;
   const addGrips = (box) => box.querySelectorAll("textarea").forEach((ta) => {
     if (ta.parentElement?.classList.contains("st-tawrap")) return;
     const key = sizeKey(ta);
@@ -417,7 +482,9 @@ export function createStoryPanel(host) {
     dragTaller(grip, ta, root, (h) => { if (key) sizes[key] = h; });
     grip.addEventListener("dblclick", (e) => { e.stopPropagation(); ta.style.height = ""; if (key) delete sizes[key]; });
   });
-  const status = (msg, err = false) => { const el = $("[data-status]"); el.textContent = msg || ""; el.classList.toggle("err", !!err); };
+  // the server names Nexus's section; this node's own is called LLM
+  const named = (msg) => embed ? msg || "" : String(msg || "").replace(/under Enhancer\b/g, "under LLM");
+  const status = (msg, err = false) => { const el = $("[data-status]"); el.textContent = named(msg); el.classList.toggle("err", !!err); };
 
   // inputs bound to st
   const syncAhead = () => {
@@ -497,17 +564,32 @@ export function createStoryPanel(host) {
     && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName));
   const render = (v) => {
     view = v;
+    if (v.busy && v.about && !stopping) nowText = v.step || "Describing";
+    if (v.described) described = v.described;
+    if (!v.busy && asked) heard(v);
     syncDialogue();
     $("[data-chain]").textContent = v.chain ? `${v.kind === "chain" ? "Chain" : "Story"}: ${v.chain}` : "";
     renderTiming();
     draw();
     if (v.busy) startWaiting(v.step);
-    else if (writing) stopWaiting(v.error ? `Writing failed: ${v.error}` : (v.note || "Done."), !!v.error);
+    else if (writing) stopWaiting(v.error ? `${v.about ? "Not described" : "Writing failed"}: ${v.error}` : (v.note || "Done."), !!v.error);
     else {
       lockButtons(busy);
       if (v.note) status(v.note);
     }
     if (!v.busy) sendEdits();
+  };
+  // the description asked for here is done: it becomes the note, unless the
+  // note was changed meanwhile
+  const heard = (v) => {
+    const { key, was } = asked;
+    if (v.about !== key) return;
+    asked = null;
+    if (v.error) notDone = { key, why: `Not described: ${named(v.error)}` };
+    else if (v.told?.key === key && (st.ref_notes[key] || "") === was) {
+      st.ref_notes[key] = v.told.text;
+      host.touch();
+    }
   };
   const renderTiming = () => {
     const t = view?.timing;
@@ -628,16 +710,30 @@ export function createStoryPanel(host) {
     stop.hidden = !writing;
     if (!writing) stop.disabled = false;
   };
+  // once Stop is pressed the status says so until the write has ended
+  let stopping = false, asking = false;
+  const writingNow = (step) => {
+    nowText = stopping ? "Stopping..." : view?.busy && view.about ? step || "Describing" : `Writing... ${step || ""}`.trim();
+    status(nowText);
+    const line = root.querySelector("[data-now]");      // beside the button pressed, too
+    if (line) line.textContent = nowText;
+  };
   const startWaiting = (step) => {
+    if (!writing) stopping = false;
     writing = true;
     lockButtons(true);
-    status(`Writing... ${step || ""}`.trim());
+    writingNow(step);
+    // one question at a time: a browser only has a few out at once, and
+    // Stop would wait behind them
     if (!pollTimer) pollTimer = setInterval(async () => {
+      if (asking) return;
+      asking = true;
       try { render(await ask("state")); } catch { /* try again next tick */ }
+      asking = false;
     }, POLL_MS);
   };
   const stopWaiting = (msg, err) => {
-    writing = false;
+    writing = stopping = false;
     clearInterval(pollTimer);
     pollTimer = null;
     lockButtons(false);
@@ -653,7 +749,7 @@ export function createStoryPanel(host) {
     } else if (d.done && writing) {
       stopWaiting(d.error ? `Writing failed: ${d.error}` : "Done.", !!d.error);
     } else if (d.step) {
-      if (writing) status(`Writing... ${d.step}`);
+      if (writing) writingNow(d.step);
       else status(d.step);
     }
   };
@@ -685,14 +781,22 @@ export function createStoryPanel(host) {
     const extra = st.extra_refs || [];
     const kf = view?.keyframes || {};
     const NAMES = { ref: "Reference", fl: "First / Last", t2v: "Text" };
+    // the user's note, else the LLM's own description: changing that makes
+    // it the user's, and emptying the box leaves it to the LLM again
+    const noteBox = (key, hint) => {
+      const own = st.ref_notes[key] || "", its = own.trim() ? "" : described[key] || "";
+      return `<textarea rows="${own || its ? 5 : 3}" data-note="${esc(key)}" placeholder="${esc(hint)}">${esc(its || own)}</textarea>${its ? `<div class="st-dim" data-its>Written by the LLM. Change it to make it your own.</div>` : ""}`;
+    };
+    const nowLine = (key) => view?.busy && view.about === key ? `<div class="st-dim st-now" data-now>${esc(nowText)}</div>`
+      : notDone?.key === key ? `<div class="st-warn">${esc(notDone.why)}</div>` : "";
     const row = (name, removable, label = "", key = name) => `
-      <div class="st-ref">${name ? `<img src="${esc(thumbUrl(name))}" data-full="${esc(viewUrl(name))}" alt="">` : ""}<input data-note="${esc(key)}" value="${esc(st.ref_notes[key] || "")}" placeholder="${esc(label || name)}: note (${name ? "empty = the LLM describes it" : "write what it shows"})">${name ? `<button data-again="${esc(name)}" title="Have the LLM describe this picture again. Its description is kept for every story until then.">\u21BB</button>` : ""}${removable ? `<button data-drop="${esc(name)}" title="Remove">✕</button>` : ""}</div>`;
+      <div class="st-ref">${name ? `<img src="${esc(thumbUrl(name))}" data-full="${esc(viewUrl(name))}" alt="">` : ""}<div class="st-refnote"><div class="st-dim">${esc(label || name)}</div>${noteBox(key, name ? "Empty: the LLM describes it when it writes a clip. Or press Describe, or write what it shows." : "Write what it shows.")}</div><div class="st-refdo">${name ? `<button data-again="${esc(name)}" title="Have the LLM look at this picture now and write the note.">Describe</button>` : ""}${removable ? `<button data-drop="${esc(name)}" title="Remove">✕</button>` : ""}</div></div>${nowLine(key)}`;
     const mediaRow = (m) => {
       const what = `${m.kind} ${m.n}${m.name ? `, ${m.name}` : ""}`;
       const hint = m.kind === "Video"
-        ? (m.name ? "note (empty = the LLM watches it)" : "write what it shows")
-        : st.song && m.n === 1 ? "the song: a note on its style (optional)" : "write what it sounds like (the LLM can't hear it)";
-      return `<div class="st-ref"><input data-note="${esc(m.key)}" value="${esc(st.ref_notes[m.key] || "")}" title="${esc(what)}" placeholder="${esc(`${what}: ${hint}`)}">${m.kind === "Video" && m.name ? `<button data-again="${esc(m.key)}" title="Have the LLM describe this video again.">\u21BB</button>` : ""}</div>`;
+        ? (m.name ? "Empty: the LLM watches it when it writes a clip. Or press Describe, or write what it shows." : "Write what it shows.")
+        : st.song && m.n === 1 ? "The song: a note on its style (optional)." : "Write what it sounds like (the LLM can't hear it).";
+      return `<div class="st-ref"><div class="st-refnote"><div class="st-dim">${esc(what)}</div>${noteBox(m.key, hint)}</div>${m.kind === "Video" && m.name ? `<div class="st-refdo"><button data-again="${esc(m.key)}" title="Have the LLM watch this video now and write the note.">Describe</button></div>` : ""}</div>${nowLine(m.key)}`;
     };
     const head = view ? `<div class="st-dim">Prompt type: <b>${NAMES[view.mode] || view.mode}</b>${st.mode === "auto" ? " (read from your workflow)" : ` (set by hand; your workflow looks like ${NAMES[view.auto_mode] || view.auto_mode})`}</div>` : "";
     let body;
@@ -713,8 +817,20 @@ export function createStoryPanel(host) {
     box.innerHTML = head + body;
     // no small copy (a linked folder, say): the picture itself, once
     box.querySelectorAll("img[data-full]").forEach((el) => el.onerror = () => { el.onerror = null; el.src = el.dataset.full; });
-    box.querySelectorAll("[data-note]").forEach((el) => el.oninput = () => { st.ref_notes[el.dataset.note] = el.value; });
-    box.querySelectorAll("[data-again]").forEach((b) => b.onclick = () => act("describe", { name: b.dataset.again }));
+    box.querySelectorAll("[data-note]").forEach((el) => {
+      el.oninput = () => {
+        st.ref_notes[el.dataset.note] = el.value;
+        el.parentElement.closest(".st-refnote").querySelector("[data-its]")?.remove();
+        host.touch();
+      };
+    });
+    addGrips(box);
+    box.querySelectorAll("[data-again]").forEach((b) => b.onclick = () => {
+      const key = b.dataset.again;
+      asked = { key, was: st.ref_notes[key] || "" };
+      notDone = null;
+      act("describe", { name: key });
+    });
     box.querySelectorAll("[data-drop]").forEach((b) => b.onclick = () => {
       st.extra_refs = extra.filter((n) => n !== b.dataset.drop);
       if (view) view.refs = found.filter((r) => r.name !== b.dataset.drop).map((r, i) => ({ ...r, n: i + 1 }));
@@ -751,37 +867,115 @@ export function createStoryPanel(host) {
   };
 
   // the LLM section: Nexus's prefs
+  const svcId = `h3st-svc-${++svcLists}`;       // a list of models for each node
   const renderLlm = () => {
     const box = $("[data-llm]");
     if (!box) return;
+    if (pressing) { due = true; return; }        // a button drawn again mid-click loses the click
+    box.onpointerdown = (e) => {
+      if (!e.target.closest("button")) return;
+      pressing = true;
+      const up = () => {
+        removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true);
+        setTimeout(() => { pressing = false; if (due) { due = false; renderLlm(); } }, 0);
+      };
+      addEventListener("pointerup", up, true); addEventListener("pointercancel", up, true);
+    };
     if (!llmPrefs) { box.innerHTML = `<div class="st-dim">Loading...</div>`; return; }
-    const L = llmPrefs;
+    const L = llmPrefs, from = sourceOf(L);
     const opts = (list, cur, none) => [`<option value="">${none}</option>`, ...list.map((m) => `<option ${m === cur ? "selected" : ""}>${esc(m)}</option>`)].join("");
+    const keyBox = (tip, empty) => `<label title="${tip}">API key<span class="st-pair"><input type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${L.api_key_set ? "Saved. Type a new one to replace it" : empty}">${L.api_key_set ? `<button data-lkeydel>Remove</button>` : ""}</span></label>`;
+    const longest = (k, tip) => `<label title="${tip}">Longest answer (tokens)<input type="number" min="256" max="131072" step="256" data-l="${k}" value="${L[k] ?? ""}" placeholder="Auto"></label>`;
+    const thinks = `<label class="st-toggle" title="Let the model think before every step. Slower${from === "online" ? ", and it costs more. Some online models always think a bit" : ""}."><input type="checkbox" data-l="thinking" ${L.thinking ? "checked" : ""}> Thinking</label>`;
+    const sid = serviceOf(L), S = SERVICES[sid], mk = `model_${sid}`;
+    const found = svc.key === serviceKey(L) ? svc : { list: [], msg: "", busy: false };
+    const picked = pickNote(found.list.find((m) => m.id === L[mk])), mix = mixNote(L);
+    const online = () => `
+      <label>Service<select data-l="service">${Object.entries(SERVICES).map(([v, s]) => `<option value="${v}"${v === sid ? " selected" : ""}>${s.name}</option>`).join("")}</select></label>
+      <div class="st-dim">${S.note}</div>
+      ${sid === "other" ? `<label title="${LLM_TIPS.service_url}">Service address<input data-l="service_url" spellcheck="false" value="${esc(L.service_url || "")}" placeholder="https://api.example.com/v1"></label>` : ""}
+      ${keyBox(LLM_TIPS.service_key, S.keys ? `From ${S.keys}` : "The service's API key")}
+      <label title="${LLM_TIPS.service_model}">Model name<span class="st-pair"><input data-l="${mk}" list="${svcId}" spellcheck="false" value="${esc(L[mk] || "")}" placeholder="Press Find models, then pick or type"><button data-svcmodels ${found.busy ? "disabled" : ""}>${found.busy ? "Looking..." : "Find models"}</button></span></label>
+      <datalist id="${svcId}">${found.list.map((m) => `<option value="${esc(m.id)}"${m.note ? ` label="${esc(m.note)}"` : ""}></option>`).join("")}</datalist>
+      ${picked ? `<div class="st-dim" data-svcpick>${picked}</div>` : ""}
+      ${mix ? `<div class="st-dim" data-svcmix>${mix}</div>` : ""}
+      ${found.msg ? `<div class="st-dim" data-svcmsg>${esc(found.msg)}</div>` : ""}
+      <div class="st-row">${longest("online_max_tokens", LLM_TIPS.service_longest)}${thinks}</div>
+      <div class="st-dim">${SENT_NOTE}</div>`;
+    const sampling = `
+      <div class="st-row">${SAMPLING.map(([k, lab, lo, hi, step]) => `<label title="${k === "temperature" ? "Empty = 0.7." : "Empty = the server's general default, not tuned for your model."}">${lab}<input type="number" min="${lo}" max="${hi}" step="${step}" data-l="${k}" value="${L[k] ?? ""}" placeholder="${k === "temperature" ? "0.7" : "general"}"></label>`).join("")}</div>
+      <div class="st-dim">An empty Temperature uses 0.7; any other empty box uses the server's general value, not one tuned for your model. Recommended model: Qwen4 35B A3B with its vision file, which also suits cards with little memory. Its settings with Thinking off: temperature 0.7, top P 0.8, top K 20, min P 0, presence penalty 1.5, repeat penalty 1.0. With Thinking on: temperature 1.0, top P 0.95, presence penalty 0, the rest the same.</div>`;
+    const own = () => `
+      <label title="${LLM_TIPS.url}">Server address<input data-l="url" spellcheck="false" value="${esc(L.url || "")}" placeholder="http://127.0.0.1:8080"></label>
+      ${keyBox(LLM_TIPS.key, "Only if your server asks for one")}
+      <label title="${LLM_TIPS.own_model}">Model name<input data-l="own_model" spellcheck="false" value="${esc(L.own_model || "")}" placeholder="Only if your server has several"></label>
+      <div class="st-row">${longest("max_tokens", LLM_TIPS.longest)}${thinks}</div>
+      <label class="st-toggle" title="Off: it stays loaded, for Basalt on another card or computer."><input type="checkbox" data-l="own_unload" ${L.own_unload !== false ? "checked" : ""}> Unload Basalt before renders</label>
+      <div class="st-dim">${OWN_NOTE}</div>
+      ${sampling}`;
+    // drawing it again keeps the box being typed in, and what is in it
+    const at = box.contains(document.activeElement) ? document.activeElement : null;
+    const was = at && (at.dataset.l ? `[data-l="${at.dataset.l}"]` : at.matches("[data-lkey]") ? "[data-lkey]" : ""), typed = at?.value;
     box.innerHTML = `
       <div class="st-dim">Shared with Nexus's enhancer, and kept on this computer, never in a workflow.</div>
+      <div class="st-source">${LLM_SOURCES.map(([v, l]) => `<button data-llmown="${v}" class="${v === from ? "primary" : ""}" aria-pressed="${v === from}">${l}</button>`).join("")}</div>
+      ${from === "online" ? online() : from === "1" ? own() : `
       <label>Model<select data-l="model">${opts(llmFiles.models, L.model, "(pick a model)")}</select></label>
       <label title="Needed to read the last clip's ending and describe references.">Vision file (mmproj)<select data-l="mmproj">${opts(llmFiles.mmproj, L.mmproj, "none")}</select></label>
       ${L.caption_model && L.caption_model !== L.model ? `<div class="st-dim">Nexus has a separate model for pictures: ${esc(L.caption_model)}. It reads the clip endings and references, with this vision file, and the model above writes. That's one more load per clip.</div>` : ""}
       <div class="st-row">
         <label title="Story always uses at least 24576, whatever is set here: with less, prompts come out broken or cut short. A higher number is used as it is.">Context size (at least 24576 for Story)<input type="number" min="2048" max="131072" step="512" data-l="ctx" value="${L.ctx}"></label>
-        <label class="st-toggle" title="Let the model think before every step. Slower."><input type="checkbox" data-l="thinking" ${L.thinking ? "checked" : ""}> Thinking</label>
+        ${thinks}
       </div>
       <label title="More llama-server flags, typed as on a command line, added to the end of its start line. One of yours that sets context size, GPU layers or thinking replaces the panel's. Only flags for speed, memory and sampling are allowed. Changing them restarts the LLM on its next use.">Extra flags<input data-l="flags" spellcheck="false" placeholder="e.g. -fa on -t 6" value="${esc(L.flags || "")}"></label>
       ${flagProblem(L.flags, llmFiles.flags_ok) ? `<div class="st-warn">${esc(flagProblem(L.flags, llmFiles.flags_ok))}</div>` : ""}
       ${smallContext(L.flags) ? `<div class="st-warn">${esc(smallContext(L.flags))}</div>` : ""}
-      <div class="st-row">${SAMPLING.map(([k, lab, lo, hi, step]) => `<label title="${k === "temperature" ? "Empty = 0.7." : "Empty = llama-server's general default, not tuned for your model."}">${lab}<input type="number" min="${lo}" max="${hi}" step="${step}" data-l="${k}" value="${L[k] ?? ""}" placeholder="${k === "temperature" ? "0.7" : "general"}"></label>`).join("")}</div>
-      <div class="st-dim">An empty Temperature uses 0.7; any other empty box uses llama-server's general value, not one tuned for your model. Recommended model: Qwen4 35B A3B with its vision file, which also suits cards with little memory. Its settings with Thinking off: temperature 0.7, top P 0.8, top K 20, min P 0, presence penalty 1.5, repeat penalty 1.0. With Thinking on: temperature 1.0, top P 0.95, presence penalty 0, the rest the same.</div>`;
-    box.querySelectorAll("[data-l]").forEach((el) => el.onchange = async () => {
-      const k = el.dataset.l;
-      let v = el.type === "checkbox" ? el.checked : el.value;
+      ${sampling}`}`;
+    if (was) {
+      const el = box.querySelector(was);
+      if (el) { if (el.type !== "checkbox" && typed !== at.sent) el.value = typed; el.focus({ preventScroll: true }); }
+    }
+    box.querySelectorAll("[data-llmown]").forEach((b) => b.onclick = () => saveLlm(sourcePatch(b.dataset.llmown)));
+    box.querySelectorAll("[data-l]").forEach((el) => el.onchange = () => {
+      let v = el.type === "checkbox" ? el.checked : el.value.trim();
       if (el.type === "number") v = el.value === "" ? null : Number(el.value);
-      if (k === "flags") v = el.value.trim();
-      try {
-        const p = await post(`${NEXUS}/prefs`, { llm: { [k]: v } });
-        llmPrefs = p.llm;
-        if (k === "flags") renderLlm();
-      } catch (e) { status(`Could not save the LLM setting: ${e.message}`, true); }
+      el.sent = el.value;
+      saveLlm({ [el.dataset.l]: v });
     });
+    // the key goes straight to the server and is never kept in the page
+    const key = box.querySelector("[data-lkey]");
+    if (key) key.onchange = () => { const v = key.value.trim(); key.value = ""; if (v) saveLlm({ api_key: v }); };
+    const drop = box.querySelector("[data-lkeydel]");
+    if (drop) drop.onclick = () => saveLlm({ api_key: "" });
+    const find = box.querySelector("[data-svcmodels]");
+    if (find) find.onclick = async () => {
+      await llmSaves;                    // it asks the service that is saved
+      const k = serviceKey(llmPrefs);
+      svc = { key: k, list: [], msg: "", busy: true };
+      renderLlm();
+      svc = await findModels(k);
+      renderLlm();
+    };
+  };
+  // one at a time, so an older setting never lands on a newer one
+  const saveLlm = (patch) => {
+    llmSaves = llmSaves.then(async () => {
+      try {
+        const p = await post(`${NEXUS}/prefs`, { llm: patch });
+        llmPrefs = p.llm;
+        shareLlm({ ...patch, api_key_set: !!p.llm.api_key_set });
+      } catch (e) { status(`Could not save the LLM setting: ${e.message}`, true); }
+      renderLlm();
+    });
+    return llmSaves;
+  };
+  // changed on a Nexus node, or on another Story node
+  const hearLlm = (patch) => {
+    if (!llmPrefs) return;
+    const now = { ...llmPrefs, ...patch };
+    if (JSON.stringify(now) === JSON.stringify(llmPrefs)) return;
+    llmPrefs = now;
+    renderLlm();
   };
   // the look: Nexus's, changed from either node
   const wearLook = ({ look, themes }) => {
@@ -804,7 +998,7 @@ export function createStoryPanel(host) {
       catch (e) { status(`Could not save the look: ${e.message}`, true); }
     };
   };
-  let dropLook = null;
+  let dropLook = null, dropLlm = null;
   const loadLlm = async () => {
     try {
       const [p, f] = await Promise.all([api.fetchApi(`${NEXUS}/prefs`, { timeoutMs: null }).then((r) => r.json()), api.fetchApi(`${NEXUS}/llm`, { timeoutMs: null }).then((r) => r.json())]);
@@ -848,6 +1042,7 @@ export function createStoryPanel(host) {
   };
   const act = async (path, extra = {}) => {
     await saves;
+    await llmSaves;
     if (busy) return;
     if (writing && path !== "state") return;
     busy = true;
@@ -863,9 +1058,9 @@ export function createStoryPanel(host) {
   };
   root.addEventListener("focusout", () => setTimeout(() => { if (redraw) { draw(); lockButtons(busy || writing); } }, 0));
   root.querySelector('[data-act="cancel"]').onclick = async (e) => {
-    e.target.disabled = true;
+    e.target.disabled = stopping = true;
     status("Stopping...");
-    try { await ask("cancel"); } catch (err) { e.target.disabled = false; status(err.message, true); }
+    try { await ask("cancel"); } catch (err) { e.target.disabled = stopping = false; status(err.message, true); }
   };
   root.querySelector('[data-act="write"]').onclick = () => act("write");
   root.querySelector('[data-act="refresh"]').onclick = () => act("state");
@@ -884,14 +1079,14 @@ export function createStoryPanel(host) {
 
   addGrips(root.querySelector('[data-sec="story"]'));
   bindInputs();
-  if (!embed) { wearLook({ look: "obsidian", themes: [] }); dropLook = onLook(wearLook); loadLlm(); }
+  if (!embed) { wearLook({ look: "obsidian", themes: [] }); dropLook = onLook(wearLook); dropLlm = onLlm(hearLlm); loadLlm(); }
   return {
     root,
     bind: bindInputs,                 // the settings came from somewhere else
     load: () => act("state"),
     reload, changed,
     sync: () => { syncSong(); lockButtons(busy || writing); },   // what the host decides changed
-    destroy: () => { unsure(); closeMenu?.(); PANELS.delete(me); dropLook?.(); clearInterval(pollTimer); },
+    destroy: () => { unsure(); closeMenu?.(); PANELS.delete(me); dropLook?.(); dropLlm?.(); clearInterval(pollTimer); },
     revive: () => { PANELS.add(me); },
   };
 }

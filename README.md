@@ -195,6 +195,11 @@ Ctrl K searches settings and help together.
 
 - **Modes:** Text, First / Last (start picture, end picture or both) and
   Reference (pictures, video, sound and RefMods).
+- **Reference size:** Match sizes reference pictures to the clip, Max keeps
+  up to 2048 on the short side, and Size lets you pick anything from 256 to
+  2048. Bigger keeps more detail but makes every step slower, so Size is
+  there to find the balance. Pictures are never enlarged, and your files
+  aren't changed.
 - **Adding files:** references, first and last frames and audio tracks are
   picked in a menu inside Nexus, so it stays in full screen. It shows
   ComfyUI's input and output folders, newest first. A file picked in output
@@ -229,7 +234,7 @@ Ctrl K searches settings and help together.
   the whole chain from one idea. See [Story in Nexus](#story-in-nexus).
 - **Enhancer:** rewrites your prompt and describes your pictures with an
   LLM on your own machine (llama.cpp, or any server that speaks the OpenAI
-  chat API). **Extra flags** under the enhancer's settings adds your own
+  chat API) or at an [online service](#online-services). **Extra flags** under the enhancer's settings adds your own
   llama-server flags to its start line (see Story, Which LLM).
 - **Speed and memory:** Sage, ComfyUI's attention backends and Sparse
   Attention (Sol-Attn, Spark or SLA). The join is kept at full attention
@@ -1242,9 +1247,10 @@ wire. It reads what it needs from your workflow:
   while it runs, the panel asks you to type it.
 - **References:** the pictures wired into H3's Reference to Video node,
   followed back to their Load Image nodes, with H3's own numbers. The panel
-  shows them with a note each; an empty note means the LLM describes the
-  picture once and remembers it for every story (the ↻ button has it
-  described again). A picture that doesn't come from a Load Image node keeps
+  shows them with a note each. **Describe** has the LLM look at one now and
+  write its note, which you can change. An empty note means the LLM describes
+  the picture itself when it writes a clip, and remembers it for every story;
+  its description then shows in the box. A picture that doesn't come from a Load Image node keeps
   its number, and its note is all the LLM knows about it. The list follows
   the workflow as you wire. Pictures can be added or swapped partway through
   a film: the next clip that's written uses them, and a swapped one gets a
@@ -1336,13 +1342,17 @@ billion parameters work on each word, so most of the model can sit in
 system RAM and it still writes at a usable speed. Qwen3.6 35B A3B works the
 same way and handles the job too.
 
-Running **Basalt** instead of llama.cpp? In Nexus's Enhancer section pick My
-own server and type its address, such as `http://127.0.0.1:8080`. Start it
+Running **Basalt** instead of llama.cpp? In Nexus's Enhancer section, or the
+Story node's LLM section, pick My own server and type its address, such as `http://127.0.0.1:8080`. Start it
 with `--vision dynamic` and a context of 24576 or more. Nexus tells it to
 unload its model before every render, and it loads again when it's next
 needed. Switch that off under the address if Basalt runs on another card or
 computer. Any other server of your own works too, but keeps its memory
 during renders.
+
+**Ollama** works the same way: type its address, such as
+`http://127.0.0.1:11434`, and the model's name as `ollama list` shows it.
+Ollama sets the context size itself, so give it 24576 or more for Story.
 
 The address has to be plain: `http://` or `https://`, a name or number, a
 port and a path if your server has one. Nexus doesn't follow a server that
@@ -1353,7 +1363,7 @@ Three boxes under the address are for any server of your own:
 - **API key**, if the server asks for one. It is saved on this computer,
   only ever sent to that address, never shown again and never put in a
   workflow. Changing the address means typing the new server's key.
-- **Model name**, for online services and servers with several models. Type
+- **Model name**, for Ollama and servers with several models. Type
   it the way the server names it. It writes, and describes pictures if it
   can see them. Left empty, the server uses the model it has loaded.
 - **Longest answer**, in tokens, the LLM's thinking included. Left on Auto
@@ -1361,6 +1371,44 @@ Three boxes under the address are for any server of your own:
   more when thinking is on. Raise it if answers get cut off, for example
   with a model that always thinks, and keep it below the server's context
   size.
+
+#### Online services
+
+No graphics card memory to spare for an LLM? In Nexus's Enhancer section,
+or the Story node's LLM section, pick **Online service**, then OpenRouter, ChatGPT, Gemini, Claude, or Other
+for any more that speak the OpenAI chat API. OpenRouter reaches models from
+many companies with one key.
+
+- **Your prompts and reference pictures are sent to that service.** With a
+  local LLM they never leave your computer or network.
+- It needs an **API key** from the service. Most charge for what you use,
+  and a ChatGPT or Claude subscription is not an API key. The key is saved
+  on this computer, only ever sent to that service, never shown again and
+  never put in a workflow. Each service keeps its own.
+- **Find models** lists the service's models. Clear the box and type part of
+  a name. Describe and Story need a model that can see pictures. For
+  OpenRouter the list says which models can and which are free, free ones
+  first; type "free" to see only those.
+- **openrouter/free isn't one model.** OpenRouter picks a free one at random
+  for every request, so one Story clip can be written by several. Pick a
+  model by its own name for steadier results.
+- **Free models are often busy.** Nexus asks a busy service again twice,
+  after 5 and 20 seconds, then says who was busy. One that goes silent is
+  given up on after 2 minutes (3 with Thinking on). Story shows what it is
+  waiting for beside each step. It keeps the steps it
+  finished, so press Write next again later, or pick another model. Story
+  sends several long requests for each clip, so it needs a dependable one.
+- Nothing loads on your computer, so renders keep all of its memory.
+- **Thinking off** asks the model to think as little as it can. Some always
+  think a bit. The answer gets 12288 tokens more for that whichever way the
+  switch is, and you only pay for what it writes. **Longest answer** replaces
+  that length.
+- Temperature and the other sampling settings aren't sent, because several
+  services refuse them.
+- A service can decline a prompt. Nexus says so; change the prompt or use
+  another model.
+
+#### Sampling settings
 
 An empty Temperature uses 0.7. Any other sampling box left empty sends
 nothing, so llama-server uses its general value, not one tuned for your
@@ -1447,8 +1495,8 @@ the panel warns when it's too small.
   node. With one, H3 only gets the pictures wired into it.
 - **Look:** the list at the top right. Nexus and Story nodes always wear the
   same look, whichever one you change it on, your own looks included.
-- **LLM:** the model, vision file, context size, thinking, sampling and
-  extra llama-server flags. This
+- **LLM:** a llama-server Nexus runs, your own server or an
+  [online service](#online-services), each with its settings. This
   is Nexus's enhancer setup, shared by both, kept on this computer and
   never in a workflow. Reading clip endings and describing references needs
   a vision file (mmproj). If Nexus has a separate caption model, that one
@@ -1702,6 +1750,7 @@ python tests/_live_preview_test.py   # Nexus: which frames the live preview show
 python tests/_nexus_song_test.py     # Nexus: which part of the audio track each clip gets
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
 python tests/_nexus_view_test.py     # Nexus: takes, players, movies
+python tests/_nexus_online_test.py   # Nexus: online services and Ollama, against a stand-in
 python tests/_nexus_enhance_test.py  # Nexus: the enhancer, against a fake LLM server
 python tests/_nexus_story_test.py    # Nexus: Story on Nexus's own settings, takes included
 python tests/_story_engine_test.py   # Story: plan, dialogue, checks and a whole chain, against a stand-in LLM
@@ -1858,6 +1907,7 @@ Open an issue.
 | `nexus_registry.py`, `nexus_models.py`, `nexus_refs.py` | What Nexus knows about H3, its model loading and speed patches, and its references. |
 | `nexus_preview.py` | The live preview: each step's frames, rough or with taeh3, for the panel to loop. |
 | `nexus_song.py` | The audio track: each clip's part, and the original sound put back. |
+| `nexus_online.py` | Online services as the LLM: OpenRouter, ChatGPT, Gemini, Claude and others. |
 | `nexus_enhance.py`, `nexus_llm.py`, `prompts/` | The enhancer, the llama.cpp server it runs, and its built in system prompts. |
 | `nexus_story.py` | Story inside Nexus: what Story reads from Nexus's panel instead of a workflow, and following takes. |
 | `nexus_plugins.py` | Finds and runs Nexus plugins. |

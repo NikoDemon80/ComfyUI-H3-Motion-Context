@@ -560,6 +560,27 @@ def main():
           and not tn.answer and "missing or empty: summary, overall_soundscape" in tn.msg, (p, tn.msg))
     check("the shorter question starts like the first one", tn.msg.startswith("m\n\nYOUR DRAFT\n"), tn.msg)
     one = whole.replace("summary:\nsummary text.\n\n", "")
+    told = "REFERENCE INVENTORY\n<Picture 1> image: a woman\nPicture 2 (the last frame): a street"
+    check("references there are, and ones there aren't", eng.made_up_refs(
+        "<Subject 1> from <Picture 1> and <picture 2>, an edit of <Video 1>, again <Video 1>, <Audio 2>, Video 9", told)
+        == ["<Video 1>", "<Audio 2>"])
+    wrong, right = whole + " It edits <Video 1>.", whole + " She is from <Picture 1>."
+    tn = Turns([wrong, right])
+    p, _, warn = eng.write_checked(tn, "s", told, [], [], 1, fields=names)
+    check("a reference that doesn't exist is sent back once", p == right and not warn, (p, warn))
+    p, _, warn = eng.write_checked(Turns([wrong, wrong]), "s", told, [], [], 1, fields=names)
+    check("and then warned about", p == wrong and warn == ["uses <Video 1>, and there is no such reference"], (p, warn))
+
+    class Busy(Turns):
+        def ask(self, *a, **k):
+            if self.said:
+                raise RuntimeError("busy")
+            self.said = True
+            return super().ask(*a, **k)
+    tn = Busy([wrong])
+    tn.said = False
+    p, _, warn = eng.write_checked(tn, "s", told, [], [], 1, fields=names)
+    check("the draft is kept when asking again fails", p == wrong and warn, (p, warn))
     p, _, warn = eng.write_checked(Turns([one, "summary text."]), "s", "m", [], [], 1, fields=names)
     check("one field answered without its name", p == whole and not warn, p)
     short = whole[:whole.index("non_diegetic_music")].strip()
