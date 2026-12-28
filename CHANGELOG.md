@@ -10,22 +10,22 @@ layout. Each entry below says which of the two it works with.
 
 ## Unreleased
 
-- **Claude as the LLM.** Under Enhancer, next to llama-server and My own
-  server, pick Claude: an Anthropic API key and a model name (empty:
-  `claude-opus-5-6`) are all it needs. Enhance, Describe and every Story
-  step then run at Anthropic, with nothing loaded on your computer and
-  nothing to unload before a render. It needs Anthropic's Python package
-  (`pip install anthropic`), which is only imported when Claude is asked,
-  so nothing changes for anyone who doesn't use it. See Which LLM in the
-  README.
+- **Cloud services as the LLM.** Under Enhancer, next to llama-server and
+  My own server, pick Cloud services, then Claude, Codex or Grok. All three
+  work the same way: Nexus runs the program that service gives out for the
+  terminal (`claude`, `codex`, `grok`), installed on the computer ComfyUI
+  runs on, once for each request, with the sign-in it already has there. No
+  key, no extra Python package, nothing loaded on your computer and nothing
+  to unload before a render. The program is run so that it only writes
+  text, from an empty folder, with your prompts in a file or on its input.
+  Claude and Codex can be handed pictures, so they also do Describe and
+  Story. Grok enhances. See Which LLM in the README.
 
-- **Claude through Claude Code.** Under Enhancer, Claude now has two ways
-  in: With an API key, as above, or With Claude Code. The second runs the
-  `claude` program installed on the computer ComfyUI runs on, once for each
-  request (`claude -p`), with the sign-in it already has there: no key, and
-  no extra Python package. It is run with no tools, without your Claude
-  Code customizations and from an empty folder, so it only writes text. See
-  Which LLM in the README.
+- **Claude with an API key.** Under Cloud services, Claude can also be
+  asked with an Anthropic API key and a model name (empty:
+  `claude-opus-5-6`). It needs Anthropic's Python package
+  (`pip install anthropic`), which is only imported when Claude is asked
+  this way, so nothing changes for anyone who doesn't use it.
 
 - **Thinking off now works with Ollama.** As a server of your own, Ollama
   ignored the switch and thought before every answer, which made Enhance

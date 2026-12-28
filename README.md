@@ -1370,20 +1370,65 @@ Three boxes under the address are for any server of your own:
   with a model that always thinks, and keep it below the server's context
   size.
 
-**Claude instead of a local model.** In Nexus's Enhancer section pick
-Claude. It asks for an Anthropic API key and, if you want another one than
-`claude-opus-5-6`, a model name. Claude runs at Anthropic and is billed to
-your Anthropic account: nothing loads on your computer, so no memory is
-freed for it and nothing is unloaded before a render, and it can see
-pictures without a vision file. It needs Anthropic's Python package in
-ComfyUI's Python, once: `pip install anthropic`, then restart ComfyUI.
+**Cloud services instead of a local model.** In Nexus's Enhancer section
+pick Cloud services, then the service: Claude, Codex or Grok. All three
+work the same way. Each company gives out a program for the terminal, and
+if that program is installed and signed in on the computer ComfyUI runs on,
+Nexus runs it once for each request and reads the answer. The request is
+made with the sign-in the program already has: Nexus is given no key and
+keeps none, no extra Python package is needed, and nothing loads on your
+computer, so no memory is freed for it and nothing is unloaded before a
+render.
+
+| Service | Program | It is called | Sign in with | Pictures |
+| --- | --- | --- | --- | --- |
+| Claude | [Claude Code](https://claude.com/claude-code) | `claude` | `claude` | yes |
+| Codex | [Codex CLI](https://developers.openai.com/codex/cli) | `codex` | `codex login` | yes |
+| Grok | [Grok Build](https://docs.grok.com/build/cli/headless-scripting) | `grok` | `grok login` | no |
+
+- Set it up on the computer ComfyUI runs on, which may not be the one your
+  browser is on: install the program there and sign in once. If ComfyUI was
+  already running, restart it so it finds the program.
+- The program is run so that it only writes text. Claude Code and Grok
+  Build are run with no tools. Codex CLI has no switch for that, so it is
+  run in its read-only sandbox, and nothing it asks for is approved. Each
+  gets an empty folder to work in, made for the one request and deleted
+  after, and none of your own setup for the program where it can be told
+  so (rules, hooks, plugins, MCP servers).
+- Your prompts are handed over in a file or on the program's input, never
+  on a command line. Claude Code takes Nexus's system prompt in place of
+  its own. The other two have no place for one, so they get it ahead of the
+  request.
+- Only a program by the service's own name is run, found on the PATH or
+  where its installers put it, and never one in ComfyUI's input, output,
+  temp or user folders.
+- Model name takes a name the way the program itself takes one. Left
+  empty, the model the program is set to use answers.
+- The Thinking switch becomes Think harder: off is medium effort, on is
+  high. Temperature, the other sampling boxes, Story's seed and Longest
+  answer are not used.
+- Grok Build's mode for scripts takes a picture only on its command line,
+  which is too short for one. So Grok enhances, and Describe and Story,
+  which need pictures, ask for another LLM.
+- A request that takes longer than Nexus waits for any LLM is ended, with
+  whatever the program started.
+- Requests count against the usage of the account the program is signed
+  in with. These programs are made for people working in a terminal, and
+  each company has its own terms for other software using a personal
+  sign-in. Check that your plan's terms allow using it this way, whichever
+  service you pick.
+
+**Claude with an API key.** Claude can also be asked without its program:
+under Cloud services pick Claude, then With an API key. It asks for an
+Anthropic API key and, if you want another one than `claude-opus-5-6`, a
+model name. It is billed to your Anthropic account, and it needs
+Anthropic's Python package in ComfyUI's Python, once:
+`pip install anthropic`, then restart ComfyUI.
 
 - The key is saved like any other server's key: on this computer, only
   ever sent to `api.anthropic.com`, never shown again and never put in a
   workflow. Left empty, `ANTHROPIC_API_KEY` on the computer ComfyUI runs on
   is used.
-- Claude always thinks before it answers. The Thinking switch becomes
-  Think harder: off is medium effort, on is high.
 - Temperature, the other sampling boxes and Story's seed are not sent,
   because current Claude models refuse them.
 - An answer gets room for at least 16000 tokens, thinking included. Longest
@@ -1392,32 +1437,6 @@ ComfyUI's Python, once: `pip install anthropic`, then restart ComfyUI.
   request is first retried on the model Anthropic recommends for that case.
   If it is still declined, Nexus says so, and that prompt needs another
   LLM.
-
-**Claude through Claude Code, without a key.** If
-[Claude Code](https://claude.com/claude-code) is installed and signed in on
-the computer ComfyUI runs on, pick Claude and then With Claude Code. Nexus
-then runs that computer's `claude` program once for each request
-(`claude -p`) and reads the answer, so the request is made with the sign-in
-Claude Code already has: Nexus is given no key and keeps none, and no extra
-Python package is needed.
-
-- Set it up on the computer ComfyUI runs on, which may not be the one your
-  browser is on: install Claude Code there and run `claude` once to sign
-  in. If ComfyUI was already running, restart it so it finds the program.
-- The program is run with no tools, so it can only write text: it cannot
-  read or change files or run commands. It gets Nexus's system prompt in
-  place of its own, none of your Claude Code customizations (CLAUDE.md,
-  hooks, plugins, MCP servers, skills), an empty folder to work in, and it
-  keeps no record of the conversation.
-- Only a program called `claude` is run, found on the PATH or where Claude
-  Code's installers put it, and never one in ComfyUI's input, output, temp
-  or user folders.
-- Model name takes a short name (`opus`, `sonnet`) or a full one. Left
-  empty, the model Claude Code is set to use answers.
-- Think harder works as above. Temperature, the other sampling boxes,
-  Story's seed and Longest answer are not used.
-- Requests count against the usage of the account Claude Code is signed in
-  with. Check that your plan's terms allow using it this way.
 
 An empty Temperature uses 0.7. Any other sampling box left empty sends
 nothing, so llama-server uses its general value, not one tuned for your
