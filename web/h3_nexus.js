@@ -18,6 +18,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { openFileMenu } from "./h3_file_menu.js";
 import { VIEWER_CSS, createLive, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
 import { HELP } from "./h3_nexus_help.js";
 import { DEFAULTS as STORY, LOOKS, THEME_VARS, createStoryPanel, dragTaller, flagProblem, onLook, post as storyPost, shareLook, themeVars } from "./h3_story_panel.js";
@@ -260,6 +261,7 @@ const CSS = `
 .h3nx .nx-ctl .nx-btn{height:calc(var(--fs) * 2.7692);}
 .h3nx .nx-ctl-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
 .h3nx .nx-ctl-grid .nx-btn{width:100%;}
+.h3nx .nx-ctl-grid .nx-btn.stop{grid-column:1/-1;}
 .h3nx .nx-panel{display:flex;flex-direction:column;gap:8px;padding:12px;}
 .h3nx .nx-panel-h{display:flex;align-items:center;justify-content:space-between;gap:8px;}
 .h3nx .nx-panel-h b{font-weight:700;color:var(--accent);}
@@ -616,7 +618,7 @@ const isClaude = (url) => /^(https:\/\/)?api\.anthropic\.com(:443)?(\/v1)?\/?$/i
 // with its own sign-in (nexus_claude_code.py).
 const CLAUDE_CODE_URL = "claude-code://this-computer";
 const isClaudeCode = (url) => /^claude-code:/i.test(String(url || "").trim());
-let PREFS = { look: "obsidian", font_px: 13, font_px_full: 11, llm: { ...LLM_DEFAULTS } };
+let PREFS = { look: "obsidian", font_px: 13, font_px_full: 11, live_preview: false, llm: { ...LLM_DEFAULTS } };
 let PREFS_LOADED = false;
 let PREFS_LOADING = null;
 let PREFS_DIRTY = {};             // changed before the saved prefs were read
@@ -1259,6 +1261,7 @@ app.registerExtension({
         root.style.setProperty("--fs", fontNow() + "px");
         paintWidths();
         renderHead();
+        paintLiveSw();
         if (open.look || open.enhancer) renderRail();
         else hooks.renderEnh();
         // the look being made stays on screen while other prefs change
@@ -1304,10 +1307,12 @@ app.registerExtension({
       // the chain in Nexus/<chain>, its upscale in Nexus/<chain>/upscale
       // or Nexus/<upscale output folder>
       const ROOT = () => SPEC.root || "Nexus";
-      const cleanFolder = (v, dflt = "") => String(v ?? "").trim().replace(/\\/g, "/").split("/")
-        .filter((x) => x && x !== "." && x !== "..").map((x) => x.replace(/[^A-Za-z0-9_\-]/g, "_")).join("/") || dflt;
+      // letters and numbers of any language: clean_folder in nexus_registry.py
+      const cleanFolder = (v, dflt = "") => String(v ?? "").normalize("NFC").trim().replace(/\\/g, "/").split("/")
+        .filter((x) => x && x !== "." && x !== "..").map((x) => x.replace(/[^\p{L}\p{M}\p{N}_\-]/gu, "_")).join("/") || dflt;
       const chainRel = () => `${ROOT()}/${chainName()}`;
       const upOut = () => cleanFolder(st.up_output);
+      const upKey = () => `${chainName()}|${upOut()}`;
       const upRel = () => upOut() ? `${ROOT()}/${upOut()}` : `${chainRel()}/${SPEC.upscale_sub || "upscale"}`;
       const picks = new Map();      // "chain|clip" -> the take the chain uses
       let takes = null;             // {chain, clip, picked, takes} for the Clip being made
@@ -1432,18 +1437,20 @@ app.registerExtension({
       // the clip being sampled, in the low-res player's place until it's done
       const live = createLive(low.player);
       const liveSw = viewers.querySelector("[data-livetog]");
+      // The switch is kept with your looks on this computer, not with the
+      // workflow. The state carries a copy, which the run reads.
       const paintLiveSw = () => {
+        st.live_preview = PREFS.live_preview === true;
+        if (!st.live_preview) live.hide();
         liveSw.classList.toggle("on", st.live_preview === true);
         liveSw.setAttribute("aria-pressed", String(st.live_preview === true));
-        liveSw.title = "Watch the new clip take shape here while it samples: the new part, looping at its real speed. Applies from the next run. "
+        liveSw.title = "Watch the new clip take shape here while it samples: the new part, looping at its real speed. Applies from the next run, and stays as you set it for every workflow. "
           + (LISTS.taeh3 ? "Sharp, with taeh3."
             : "It is rough and blurry. For a sharp one, put taeh3.safetensors (madebyollin's, about 23 MB) in ComfyUI/models/vae_approx.");
       };
       liveSw.onclick = (e) => {
         e.stopPropagation();
-        st.live_preview = st.live_preview !== true;
-        if (!st.live_preview) live.hide();
-        paintLiveSw();
+        setPrefs({ live_preview: PREFS.live_preview !== true });
       };
       viewers.querySelector("[data-upcard]").appendChild(up.root);
       // Coming back to this browser tab or window: files may have been
@@ -1975,7 +1982,7 @@ app.registerExtension({
         const request = job = { ...j, request_id: newId() };
         submitted = stopRequested = false;
         myPrompt = null;
-        chain.waiting = true; chain.gotClip = false; chain.sure = null; chain.msg = "";
+        chain.waiting = true; chain.gotClip = false; chain.sure = chain.sureUp = null; chain.msg = "";
         renderRail(); renderHead(); up.repaint();
         const task = submission.then(async () => {
           if (removed || job !== request) return;
@@ -2060,9 +2067,10 @@ app.registerExtension({
       const chainEnds = (n) => songCovered(n) || storyDone(n);
       // the shortest length that reaches the end from `at` seconds. Not
       // under 73 frames, the shortest of the usual clip lengths, or under
-      // what the held frames need.
+      // what Motion Context can hold: the held sound runs on over the Geiru
+      // drop, and has to be less than half of the clip.
       const songFit = (at, hold, drop) => {
-        let f = snapUp(Math.max(73, 2 * hold + drop + 1));
+        let f = snapUp(Math.max(73, 2 * (hold + drop) + 1));
         while (f < GRID().max && at + f / FPS() < songStop() - END_SLACK) f = snapUp(f + 1);
         return at + f / FPS() >= songStop() - END_SLACK ? f : null;
       };
@@ -2554,6 +2562,12 @@ app.registerExtension({
       });
       const songSize = new ResizeObserver(() => { if (!songCard.hidden) drawSong(); });
       songSize.observe(songWave);
+      const useSong = (name) => {
+        if (busy()) return;
+        st.song = name; st.song_start = 0; st.song_end = 0;
+        errorText = "";
+        renderRail(); renderStrip();
+      };
       const setSong = async (files) => {
         const f = (files || [])[0];
         if (!f || busy()) return;
@@ -2616,6 +2630,7 @@ app.registerExtension({
         if (what === "chain" && chain.on) { stopChain(); renderHead(); return; }
         if (busy()) return;
         if (what !== "clear") chain.sure = null;
+        if (what !== "clearup") chain.sureUp = null;
         if (what === "approve") {
           stopChain();
           const n = Number(st.clip_index);
@@ -2668,7 +2683,7 @@ app.registerExtension({
           const name = chainName();
           if (chain.sure !== name) {
             chain.sure = name;
-            chain.msg = `Click again to delete the saved clips and takes in ${name}.`;
+            chain.msg = `Click again to delete the saved clips in ${name}: latents, low-res videos and takes. The chain movie and upscales are kept.`;
             renderRail(); return;
           }
           chain.sure = null;
@@ -2676,21 +2691,45 @@ app.registerExtension({
           chain.msg = `Clearing ${name}…`;
           renderRail();
           try {
-            const { slots, removed: tk, locked } = await post("/chain/clear", { chain: name });
+            const { slots, removed: tk, videos, locked } = await post("/chain/clear", { chain: name });
             for (const map of [picks, fetching]) {
               for (const k of map.keys()) if (k.startsWith(name + "|")) map.delete(k);
             }
             takes = null;
             low.dropTakes(name);
             low.prune();
-            chain.msg = (slots ? `Removed ${slots} saved clip${slots === 1 ? "" : "s"}` : "No saved clips to remove") +
-              (tk ? ` and the takes of ${tk} clip${tk === 1 ? "" : "s"}` : "") + ". Files you named yourself, saved copies and movies are kept." + (storyOn() ? " So is the story: Start over in the Story panel wipes it." : "") +
-              (locked ? ` ${locked} take file${locked === 1 ? " was" : "s were"} in use and will be removed the next time you clear.` : "");
+            chain.msg = (slots ? `Removed ${slots} saved clip${slots === 1 ? "" : "s"}` : videos ? `Removed ${videos} low-res video${videos === 1 ? "" : "s"}` : "No saved clips to remove") +
+              (tk ? ` and the takes of ${tk} clip${tk === 1 ? "" : "s"}` : "") + ". Files you named yourself, saved copies, movies and upscales are kept." + (storyOn() ? " So is the story: Start over in the Story panel wipes it." : "") +
+              (locked ? ` ${locked} file${locked === 1 ? " was" : "s were"} in use and will be removed the next time you clear.` : "");
             up.refresh();
             if (storyOn()) story.reload();
           } catch (err) { chain.msg = "Could not clear: " + err.message; }
           finally { chain.clearing = false; }
           await loadChain();
+          renderRail();
+        } else if (what === "clearup") {
+          const name = chainName(), out = upOut(), key = upKey();
+          const sure = chain.sureUp === key;
+          chain.sureUp = null;
+          chain.clearing = true;
+          chain.msg = sure ? "Clearing the upscales…" : "Looking at the upscales…";
+          renderRail();
+          try {
+            if (sure) await up.letGoOfClips();
+            const d = await post("/upscales/clear", { chain: name, out, sure });
+            if (sure) {
+              chain.msg = `${d.removed ? `Removed ${d.removed} upscale${d.removed === 1 ? "" : "s"}` : "Removed the leftover files"}. The upscaled movie, saved copies and low-res clips are kept.` +
+                (d.locked ? ` ${d.locked} file${d.locked === 1 ? " was" : "s were"} in use and will be removed the next time you clear.` : "");
+            } else if (!d.upscales && !d.rest) chain.msg = `No upscales to clear in ${upRel()}.`;
+            else {
+              if (upKey() === key) chain.sureUp = key;
+              const gb = d.bytes / 1e9;
+              chain.msg = !d.upscales ? `Click again to delete the leftover previews and records in ${upRel()}.` : `Click again to delete ${d.upscales} upscale${d.upscales === 1 ? "" : "s"} in ${upRel()} and free ${gb >= 1 ? gb.toFixed(1) + " GB" : Math.max(1, Math.round(d.bytes / 1e6)) + " MB"}: latents, frames and videos. The upscaled movie and low-res clips are kept.`;
+            }
+          } catch (err) { chain.msg = "Could not clear the upscales: " + err.message; }
+          finally { chain.clearing = false; }
+          if (removed) return;
+          if (sure) { up.refresh(); await loadTakes(true); }
           renderRail();
         }
       };
@@ -2890,7 +2929,8 @@ app.registerExtension({
             <button class="nx-btn primary" data-cb="reroll" title="${made ? `Make clip ${n} again. The last one is kept as a take.` : `Make clip ${n}.`}"${busy() ? " disabled" : ""}>Run/Re-roll</button>
             <button class="nx-btn${chain.on ? " primary" : ""}" data-cb="chain" title="Keep making clips one after another, until Chain makes is reached or you click Stop."${!chain.on && busy() ? " disabled" : ""}>${chain.on ? "Stop" : "Chain"}</button>
             <button class="nx-btn" data-cb="reset" title="Go back to the first clip. Nothing is deleted or run."${busy() ? " disabled" : ""}>Reset</button>
-            <button class="nx-btn${chain.sure ? " danger" : ""}" data-cb="clear" title="Delete this chain's saved clip files and every take kept for them. Files you named yourself, saved copies and movies are kept."${busy() ? " disabled" : ""}>${chain.sure ? "Sure? Clear" : "Clear latents"}</button>
+            <button class="nx-btn${chain.sure ? " danger" : ""}" data-cb="clear" title="Delete this chain's saved clips: their latents, low-res videos and every take. Files you named yourself, saved copies, movies and upscales are kept."${busy() ? " disabled" : ""}>${chain.sure ? "Sure? Clear" : "Clear latents"}</button>
+            <button class="nx-btn${chain.sureUp === upKey() ? " danger" : ""}" data-cb="clearup" title="Delete every clip's upscale in ${esc(upRel())}: latents, frames and videos, clips that have left the chain included. The upscaled movie, saved copies and low-res clips are kept."${busy() ? " disabled" : ""}>${chain.sureUp === upKey() ? "Sure? Clear" : "Clear upscales"}</button>
             <button class="nx-btn stop" data-stopnow title="Stop the run now. Anything waiting behind it is dropped."${busy() && !chain.clearing ? "" : " disabled"}>${ICON.stop}<span>Stop</span></button>
           </div>
           <div class="nx-row" style="align-items:flex-end">
@@ -2953,7 +2993,7 @@ app.registerExtension({
             if (k === "clip_index") v = Math.min(9999, Math.max(1, v));
             if (k === "chain_folder") {
               v = cleanFolder(v, "h3_context");
-              chain.sure = null; chain.msg = ""; chainInfo = null; takes = null;
+              chain.sure = chain.sureUp = null; chain.msg = ""; chainInfo = null; takes = null;
             }
             st[k] = v;
             if (stepping) {
@@ -3016,7 +3056,7 @@ app.registerExtension({
           };
         });
         $$("[data-ctx]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); st.context_length = Number(b.dataset.ctx); renderRail(); });
-        $$("[data-songadd]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); pick("audio/*,video/*,.mp3,.wav,.flac,.m4a,.aac,.ogg", false, setSong); });
+        $$("[data-songadd]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); pick("audio", "Load an audio track", 1, "audio/*,video/*,.mp3,.wav,.flac,.m4a,.aac,.ogg", ([name]) => useSong(name), setSong); });
         $$("[data-songdel]").forEach((b) => b.onclick = (e) => {
           e.stopPropagation(); st.song = ""; st.song_start = st.song_end = 0; unfit(); renderRail(); renderStrip();
         });
@@ -3457,6 +3497,9 @@ app.registerExtension({
       };
 
       // rail events
+      // Enter, but not the one that picks a word while typing Japanese,
+      // Chinese or Korean (229: Safari's sign of that)
+      const enter = (e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229;
       const stop = (el, ev = "click") => el.addEventListener(ev, (e) => e.stopPropagation());
       const bindRail = () => {
         const $$ = (sel) => scope.querySelectorAll(sel);
@@ -3608,7 +3651,7 @@ app.registerExtension({
           el.addEventListener("keydown", (e) => {
             e.stopPropagation();
             const hits = loraHits().slice(0, PICK_MAX);
-            if (e.key === "Enter") { e.preventDefault(); if (hits[loraPick.at]) takePick(hits[loraPick.at]); }
+            if (enter(e)) { e.preventDefault(); if (hits[loraPick.at]) takePick(hits[loraPick.at]); }
             else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               loraPick.at = Math.max(0, Math.min(hits.length - 1, loraPick.at + (e.key === "ArrowDown" ? 1 : -1)));
@@ -3698,7 +3741,7 @@ app.registerExtension({
             scope.querySelectorAll("[data-ppick]").forEach((el) =>
               el.parentElement.classList.toggle("on", !!hit && el.dataset.ppick === hit.id));
           };
-          pn.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") savePreset(); });
+          pn.addEventListener("keydown", (e) => { e.stopPropagation(); if (enter(e)) savePreset(); });
         }
         scope.querySelector("[data-psave]")?.addEventListener("click", (e) => { e.stopPropagation(); savePreset(); });
         $$("[data-pload]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); loadPreset(b.dataset.pload); });
@@ -3719,8 +3762,8 @@ app.registerExtension({
           stop(el);
           el.addEventListener("keydown", (e) => {
             e.stopPropagation();
-            if (e.key === "Enter") renamePreset(el.dataset.renameIn, el.value);
-            if (e.key === "Escape") { renaming = null; renderRail(); }
+            if (enter(e)) renamePreset(el.dataset.renameIn, el.value);
+            if (e.key === "Escape" && !e.isComposing) { renaming = null; renderRail(); }
           });
         });
         $$("[data-rename-ok]").forEach((b) => b.onclick = (e) => {
@@ -3830,11 +3873,13 @@ app.registerExtension({
         }
         renderRefs();
       };
-      const pick = (accept, multiple, cb) => {
-        const inp = document.createElement("input");
-        inp.type = "file"; inp.accept = accept; inp.multiple = multiple;
-        inp.onchange = () => cb(Array.from(inp.files || []));
-        inp.click();
+      // The file menu (h3_file_menu.js). names gets files already in the
+      // input folder, files gets ones to upload.
+      let closeMenu = null;
+      const pick = (kind, title, max, accept, names, files) => {
+        if (max < 1) return;
+        const when = (fn) => (got) => { if (!removed) fn(got); };
+        closeMenu = openFileMenu({ kind, title, max, accept, from: root, names: when(names), files: when(files) });
       };
       // Only references that are on are sent, numbered 1, 2, 3 in the order
       // shown, so a tile's label is its number among the ones that are on.
@@ -3947,7 +3992,16 @@ app.registerExtension({
       const bindRefs = () => {
         const $$ = (sel) => refsBox.querySelectorAll(sel);
         $$("[data-refadd]").forEach((b) => b.onclick = (e) => {
-          e.stopPropagation(); pick(b.dataset.accept, true, (files) => addRefFiles(files, b.dataset.refadd));
+          e.stopPropagation();
+          const k = b.dataset.refadd, room = LIMIT(k) - (st[k] || []).length;
+          pick({ ref_images: "image", ref_videos: "video", ref_audios: "audio" }[k],
+            { ref_images: "Add picture references", ref_videos: "Add video references", ref_audios: "Add sound references" }[k],
+            room, b.dataset.accept, (names) => {
+              names.slice(0, LIMIT(k) - (st[k] || []).length).forEach((name) => {
+                st[k] = [...(st[k] || []), k === "ref_videos" ? { name, use_audio: true } : { name }];
+              });
+              renderRefs();
+            }, (files) => addRefFiles(files, k));
         });
         $$("[data-refdel]").forEach((b) => b.onclick = (e) => {
           e.stopPropagation(); const k = b.dataset.refdel;
@@ -4047,7 +4101,13 @@ app.registerExtension({
             catch (err) { errorText = "Upload failed: " + err.message; renderStrip(); }
             renderRefs();
           };
-          t.onclick = (e) => { e.stopPropagation(); pick("image/*", false, set); };
+          t.onclick = (e) => {
+            e.stopPropagation();
+            pick("image", k === "start_image" ? "First frame" : "Last frame", 1, "image/*", ([name]) => {
+              st[k] = name; st[k === "start_image" ? "start_note" : "end_note"] = "";
+              renderRefs();
+            }, set);
+          };
           t.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); t.classList.add("drop"); });
           t.addEventListener("dragleave", () => t.classList.remove("drop"));
           t.addEventListener("drop", async (e) => { e.preventDefault(); e.stopPropagation(); t.classList.remove("drop"); set(await dropFiles(e.dataTransfer)); });
@@ -5215,7 +5275,7 @@ app.registerExtension({
             if (typeof o.io_id === "string" && o.io_id) ioId = o.io_id;
             const ex = o.execState;
             if (ex && typeof ex === "object") st = sanitize(ex);
-            chain.sure = null; chain.msg = "";
+            chain.sure = chain.sureUp = null; chain.msg = "";
             if (o.uiState?.open) open = { ...open, ...o.uiState.open };
             if (o.uiState?.lastClip) lastClip = cleanLastClip(o.uiState.lastClip);
             if (o.uiState?.lastUp) lastUp = cleanLastUp(o.uiState.lastUp);
@@ -5291,7 +5351,7 @@ app.registerExtension({
       node.onRemoved = function () {
         handOver();
         try { saveView(); songAudio.pause(); } catch { /* the strip was never set up */ }
-        removed = true; live.hide();
+        removed = true; live.hide(); closeMenu?.();
         if (registered) { HANDLERS.delete(registered); registered = null; }
         clearInterval(tTick); tTick = null;
         clearInterval(vueTick);

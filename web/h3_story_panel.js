@@ -17,6 +17,7 @@
 // it, so it always shows the story that would be rendered.
 
 import { api } from "../../scripts/api.js";
+import { openFileMenu } from "./h3_file_menu.js";
 
 const NEXUS = "/h3_motion_context/nexus";
 const EVENT = "h3mc-story/update";
@@ -171,6 +172,7 @@ const CSS = `
 .h3st .st-clip{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;}
 .h3st .st-clip textarea{width:100%;display:block;}
 .h3st .st-clip details{width:100%;}
+.h3st button.sure,.h3st.embed button.sure{background:var(--warn);border-color:var(--warn);color:#17120B;}
 .h3st .st-lock{padding:4px 7px;line-height:1;font-size:13px;}
 .h3st .st-lock.on{border-color:var(--accent);color:var(--accent);}
 .h3st .st-clip.now{border-color:var(--accent);}
@@ -322,6 +324,7 @@ export function createStoryPanel(host) {
   const st = new Proxy({}, { get: (_, k) => host.state()[k], set: (_, k, v) => { host.state()[k] = v; return true; } });
   const isSong = () => embed ? !!host.song() : !!st.song;
   const locked = () => (host.locked && host.locked()) || "";
+  let closeMenu = null;
   let view = null, busy = false, writing = false, redraw = false, pollTimer = null, llmPrefs = null, llmFiles = { models: [], mmproj: [] };
 
   const root = document.createElement("div");
@@ -720,23 +723,30 @@ export function createStoryPanel(host) {
     });
     const addBtn = box.querySelector("[data-addref]");
     if (addBtn) addBtn.onclick = () => {
-      const inp = document.createElement("input");
-      inp.type = "file"; inp.accept = "image/*";
-      inp.onchange = async () => {
-        const f = inp.files?.[0];
-        if (!f) return;
-        const body = new FormData();
-        body.append("image", f, f.name);
-        try {
-          const r = await api.fetchApi("/upload/image", { timeoutMs: null, method: "POST", body });
-          const d = await r.json();
-          if (!r.ok || !d.name) throw new Error(d.error || `HTTP ${r.status}`);
-          st.extra_refs = [...extra, d.subfolder ? `${d.subfolder}/${d.name}` : d.name].slice(0, 9);
-          renderRefs();
-          reload();
-        } catch (e) { status(`Upload failed: ${e.message}`, true); }
+      const now = () => st.extra_refs || [];
+      if (now().length >= 9) { status("Nine pictures is the most H3 takes.", true); return; }
+      const add = (names) => {
+        st.extra_refs = [...now(), ...names.filter((n) => !now().includes(n))].slice(0, 9);
+        renderRefs();
+        reload();
       };
-      inp.click();
+      closeMenu = openFileMenu({
+        kind: "image", title: "Add reference pictures", max: 9 - now().length, accept: "image/*", from: root, names: add,
+        files: async (files) => {
+          const names = [];
+          try {
+            for (const f of files.filter((x) => x.type.startsWith("image/"))) {
+              const body = new FormData();
+              body.append("image", f, f.name);
+              const r = await api.fetchApi("/upload/image", { timeoutMs: null, method: "POST", body });
+              const d = await r.json();
+              if (!r.ok || !d.name) throw new Error(d.error || `HTTP ${r.status}`);
+              names.push(d.subfolder ? `${d.subfolder}/${d.name}` : d.name);
+            }
+          } catch (e) { status(`Upload failed: ${e.message}`, true); }
+          if (names.length) add(names);
+        },
+      });
     };
   };
 
@@ -836,10 +846,9 @@ export function createStoryPanel(host) {
     if (writing) { status("Your edit is saved when the clip being written is done."); return saves; }
     return sendEdits();
   };
-  const act = async (path, extra = {}, confirmText = null) => {
+  const act = async (path, extra = {}) => {
     await saves;
     if (busy) return;
-    if (confirmText && !confirm(confirmText)) return;
     if (writing && path !== "state") return;
     busy = true;
     if (!writing) lockButtons(true);
@@ -860,8 +869,18 @@ export function createStoryPanel(host) {
   };
   root.querySelector('[data-act="write"]').onclick = () => act("write");
   root.querySelector('[data-act="refresh"]').onclick = () => act("state");
-  root.querySelector('[data-act="over"]').onclick = () => act("start_over", {},
-    "Start over? This story's plan and every clip's prompt are wiped.");
+  // the button asks for itself: a browser's own question leaves full screen
+  const over = root.querySelector('[data-act="over"]');
+  let overTimer = null;
+  const unsure = () => {
+    clearTimeout(overTimer); overTimer = null;
+    over.textContent = "Start over"; over.classList.remove("sure");
+  };
+  over.onclick = () => {
+    if (overTimer) { unsure(); act("start_over"); return; }
+    over.textContent = "Wipe the story? Click again"; over.classList.add("sure");
+    overTimer = setTimeout(unsure, 4000);
+  };
 
   addGrips(root.querySelector('[data-sec="story"]'));
   bindInputs();
@@ -872,7 +891,7 @@ export function createStoryPanel(host) {
     load: () => act("state"),
     reload, changed,
     sync: () => { syncSong(); lockButtons(busy || writing); },   // what the host decides changed
-    destroy: () => { PANELS.delete(me); dropLook?.(); clearInterval(pollTimer); },
+    destroy: () => { unsure(); closeMenu?.(); PANELS.delete(me); dropLook?.(); clearInterval(pollTimer); },
     revive: () => { PANELS.add(me); },
   };
 }

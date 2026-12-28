@@ -31,6 +31,9 @@ class Img:
     def __init__(self, n, h=480, w=864):
         self.shape = (n, h, w, 3)
 
+    def __getitem__(self, k):
+        return Img(len(range(*k.indices(self.shape[0]))))
+
 
 # ---------------------------------------------------------------------------
 # fakes for the Motion Context nodes (nodes.py)
@@ -250,8 +253,9 @@ class Cache:
         self.calls.append(("sampler_model", dict(patches)))
         return work + "+speed"
 
-    def drop_sample(self):
-        self.calls.append(("drop_sample",))
+    def drop_sample(self, memory=None):
+        self.calls.append(("drop_sample",) if memory is None
+                          else ("drop_sample", memory))
 
     def release_clip(self):
         self.calls.append(("release_clip",))
@@ -739,6 +743,31 @@ def publication_checks(P):
         return {p.relative_to(root): p.read_bytes()
                 for p in (root / P.reg.chain_rel(chain)).rglob("*") if p.is_file()}
 
+    ending = Path(P.view.end_path(video))
+    del CALLS[:]
+    P.make_clip(dict(st, geiru_drop=True))
+    check("Geiru drop: the 17 frames it cuts are kept beside the clip",
+          ending.is_file() and [c[2] for c in of("video")][1:] == [17]
+          and not list(video.parent.glob("*.part.mp4")), of("video"))
+    whole = P.write_clip_video
+
+    def no_ending(images, audio, path, **kw):
+        if path.endswith(".part.mp4"):
+            raise OSError("disk full")
+        return whole(images, audio, path, **kw)
+
+    with patch.object(P, "write_clip_video", no_ending):
+        P.make_clip(dict(st, geiru_drop=True))
+    check("an ending that cannot be written costs only the ending",
+          video.is_file() and not ending.exists())
+    P.make_clip(dict(st, geiru_drop=True))
+    del CALLS[:]
+    with patch.object(P, "first", with_audio), \
+            patch.object(P.view, "join_sound", return_value=[[0.25]]):
+        P.make_clip(st)
+    check("without Geiru drop there is none, and the one before it goes",
+          not ending.exists() and len(of("video")) == 1)
+
     before = snapshot()
     for target, name, failure in (
             (P, "write_clip_video", KeyboardInterrupt()),
@@ -923,6 +952,11 @@ def memory_checks(P):
                 raised = str(exc) == "patch failed"
         check("failed clone setup drops the clone for %s" % name,
               raised and cache.calls[-1] == ("drop_sample",))
+        cache.calls.clear()
+        P.clear_stages()
+        operation(base(scale="1x", memory="32", seed=4242))
+        check("a %s that went well keeps to the memory class" % name,
+              ("drop_sample", "32") in cache.calls, cache.calls)
 
 
 def refs_checks(R):

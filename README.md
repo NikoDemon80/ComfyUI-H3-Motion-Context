@@ -24,6 +24,95 @@ Requires ComfyUI 0.34.0 or newer, which is where H3 gained arbitrary
 keyframe anchors. Version 0.3.1 runs on that and on everything older;
 see [CHANGELOG.md](CHANGELOG.md).
 
+## 中文 · 日本語 · 한국어
+
+A short start in each language. The buttons in the panel are in English, so
+their names are kept as they are.
+
+<details>
+<summary><b>简体中文</b></summary>
+
+**这是什么？** 用 MiniMax H3 逐段生成视频，并把各段连成一条长视频。下一段会从上一段结束的地方继续：动作、速度、方向和声音都会接上，而不是重新开始。画面直接通过 latent 传到下一段，不经过反复解码和编码，因此能减少长视频中的偏色和模糊。
+
+**安装**
+
+1. 需要 ComfyUI 0.34.0 或更新版本。
+2. 把本节点包的文件夹放进 `ComfyUI/custom_nodes/`，然后重启 ComfyUI。
+3. Nexus 是为 ComfyUI 的经典节点界面设计的，请关闭 Nodes 2.0。
+
+**快速开始**
+
+1. 在空白画布上添加 **H3 Motion Context Nexus** 节点，不需要连线。
+2. 在 **Model** 中选择扩散模型、文本编码器、视频 VAE 和音频 VAE。
+3. 在 **Your prompt** 中写下动作、镜头和声音。
+4. 点击 **Run/Re-roll** 生成一段视频，结果会在 Low-res 播放器中播放。
+5. 满意就点击 **Approve**，保留这一段并生成下一段；或者点击 **Chain**，让它自动继续。
+6. 最后点击 **Upscale** 放大，再点击 **Create movie** 合成完整视频。
+
+**提示**
+
+- 放大功能需要另外安装 [Comfyui-MMH3-UltimateUpscale](https://github.com/bbaudio-2025/Comfyui-MMH3-UltimateUpscale) 及其模型，见 [Requirements](#requirements)。
+- 文件保存在 `output/Nexus/<chain 名称>`。从 1.1.1 版开始，chain 名称可以使用中文。
+- 按 Ctrl K 可以搜索设置和帮助。
+
+</details>
+
+<details>
+<summary><b>日本語</b></summary>
+
+**これは何？** MiniMax H3 で作ったクリップをつなげて、長い動画にするノードパックです。次のクリップは、前のクリップが終わったところから続きます。動き、速さ、向き、音がそのまま引き継がれ、最初からやり直しにはなりません。映像は latent のまま次のクリップへ渡され、デコードと再エンコードを繰り返さないので、長くつなげたときの色ずれやぼやけを抑えられます。
+
+**インストール**
+
+1. ComfyUI 0.34.0 以降が必要です。
+2. このパックのフォルダを `ComfyUI/custom_nodes/` に入れて、ComfyUI を再起動します。
+3. Nexus は ComfyUI の従来のノード表示向けに作られています。Nodes 2.0 はオフにしてください。
+
+**はじめかた**
+
+1. 空のキャンバスに **H3 Motion Context Nexus** を追加します。配線は不要です。
+2. **Model** で、拡散モデル、テキストエンコーダー、映像用 VAE、音声用 VAE を選びます。
+3. **Your prompt** に、動き、カメラ、音を書きます。
+4. **Run/Re-roll** を押すとクリップが作られ、Low-res プレーヤーで再生されます。
+5. よければ **Approve** を押します。そのクリップを残して、次のクリップを作ります。**Chain** を押すと、自動で続けて作ります。
+6. 最後に **Upscale** で高解像度にし、**Create movie** で 1 本の動画にまとめます。
+
+**ヒント**
+
+- アップスケールには、別途 [Comfyui-MMH3-UltimateUpscale](https://github.com/bbaudio-2025/Comfyui-MMH3-UltimateUpscale) とそのモデルが必要です。[Requirements](#requirements) をご覧ください。
+- ファイルは `output/Nexus/<chain 名>` に保存されます。1.1.1 以降は、chain 名に日本語を使えます。
+- Ctrl K で、設定とヘルプを検索できます。
+
+</details>
+
+<details>
+<summary><b>한국어</b></summary>
+
+**무엇인가요?** MiniMax H3로 만든 클립을 이어 붙여 긴 영상을 만드는 노드 팩입니다. 다음 클립은 이전 클립이 끝난 지점에서 이어집니다. 움직임, 속도, 방향, 소리가 그대로 이어지며 처음부터 다시 시작하지 않습니다. 화면을 latent 그대로 다음 클립에 넘기고 디코딩과 재인코딩을 반복하지 않으므로, 길게 이어도 색 변화와 흐려짐이 줄어듭니다.
+
+**설치**
+
+1. ComfyUI 0.34.0 이상이 필요합니다.
+2. 이 팩의 폴더를 `ComfyUI/custom_nodes/`에 넣고 ComfyUI를 다시 시작합니다.
+3. Nexus는 ComfyUI의 기존 노드 화면에 맞춰 만들어졌습니다. Nodes 2.0은 꺼 주세요.
+
+**시작하기**
+
+1. 빈 캔버스에 **H3 Motion Context Nexus**를 추가합니다. 선을 연결할 필요가 없습니다.
+2. **Model**에서 디퓨전 모델, 텍스트 인코더, 비디오 VAE, 오디오 VAE를 선택합니다.
+3. **Your prompt**에 동작, 카메라, 소리를 적습니다.
+4. **Run/Re-roll**을 누르면 클립이 만들어지고 Low-res 플레이어에서 재생됩니다.
+5. 마음에 들면 **Approve**를 누릅니다. 그 클립을 남기고 다음 클립을 만듭니다. **Chain**을 누르면 자동으로 계속 만듭니다.
+6. 마지막으로 **Upscale**로 해상도를 높이고, **Create movie**로 하나의 영상으로 합칩니다.
+
+**도움말**
+
+- 업스케일에는 [Comfyui-MMH3-UltimateUpscale](https://github.com/bbaudio-2025/Comfyui-MMH3-UltimateUpscale)과 해당 모델을 따로 설치해야 합니다. [Requirements](#requirements)를 참고하세요.
+- 파일은 `output/Nexus/<chain 이름>`에 저장됩니다. 1.1.1부터 chain 이름에 한글을 쓸 수 있습니다.
+- Ctrl K로 설정과 도움말을 검색할 수 있습니다.
+
+</details>
+
 ## Why this exists
 
 ComfyUI can anchor a still or a short clip at any frame of an H3
@@ -106,6 +195,12 @@ Ctrl K searches settings and help together.
 
 - **Modes:** Text, First / Last (start picture, end picture or both) and
   Reference (pictures, video, sound and RefMods).
+- **Adding files:** references, first and last frames and audio tracks are
+  picked in a menu inside Nexus, so it stays in full screen. It shows
+  ComfyUI's input and output folders, newest first. A file picked in output
+  is copied into `input/from_output`. To have a folder of your own there,
+  put it in `ComfyUI/input`. **Browse PC** opens your computer's own file
+  window, which leaves full screen. Dropping and pasting work too.
 - **Takes:** every run of a clip is kept. Switch between them at any time;
   each keeps its own upscale.
 - **Audio track:** one song, voice or other sound under the whole chain.
@@ -161,7 +256,8 @@ Some options need another pack:
 Switch on **Live preview** above the low-res player, and the clip being made
 shows there while it samples. After every step you see the whole new part so
 far, looping at its real speed, through the main pass and the low-res refine.
-The finished clip then takes its place. The x hides it for that run.
+The finished clip then takes its place. The x hides it for that run. The
+switch stays as you set it, for every workflow and preset.
 
 - **Rough** is what you get by default: small and blurry, but enough to see
   the motion and stop a bad clip early. It is worked out on the CPU and
@@ -172,8 +268,8 @@ The finished clip then takes its place. The x hides it for that run.
   Kijai's older 2D file has the same name and does not work here. Sharp
   shows up to 12 frames, and fewer when making them takes more than a tenth
   of a step. On an 8 GB card it added about half a second a step to a 192
-  frame, 0.41 MP clip (about 4%). If the graphics card runs out of memory for it, the rest of
-  that clip's preview is rough.
+  frame, 0.41 MP clip (about 4%). If the graphics card runs out of memory
+  for it, the rest of that clip's preview is rough.
 - The first steps are mostly noise. That is what the clip looks like then.
 - It never changes the clip: the same seed gives the same result with it on
   or off, and an error in the preview never stops a run.
@@ -281,7 +377,9 @@ before it. Turning it off for the last clip makes that clip carry on from
 the previous clip's very end, past the frames the rest of the chain
 skips, so that join no longer lines up. Chain Upscale refuses a chain
 that mixes the two, naming the clips to remake. The upscaled movie keeps
-the last clip's ending anyway. For a low-res movie made with Trim, turn
+the last clip's ending anyway, and so does Nexus's low-res chain movie:
+Nexus keeps each clip's cut ending beside it and plays the last clip's at
+the end. For a low-res movie made with Trim, turn
 on Trim's `last_clip` for the last clip only: its final 17 frames are
 then kept, picture and sound. Trim cannot tell which clip is last on its
 own. `last_clip` changes nothing but that clip's ending, so leave Geiru
@@ -568,7 +666,8 @@ For each clip it:
 **Memory between steps.** Chain Upscale clears the graphics card before the
 decode and before 48 fps. On 8 and 16 GB cards the models leave RAM too, so
 those steps get all the room. On 24 and 32 GB cards, models under ComfyUI's
-Dynamic VRAM keep their RAM copy and load again from there. Nexus also runs
+Dynamic VRAM keep their RAM copy and load again from there. Nexus treats
+the model the same way after each clip and each upscale. It also runs
 ComfyUI's usual between-nodes clean-up before it samples a clip and before
 the low-res refine, since it does both inside one node.
 
@@ -1211,9 +1310,14 @@ nothing to wire:
   mode counts too, with its own prompt.
 - With an **audio track** loaded, the film is a music video: the dialogue box
   takes the lyrics, and [mm:ss] times are times in the track.
-- **Clear latents** keeps the story. **Start over** wipes it and goes back
-  to clip 1. The old film's clips stay in the folder, but the new story
-  doesn't carry on from them.
+- **Clear latents** deletes the chain's clips (latents, low-res videos and
+  takes) and keeps the story, the chain movie and upscales. **Start over**
+  wipes the story and goes back
+  to clip 1. The old film's clips stay in the folder until you clear
+  them, but the new story doesn't carry on from them.
+- **Clear upscales** deletes every clip's upscale in the chain's upscale
+  folder, clips that have left the chain included, after telling you how much
+  space it frees. The upscaled movie and saved copies are kept.
 
 The story is kept in `output/Nexus/<chain>/clip_story.json`.
 
@@ -1644,6 +1748,7 @@ python tests/_separate_test.py       # 1x, clips made on their own, copies saved
 python tests/_csrf_test.py           # the panel's requests pass over https and proxies, other sites refused
 python tests/_safety_test.py         # what a browser or a shared workflow must not be able to do
 python tests/_work_dirs_test.py      # working folders get normal permissions and are cleaned up
+python tests/_files_test.py          # the panels' file menu: what it lists, what it can't see, and copies from output
 python tests/_thumbs_test.py         # the small copies the panels show, and the route that sends them
 python tests/_clip_record_test.py    # conditioning round trip, LoRAs read from a workflow, LoRAs swapped on a copy
 python tests/_clip_record_node_test.py # chain upscale with clips that carry their conditioning and LoRAs
@@ -1796,6 +1901,7 @@ Open an issue.
 | `video_out.py` | Writes clip and movie videos (H.264, H.265, ProRes) at 24 or 48 fps, on the GPU when it can with a CPU fallback, joins clips into the movie by copying their video, and makes the player's browser copies and dragged frames. No torch. |
 | `safe_paths.py` | Keeps paths and media from a browser or workflow in bounds, and this computer's folders out of messages. |
 | `work_dirs.py` | Working folders with the output folder's normal permissions, so finished clips aren't locked to one user. |
+| `nexus_files.py`, `web/h3_file_menu.js` | The panels' own menu for picking files from the input and output folders. |
 | `thumbs.py` | Small copies of the reference pictures and videos, for the panels to show. |
 | `clip_record.py` | What each clip carries for Chain Upscale: its conditioning, stored as tensors plus JSON, and its LoRAs, read from the workflow. Also swaps the wired model's LoRAs for the clip's, on a copy. |
 | `frame_smooth.py` | 48 fps: hands frames to ComfyUI's own frame interpolation nodes a few at a time and stitches what comes back. Checks the nodes still work the way it expects. |

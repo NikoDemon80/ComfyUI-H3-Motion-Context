@@ -536,6 +536,71 @@ def vram_checks():
         print("VRAM: the clean-up lets go of the compiler's memory graph, as ComfyUI does between nodes")
 
 
+        # a finished copy: 24 and 32 hand its RAM to the copy Nexus keeps
+        class Weights:
+            pass
+
+        class Copy(Model):
+            load_device = "cuda"
+
+            def __init__(self, weights, dynamic=True):
+                super().__init__(dynamic)
+                self.model = weights
+
+        def swap(models):
+            calls.append(("load", models[0]))
+            mm.current_loaded_models = [
+                l for l in mm.current_loaded_models
+                if l.model.model is not models[0].model] + [Loaded(models[0])]
+
+        def loaded(dynamic=True):
+            weights = Weights()
+            weights.dynamic_pins = {"cuda": {"active": True}}
+            home, copy = Copy(weights, dynamic), Copy(weights, dynamic)
+            other = Copy(Weights())
+            mm.current_loaded_models = [Loaded(other), Loaded(copy)]
+            vram.set_home(home)
+            del calls[:]
+            return weights, home, copy, other
+
+        full = lambda: [c[1] for c in calls if c[0] == "clones"]
+        listed = lambda: [l.model for l in mm.current_loaded_models]
+        mm.load_models_gpu = swap
+        for value in ("24", "32"):
+            weights, home, copy, other = loaded()
+            assert vram.let_go(copy, value) and not full(), calls
+            assert listed() == [other, home], "the kept copy is not on the list"
+            assert copy.vram_freed and home.vram_freed and not other.vram_freed
+            assert weights.dynamic_pins["cuda"]["active"] is False
+        for value in ("8", "16"):
+            weights, home, copy, other = loaded()
+            assert not vram.let_go(copy, value) and full() == [copy], calls
+        weights, home, copy, other = loaded(dynamic=False)
+        assert not vram.let_go(copy, "32") and full() == [copy], calls
+        weights, home, copy, other = loaded()
+        vram.set_home(None)                 # Chain Upscale on its own
+        assert not vram.let_go(copy, "32") and full() == [copy], calls
+        weights, home, copy, other = loaded()
+        vram.set_home(other)                # another model since
+        assert not vram.let_go(copy, "32") and full() == [copy], calls
+        weights, home, copy, other = loaded()
+        mm.load_models_gpu = boom
+        assert not vram.let_go(copy, "32") and full() == [copy, home], calls
+        weights, home, copy, other = loaded()
+        del home
+        import gc as _gc
+        _gc.collect()
+        assert not vram.let_go(copy, "32") and full() == [copy], calls
+        weights, home, copy, other = loaded()
+        mm.load_models_gpu = swap
+        vram.set_memory_class("32")         # as Nexus sets it for an upscale
+        assert vram.let_go(copy), calls
+        vram.set_memory_class(None)
+        vram.set_home(None)
+        assert not vram.let_go(None)
+        del mm.load_models_gpu
+        print("VRAM: on 24 and 32 GB a finished copy leaves the model in RAM; anything odd unloads it")
+
         # a model copy is unloaded fully while alive; stuck entries are named
         del calls[:]
         vram.unload_now(dyn)

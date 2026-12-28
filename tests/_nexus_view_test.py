@@ -56,7 +56,7 @@ def tone(start, n, freq=220.0):
     return np.stack([w, w])
 
 
-def make_video(vo, path, frames, shade, sound_from):
+def make_video(vo, path, frames, shade, sound_from, more=0):
     import numpy as np
     os.makedirs(os.path.dirname(path), exist_ok=True)
 
@@ -64,7 +64,7 @@ def make_video(vo, path, frames, shade, sound_from):
         for i in range(frames):
             yield np.full((64, 96, 3), (shade + i * 3) % 255, np.uint8)
     n = int(round(frames / FPS * RATE))
-    vo.write_video(pics, tone(sound_from, n), RATE, path, gpu=False,
+    vo.write_video(pics, tone(sound_from, n + more), RATE, path, gpu=False,
                    keyframes=(0,))
     return n
 
@@ -234,8 +234,10 @@ def transaction_checks(V, out, temp):
         write(video, label + b" video")
         if sound:
             write(V.join_path(video), label + b" join")
+            write(V.end_path(video), label + b" ending")
         elif os.path.exists(V.join_path(video)):
             os.remove(V.join_path(video))
+            os.remove(V.end_path(video))
 
     def publish():
         return V.publish_take(chain, clip, latent, video, {"seed": 13}, out=custom)
@@ -290,6 +292,7 @@ def transaction_checks(V, out, temp):
     check("publish installs a staged clip without consuming its sources",
           publish() == 1 and read(slot) == read(latent)
           and read(live) == read(video) and read(V.join_path(live)) == b"A join"
+          and read(V.end_path(live)) == b"A ending"
           and V._index(folder)["slot"] == "Nexus/switch/clip_00002.safetensors")
     write(manifest, b"A upscale")
     check("picked upscale lookup respects the chosen output",
@@ -298,6 +301,7 @@ def transaction_checks(V, out, temp):
     stage(b"B", sound=False)
     check("a publish without a join removes the old sidecar",
           publish() == 2 and not os.path.exists(V.join_path(live))
+          and not os.path.exists(V.end_path(live))
           and not os.path.isdir(up))
     write(manifest, b"B upscale")
     # A pre-existing parked copy must not be destroyed on a failed switch.
@@ -316,6 +320,7 @@ def transaction_checks(V, out, temp):
     check("a later pick restores matching latent, video, join and upscale",
           pick()["picked"] == 1 and read(slot) == b"A latent"
           and read(live) == b"A video" and read(V.join_path(live)) == b"A join"
+          and read(V.end_path(live)) == b"A ending"
           and read(manifest) == b"A upscale")
     stage(b"D", sound=False)
     with patch.object(V, "TAKE_CAP", 1), patch.object(os, "link", side_effect=OSError):
@@ -417,6 +422,47 @@ def join_checks(V):
     check("join sound: none for clip 1", V.join_sound(w, RATE, 0, FPS) is None)
 
 
+def ending_checks(V, vo, chain, at):
+    """What Geiru drop cut from the last clip plays after it, and only
+    after the last one."""
+    import av
+    import numpy as np
+
+    def keep(k, sound_from):
+        made = V.clip_video(chain, k) + ".mp4"
+        lead = int(round(V.END_LEAD / FPS * RATE))
+        make_video(vo, made, 17, 200, sound_from - lead, lead)
+        os.replace(made, V.end_path(V.clip_video(chain, k)))
+
+    keep(2, 0)
+    info = V.chain_movie(chain, gpu=False)
+    check("ending: an earlier clip's is not used", info["frames"] == 72, str(info))
+    keep(3, at)
+    listed = [os.path.basename(p) for p in V.chain_clip_videos(chain)]
+    check("ending: not taken for a clip", len(listed) == 3, str(listed))
+    for how in ("copied", "encoded"):
+        with patch.object(V, "_copy_ok", lambda probes: how == "copied"):
+            info = V.chain_movie(chain, gpu=False)
+        check("ending: %s into the movie, not counted as a clip or a join" % how,
+              info["how"] == how and info["frames"] == 89 and info["clips"] == 3
+              and info["joins"] == [24, 48], str(info))
+        with av.open(info["path"]) as c:
+            shades = [f.to_ndarray(format="rgb24").mean() for f in c.decode(video=0)]
+        snd = V._decode_audio(info["path"], "stereo", RATE)[0]
+        want = tone(0, snd.shape[0])[0]
+        s = int(72 / FPS * RATE)
+        seg = slice(s - 2000, s + 2000)
+        check("ending: the %s picture and sound run on into it" % how,
+              len(shades) == 89 and abs(shades[72] - 200) < 4
+              and snd.shape[0] >= int(88.5 / FPS * RATE)
+              and float(np.max(np.abs(snd[seg] - want[seg]))) < 0.05,
+              str((len(shades), shades[72], snd.shape)))
+    info = V.chain_movie(chain, use_audio=False, gpu=False)
+    check("ending: in a silent movie too", info["frames"] == 89)
+    for k in (2, 3):
+        os.remove(V.end_path(V.clip_video(chain, k)))
+
+
 def movie_checks(V, vo, out, temp):
     import av
     import numpy as np
@@ -455,6 +501,8 @@ def movie_checks(V, vo, out, temp):
     with av.open(info["path"]) as c:
         n = sum(1 for _ in c.decode(video=0))
     check("chain movie: the file plays all 72 frames", n == 72, str(n))
+
+    ending_checks(V, vo, chain, at)
 
     V.chain_movie(chain, gpu=False)
     check("the chain movie is replaced, not numbered",
@@ -560,7 +608,110 @@ def clear_checks(V):
         counts = V.clear_chain("project/scene_1")
         check("Clear uses one name for latent slots and takes",
               calls == ["Nexus/project/scene_1", "project/scene_1"]
-              and counts == {"slots": 3, "removed": 2, "locked": 0}, str(calls))
+              and counts == {"slots": 3, "removed": 2, "videos": 0, "locked": 0},
+              str(calls))
+        folder = V.chain_video_dir("cleared")
+        ours = ["clip_00001.mp4", "clip_00002.mp4", "clip_00002.join.npy",
+                "clip_00002.ending"]
+        kept = ["chain_movie.mp4", "clip_00001_edit.mp4", "my clip_00001.mp4"]
+        for name in ours + kept:
+            write(os.path.join(folder, name), b"x")
+        remove = V._remove
+
+        def in_use(path):
+            if path.endswith("clip_00002.mp4"):
+                raise PermissionError("open in a player")
+            remove(path)
+
+        with patch.object(V, "_remove", in_use):
+            counts = V.clear_chain("cleared")
+        check("Clear leaves a clip video that is in use, and says so",
+              counts["videos"] == 1 and counts["locked"] == 1
+              and sorted(os.listdir(folder)) == sorted(kept + ["clip_00002.mp4"]),
+              str(counts))
+        counts = V.clear_chain("cleared")
+        check("the next Clear takes it; movies and named files stay",
+              counts["videos"] == 1 and sorted(os.listdir(folder)) == sorted(kept))
+        for name in kept:
+            os.remove(os.path.join(folder, name))
+        write(os.path.join(folder, ours[0]), b"x")
+        V.clear_chain("cleared")
+        check("Clear removes the video folder once it is empty",
+              not os.path.exists(folder))
+
+
+def clear_upscale_checks(V):
+    chain, root = "upclear", os.path.join(V.output_dir(), "Nexus", "upclear", "upscale")
+
+    def fill(root):
+        write(os.path.join(root, "clip_00001", "frames", "f_0.png"), b"x" * 600)
+        write(os.path.join(root, "clip_00001", "manifest.json"), b"{}")
+        write(os.path.join(root, "clip_00007", "a.mp4"), b"x" * 398)
+        write(os.path.join(root, "upscale_upscaled.mp4"), b"movie")
+        write(os.path.join(root, "thumbs", "1.jpg"), b"jpg")
+        write(os.path.join(root, "thumbs", "thumbs.json"), b"{}")
+        write(os.path.join(root, "mine", "b.mp4"), b"mine")
+
+    check("Clear upscales: nothing there is fine",
+          V.upscales_size(chain) == {"upscales": 0, "rest": 0, "bytes": 0}
+          and V.clear_upscales(chain) == {"removed": 0, "locked": 0})
+    fill(root)
+    ours = os.path.normcase("Nexus/upclear").replace("\\", "/").encode()
+    write(os.path.join(root, "chain.json"), b'{"chain": "%s"}' % ours)
+    take = os.path.join(V.takes_dir(chain, 1), "take_001")
+    write(take + ".mp4", b"take")
+    write(os.path.join(take + ".upscale", "c.png"), b"xx")
+    check("Clear upscales: leftovers and put away ones count",
+          V.upscales_size(chain) == {"upscales": 3, "rest": 1, "bytes": 1002},
+          str(V.upscales_size(chain)))
+    remove = os.unlink
+
+    def in_use(path, *a, **k):
+        if str(path).endswith("a.mp4"):
+            raise PermissionError("open in a player")
+        return remove(path, *a, **k)
+
+    with patch.object(os, "unlink", in_use):
+        got = V.clear_upscales(chain)
+    check("Clear upscales: a file in use stays and is counted",
+          got == {"removed": 2, "locked": 1}, str(got))
+    got = V.clear_upscales(chain)
+    check("Clear upscales: the movie, own files and takes stay",
+          got == {"removed": 1, "locked": 0}
+          and sorted(os.listdir(root)) == ["chain.json", "mine",
+                                           "upscale_upscaled.mp4"]
+          and os.listdir(os.path.dirname(take)) == ["take_001.mp4"], str(got))
+    os.remove(os.path.join(root, "upscale_upscaled.mp4"))
+    shutil.rmtree(os.path.join(root, "mine"))
+    check("Clear upscales: a record left alone is found",
+          V.upscales_size(chain) == {"upscales": 0, "rest": 1, "bytes": 0})
+    V.clear_upscales(chain)
+    check("Clear upscales: and goes with the empty folder",
+          not os.path.exists(root))
+    write(os.path.join(root, "thumbs", "mine.jpg"), b"jpg")
+    V.clear_upscales(chain)
+    check("Clear upscales: a thumbs folder of your own stays",
+          os.path.isfile(os.path.join(root, "thumbs", "mine.jpg")))
+    other = os.path.join(V.output_dir(), "Nexus", "finals")
+    fill(other)
+    write(os.path.join(other, "chain.json"), b'{"chain": "nexus/someone"}')
+    for work in (V.upscales_size, V.clear_upscales):
+        try:
+            work(chain, "finals")
+            refused = False
+        except ValueError as e:
+            refused = "another chain" in str(e)
+        check("Clear upscales: another chain's folder is refused",
+              refused and os.path.isdir(os.path.join(other, "clip_00001")))
+    write(os.path.join(other, "chain.json"), b'{"chain": "%s"}' % ours)
+    check("Clear upscales: the chain's own output folder is cleared",
+          V.clear_upscales(chain, "finals")["removed"] == 2)
+    try:
+        V.clear_upscales("../x")
+        refused = False
+    except ValueError:
+        refused = True
+    check("Clear upscales: requires the exact confirmed folder", refused)
 
 
 def main():
@@ -584,6 +735,7 @@ def main():
         safety_checks(V, out)
         sound_format_checks(V, out)
         clear_checks(V)
+        clear_upscale_checks(V)
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print()

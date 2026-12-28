@@ -71,6 +71,7 @@ SESSION_KEYS = frozenset({
     "ref_images", "ref_videos", "ref_audios", "refmods",
     "width", "height", "aspect_lock", "chain_folder", "up_output", "clip_index", "job",
     "song", "song_start", "song_end",
+    "live_preview",             # kept in prefs.json
 })
 
 
@@ -307,6 +308,7 @@ def clean_prefs(data):
             "font_px_full": min(FONT_MAX, max(FONT_MIN, font_full)),
             "themes": themes, "widths": clean_widths(data.get("widths")),
             "widths_full": clean_widths(data.get("widths_full")),
+            "live_preview": data.get("live_preview") is True,
             "llm": clean_llm(data.get("llm"))}
 
 

@@ -29,6 +29,12 @@ def check(name, ok, detail=""):
 
 
 def registry():
+    names = {"My Movie": "My_Movie", "テスト": "テスト", "東京/夜 2": "東京/夜_2", "내 영화": "내_영화",
+             "Été": "Été", "हिन्दी": "हिन्दी", "../../etc": "etc", "a\\..\\b": "a/b", "C:\\x": "C_/x",
+             "a<b>|?*\"c": "a_b_____c", "。、！": "___", "x\u202ey\0z": "x_y_z", "": "d"}
+    got = {k: reg.clean_folder(k, "d") for k in names}
+    check("chain names keep letters of any language, and nothing unsafe", got == names, got)
+    check("one name, one folder, however it was typed", reg.clean_folder("e\u0301te\u0301") == "\u00e9t\u00e9")
     check("124 frames is already on the grid", reg.snap_frames(124) == 124)
     check("125 rounds up to 141", reg.snap_frames(125) == 141)
     check("tiny requests land on 5", reg.snap_frames(1) == 5)
@@ -127,11 +133,14 @@ def presets(folder):
 def prefs(folder):
     p = store.load_prefs(folder)
     W = {"left": 420, "mid": 420, "right": 360}
-    check("default look and size", p == {"look": "obsidian", "font_px": 13, "font_px_full": 11, "themes": [],
+    check("default look and size", p == {"look": "obsidian", "font_px": 13, "font_px_full": 11, "live_preview": False, "themes": [],
                                          "widths": W, "widths_full": W,
                                          "llm": dict(store.LLM_DEFAULTS, api_key_set=False)}, p)
     p = store.save_prefs(folder, {"look": "mint"})
     check("look saved, size kept", p["look"] == "mint" and p["font_px"] == 13)
+    check("live preview kept", store.save_prefs(folder, {"live_preview": True})["live_preview"] is True
+          and store.load_prefs(folder)["live_preview"] is True)
+    check("and never in a preset", "live_preview" not in store.strip_session({"live_preview": True, "steps": 8}))
     p = store.save_prefs(folder, {"font_px": 99})
     check("size is capped", p["font_px"] == store.FONT_MAX
           and p["look"] == "mint")

@@ -1023,6 +1023,10 @@ def words(text):
     return int(math.ceil(sum(c for _, c in pieces(text))))
 
 
+_COLON = re.compile("[:\uff1a]")            # the wide one too
+_QUOTES = '"\u201c\u201d\u300c\u300d\u300e\u300f'
+
+
 def parse_script(text):
     """The dialogue writer's answer -> [{"speaker", "text"}]. SILENCE -> []."""
     if text.strip().strip(".").upper() == "SILENCE":
@@ -1032,9 +1036,9 @@ def parse_script(text):
         ln = ln.strip().lstrip("-*\u2022 ").strip()
         if not ln or ln.upper().startswith("SILENCE"):
             continue
-        speaker, colon, said = ln.partition(":")
+        speaker, colon, said = _COLON.sub(":", ln, count=1).partition(":")
         speaker = speaker.strip().strip("*_ ")
-        said = said.strip().strip("*_").strip().strip('"\u201c\u201d').strip()
+        said = said.strip().strip("*_").strip().strip(_QUOTES).strip()
         if colon and said and 0 < len(speaker) <= 40:
             out.append({"speaker": speaker, "text": said})
     return out
@@ -1370,18 +1374,19 @@ def write_dialogue(cfg, data, k, waiting, entries, motion, seconds, seed, think,
 
 def parse_user_dialogue(text):
     """your_dialogue -> lines, one per line of the box: "Name: words", or
-    just words (spoken with no named speaker)."""
+    just words (spoken with no named speaker). The wide colon and the corner
+    quotes of Japanese and Chinese count as well."""
     out = []
     for ln in (text or "").splitlines():
         ln = ln.strip()
         if not ln:
             continue
-        m = re.match(r"^([^:\"\u201c]{1,40}?)\s*:\s*(.+)$", ln)
-        if m and not re.search(r"[.!?]", m.group(1)):
+        m = re.match("^([^:\uff1a\"\u201c\u300c\u300e]{1,40}?)\\s*[:\uff1a]\\s*(.+)$", ln)
+        if m and not re.search("[.!?\u3002\uff01\uff1f]", m.group(1)):
             out.append({"speaker": m.group(1).strip().strip("*_ "),
-                        "text": m.group(2).strip().strip('"\u201c\u201d').strip()})
+                        "text": m.group(2).strip().strip(_QUOTES).strip()})
         else:
-            out.append({"speaker": "", "text": ln.strip('"\u201c\u201d').strip()})
+            out.append({"speaker": "", "text": ln.strip(_QUOTES).strip()})
     return out
 
 

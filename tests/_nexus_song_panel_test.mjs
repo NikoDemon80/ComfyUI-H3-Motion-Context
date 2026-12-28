@@ -13,9 +13,13 @@ const browser = process.argv[2] || (process.platform === "win32"
 const shot = process.argv[3];
 const web = (name) => readFileSync(new URL(`../web/h3_nexus${name}.js`, import.meta.url), "utf8");
 const moduleURL = (code) => "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+const fileMenu = moduleURL(readFileSync(new URL("../web/h3_file_menu.js", import.meta.url), "utf8")
+  .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;"));
 const panel = web("").replace('import { app } from "../../scripts/app.js";', "")
   .replace('import { api } from "../../scripts/api.js";', "")
+  .replace("./h3_file_menu.js", fileMenu)
   .replace("./h3_story_panel.js", moduleURL(readFileSync(new URL("../web/h3_story_panel.js", import.meta.url), "utf8")
+    .replace("./h3_file_menu.js", fileMenu)
     .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;")))
   .replace("./h3_nexus_help.js", moduleURL(web("_help")))
   .replace("./h3_nexus_viewer.js", moduleURL(web("_viewer").replace(
@@ -119,6 +123,13 @@ async function test(app, api, show) {
   check(st().frames === 175 && read().includes("the last clip") && read().includes("0.42s past the end"), `clip 16 at 175 ends it: ${read()}`);
   q("[data-sunfit]").click();
   check(st().frames === 124 && q("[data-skeep]"), "and back to 124");
+
+  // a song that ends just past clip 16: 73 frames would cover it, but can't
+  // hold 22 frames and Geiru drop's 17 (#75)
+  await set({ song: "song.mp3", clip_index: 16, song_end: 59 });
+  check(q("[data-skeep]").textContent.includes("Add clip 17: 90 frames"), `the last clip can hold the one before: ${q("[data-skeep]").textContent}`);
+  await set({ song: "song.mp3", clip_index: 16, song_end: 59, geiru_drop: false });
+  check(!/: (5|22|39|56) frames/.test(q("[data-spick]").textContent), "and is never under 73");
 
   // Approve makes clip 17 at 90 frames, and the next Approve stops there
   rows = chainOf(Array(16).fill(124));

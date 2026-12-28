@@ -73,11 +73,14 @@ VIDEO_SUB = "video"
 
 
 def clean_folder(name, default=""):
-    """A folder path: letters, numbers, _ - and / only, no way up and out."""
-    import re
-    name = str(name or "").strip().replace("\\", "/")
+    """A folder path: letters and numbers of any language, _ - and / only, no
+    way up and out. cleanFolder in h3_nexus.js is the same rule."""
+    import unicodedata
+    name = unicodedata.normalize("NFC", str(name or "")).strip().replace("\\", "/")
     parts = [p for p in name.split("/") if p and p not in (".", "..")]
-    parts = [re.sub(r"[^A-Za-z0-9_\-]", "_", p) for p in parts]
+    # L letters, M the marks some scripts write vowels with, N numbers
+    parts = ["".join(c if c in "_-" or unicodedata.category(c)[0] in "LMN"
+                     else "_" for c in p) for p in parts]
     return "/".join(parts) or default
 
 

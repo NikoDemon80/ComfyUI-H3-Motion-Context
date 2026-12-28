@@ -32,6 +32,55 @@ layout. Each entry below says which of the two it works with.
   and Story several times slower and could cut answers off. Nexus now
   recognises Ollama and tells it in its own way.
 
+## 1.1.2 - 2026-12-27
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Fixed: Nexus cleared the model from RAM after every clip, also on the
+  24 GB and 32 GB+ memory settings,** which are meant to keep it there, so
+  the next clip loaded it again. After a clip or an upscale it now leaves only
+  the graphics card. ComfyUI can still push it out when RAM runs short. 8 GB
+  and 16 GB clear both, as before. Thanks to traithanhnam90 for the report.
+
+## 1.1.1 - 2026-12-27
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Fixed: Chain on an audio track could stop with an error on the last
+  clip** ("the previous clip's sound is too short to hold 65 audio steps").
+  Nexus shortens the last clip to fit the end of the track, and could make it
+  too short to hold the clip before it. The error now names the right clip and
+  a length that works. Thanks to osi1880vr for the report (#75).
+- **Fixed: the low-res chain movie lost its last 17 frames with Geiru drop
+  on.** Nexus now keeps each clip's ending, picture and sound, and the movie
+  plays the last clip's. Leave Geiru drop on for the last clip: turning it off
+  there puts a 17-frame jump at the join before it. In a chain made before this
+  version, run only the last clip again, with the same seed and settings.
+  Thanks to jason-mightynice for the report (#74).
+- **Fixed: after Clear latents, a new film's chain movie could end with old
+  clips.** Nexus's Clear latents left the low-res clip videos behind. It now
+  deletes them too, so save a copy of any you want first. The chain movie,
+  upscales, saved copies and files you named yourself are kept.
+- **Clear upscales, next to Clear latents.** Deletes every clip's upscale,
+  leftovers from an old film included, and tells you how much space it frees
+  before the second click. The upscaled movie and saved copies are kept.
+- **Chain names can be in any language.** Japanese, Chinese, Korean and
+  accented letters became underscores, so two projects with names of the same
+  length shared one folder. A chain already saved in such a folder, `___` for
+  example, still opens from its workflow. In a new one, type the underscores.
+- **Story reads Japanese and Chinese dialogue marks.** Lines written with the
+  wide colon (`：`) lost their speaker, and were left out when the LLM wrote
+  them.
+- **Enter no longer saves a preset name half typed** in Japanese, Chinese or
+  Korean.
+- **Nexus stays in full screen when you add files.** References, first and
+  last frames and audio tracks are picked in a menu inside the panel, from
+  ComfyUI's input and output folders, with small previews and search. Story's
+  Add picture uses it too. Browse PC still opens your computer's own window.
+- **Start over asks in the button,** not in a popup.
+- **The Live preview switch stays as you set it,** for every workflow, preset
+  and new Nexus node on this ComfyUI. It still starts off.
+
 ## 1.1.0 - 2026-12-27
 
 Works with the same ComfyUI versions as 1.0.0.

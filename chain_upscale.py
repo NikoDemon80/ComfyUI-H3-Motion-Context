@@ -385,9 +385,10 @@ def refine_tiled(model, conditioning, sampler, sigmas, video, audio,
     if guard is not None:
         x[:, :, :k_held] = held      # the real held steps, exact
     if hasattr(model, "clone_base_uuid"):
-        # off the graphics card, fully and while this copy is still alive:
-        # the caller throws the copy away, and a copy dropped while loaded
-        # leaves its weights on the card for good
-        from .vram import unload_now
-        unload_now(model)
+        # off the graphics card while this copy is still alive: the caller
+        # throws the copy away, and a copy dropped while loaded leaves its
+        # weights on the card for good. In Nexus on 24 and 32 GB the RAM
+        # copy stays
+        from .vram import let_go
+        let_go(model)
     return x

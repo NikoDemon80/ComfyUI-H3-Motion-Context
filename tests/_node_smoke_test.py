@@ -336,6 +336,33 @@ def main():
     print("cycle check: sync-list lengths 73..379 x windows 5/22/39/56 x "
           "Geiru drop on and off all hold from a cycle start")
 
+    # a clip too short for the held sound says which clip, and a length that
+    # works. The panel's shortest last clip on an audio track (songFit in
+    # h3_nexus.js) is that length or longer.
+    def pair(f):
+        lt = (f - 5) // 17 * 5 + 2
+        return {"samples": Nested([
+            T(np.ones((1, 16, lt, 2, 2), dtype=np.float32)),
+            T(np.ones((1, 32, 2, round(nodes.FRAME_RESCALE * f)),
+                      dtype=np.float32))])}
+
+    def holds(f, wnd, gd):
+        try:
+            node.apply([["c", {}]], pair(f), str(wnd), geiru_drop=gd,
+                       context_latent=pair(192))
+        except ValueError as e:
+            return str(e)
+        return ""
+    said = holds(73, 22, True)
+    assert "this clip is too short" in said and "90 frames or longer" in said, said
+    for wnd in (5, 22, 39, 56):
+        for gd in (False, True):
+            low = max(73, 2 * (wnd + (17 if gd else 0)) + 1)
+            low += (5 - low) % 17
+            assert not holds(low, wnd, gd), (wnd, gd, low, holds(low, wnd, gd))
+    print("shortest clip: 73 frames refused with a length that works, the "
+          "panel's own minimum holds at every setting")
+
     # a resolution change cannot hold a latent and must refuse
     small = {"samples": Nested([
         T(np.zeros((1, 16, latent_t, h // 2, w // 2), dtype=np.float32)),

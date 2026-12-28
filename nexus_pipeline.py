@@ -744,14 +744,42 @@ def _decode_video(out, vae, audio_vae, trim, drop, video_path, track=None,
         # Keep the join sound before Trim cuts it away.
         join = view.join_sound(audio["waveform"][0].float().cpu().numpy(),
                                int(audio["sample_rate"]), trim, reg.FPS)
+    last = bool(track and track["last"])
+    whole, sound = images, audio
     images, audio = mc.MiniMaxH3MotionContextTrim().trim(
         images, trim, audio, fps=reg.FPS, match_tail=True, geiru_drop=drop,
-        last_clip=bool(track and track["last"]))
-    encoder = write_clip_video(images, audio, video_path,
-                               **({"kbps": tracks.KBPS} if track else {}), crf=crf)
+        last_clip=last)
+    how = dict({"kbps": tracks.KBPS} if track else {}, crf=crf)
+    encoder = write_clip_video(images, audio, video_path, **how)
+    if drop and not last:
+        _save_ending(whole, sound, int(drop), video_path, how)
     if join is not None:
         view.save_join(view.join_path(video_path), join)
     return images.shape, audio is not None, encoder
+
+
+def _save_ending(images, audio, drop, video_path, how):
+    """Keep the frames and sound Geiru drop cut, beside the clip. Nothing
+    but the chain movie needs them, so a failure costs only that."""
+    try:
+        at = int(images.shape[0]) - drop
+        tail = None
+        if audio is not None and audio.get("waveform") is not None:
+            import torch
+            rate = int(audio["sample_rate"])
+            start = int(round((at - view.END_LEAD) / float(reg.FPS) * rate))
+            want = int(round((at + drop) / float(reg.FPS) * rate)) - start
+            wave = audio["waveform"][..., start:start + want]
+            if int(wave.shape[-1]) < want:
+                wave = torch.nn.functional.pad(
+                    wave, (0, want - int(wave.shape[-1])))
+            tail = {"waveform": wave, "sample_rate": rate}
+        part = os.path.splitext(video_path)[0] + ".part.mp4"
+        write_clip_video(images[at:], tail, part, **how)
+        os.replace(part, view.end_path(video_path))
+    except Exception as e:
+        log.warning("[Nexus] This clip's ending was not kept for the chain "
+                    "movie: %s", e)
 
 
 def _sampler_model(ready, cfg, s, trim):
@@ -795,6 +823,8 @@ def _sample_stages(st, s, cfg, ready, positive, latent, record, main_key,
 
     # what encoding the prompt and references left behind
     vram.between_steps("sampling")
+    # the memory class once it went well: an error clears RAM too
+    memory = None
     try:
         model = _sampler_model(ready, cfg, s, trim)
         model, latent, protected = protect(st, model, latent)
@@ -812,13 +842,14 @@ def _sample_stages(st, s, cfg, ready, positive, latent, record, main_key,
                                  on_refine=refining,
                                  main=main[0] if main is not None else None,
                                  watch=watch)
+        memory = upscale_settings(st)["memory"]
     finally:
         if watch:
             watch.close()
         # the speed-patched copy goes as soon as sampling ends, error or not;
         # this run's own name for it has to go too, or nothing is freed
         model = None
-        models.CACHE.drop_sample()
+        models.CACHE.drop_sample(memory)
     out = keep_note(latent, out)
     record = _move(record, "cpu")
     if main is None:
@@ -987,7 +1018,7 @@ def run_upscale(st, graph=None, unique_id=None, clip=None, movie=False,
         vae, audio_vae = models.CACHE.vaes(cfg)
         ready = {"vae": vae, "audio_vae": audio_vae}
     send(stage="load", state="done", note="")
-    model = None
+    model = memory = None
     try:
         if refining:
             model = _sampler_model(ready, cfg, s, s["hold"])
@@ -1022,11 +1053,12 @@ def run_upscale(st, graph=None, unique_id=None, clip=None, movie=False,
             conditioning=None, audio_vae=ready["audio_vae"],
             soundtrack=soundtrack, clip_sound=clip_sound, latent_path=None, sharpen=u["sharpen"], unique_id=unique_id,
             graph=upscale_graph(st, graph))
+        memory = u["memory"]
     finally:
         model = None
         # Chain Upscale on its own reads the card again
         vram.set_memory_class(None)
-        models.CACHE.drop_sample()
+        models.CACHE.drop_sample(memory)
     path = ((out or {}).get("result") or ("",))[0] or ""
     total = round(time.perf_counter() - t_start, 1)
     log.info("[Nexus] Upscaled %s of %s in %.0fs.", what, s["chain"], total)

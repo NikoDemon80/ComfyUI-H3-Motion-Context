@@ -495,11 +495,23 @@ class MiniMaxH3MotionContext:
         first = int(round(FRAME_RESCALE * _pixel_frames(start)))
         a_steps = int(round(FRAME_RESCALE * held_frames))
         a_steps = min(a_steps, int(pa.shape[-1]) - first)
-        if a_steps < 1 or first + a_steps > int(pa.shape[-1]) or \
-                a_steps * 2 >= int(a.shape[-1]):
+        if a_steps < 1:
             raise ValueError("h3_motion_context: the previous clip's sound is "
-                             "too short to hold %d audio steps from step %d"
-                             % (a_steps, first))
+                             "too short: it ends at audio step %d, before the "
+                             "held part starts at step %d"
+                             % (int(pa.shape[-1]), first))
+        if a_steps * 2 >= int(a.shape[-1]):
+            need = _pixel_frames(total)
+            while int(round(FRAME_RESCALE * need)) <= a_steps * 2:
+                need += 17
+            raise ValueError("h3_motion_context: this clip is too short. At "
+                             "%d frames it cannot hold %d frames of the "
+                             "previous clip's sound%s. Make it %d frames or "
+                             "longer."
+                             % (_pixel_frames(total), held_frames,
+                                " (%d held and %d of Geiru drop)"
+                                % (frames, held_frames - frames)
+                                if held_frames > frames else "", need))
         if tuple(pa.shape[1:-1]) != tuple(a.shape[1:-1]):
             raise ValueError("h3_motion_context: the previous clip's sound is "
                              "%s, this one %s"

@@ -21,8 +21,11 @@
                        where each sits on its audio track
   GET  song            an audio track's length, waveform and a copy the
                        browser can jump around in exactly
-  GET  thumb           a small copy of a picture in the input folder, or of
-                       a video's first frame, for the panels to show
+  GET  thumb           a small copy of a picture in the input or output
+                       folder, or of a video's first frame, for the panels
+  GET  files           pictures, videos or sounds in the input or output
+                       folder, for the panel's file menu
+  POST files/bring     copy a file from output into input/from_output
   GET  llm             LLM model files, where llama-server is, what is
                        running, and the system prompt library
   POST llm/stop        stop the LLM Nexus runs
@@ -629,7 +632,22 @@ def register_nexus_routes():
             return _bad("Confirm the chain folder before clearing it.")
         if _rendering():
             return _bad("Wait for the render to finish before clearing a chain.", 409)
-        return await _guard(view.clear_chain, d["chain"])
+        from . import nexus_story
+        return await _guard(nexus_story.clear_chain, d["chain"])
+
+    @routes.post(PREFIX + "/upscales/clear")
+    @require_same_origin
+    async def _upscales_clear(request):
+        """Clear upscales. Without "sure" it only says how much there is."""
+        d = await _body(request)
+        if not d or not isinstance(d.get("chain"), str):
+            return _bad("Confirm the chain folder before clearing it.")
+        out = d.get("out") if isinstance(d.get("out"), str) else ""
+        if d.get("sure") is not True:
+            return await _guard(view.upscales_size, d["chain"], out)
+        if _rendering():
+            return _bad("Wait for the run to finish before clearing upscales.", 409)
+        return await _guard(view.clear_upscales, d["chain"], out)
 
     @routes.post(PREFIX + "/takes/clear")
     @require_same_origin
@@ -728,13 +746,14 @@ def register_nexus_routes():
 
     @routes.get(PREFIX + "/thumb")
     async def _thumb(request):
-        # read only, input folder only
+        # read only, input and output folders only
         import folder_paths
-        from . import thumbs
-        path = refs.input_path(request.rel_url.query.get("name"))
-        if not path:
-            return _bad("That file is not in the input folder.", 404)
+        from . import nexus_files, thumbs
+        q = request.rel_url.query
         try:
+            path = nexus_files.find(q.get("from") or "input", q.get("name"))
+            if not path:
+                return _bad("That file is not there.", 404)
             tag = '"%s"' % thumbs.key(path)
             # no-cache: the browser keeps it, and asks if it is still right
             headers = {"Cache-Control": "no-cache", "ETag": tag}
@@ -745,6 +764,19 @@ def register_nexus_routes():
             return _bad(str(e))
         return web.Response(body=data, content_type=thumbs.kind(data),
                             headers=headers)
+
+    @routes.get(PREFIX + "/files")
+    async def _files(request):
+        from . import nexus_files
+        q = request.rel_url.query
+        return await _guard(nexus_files.listing, q.get("from"), q.get("kind"))
+
+    @routes.post(PREFIX + "/files/bring")
+    @require_same_origin
+    async def _files_bring(request):
+        from . import nexus_files
+        d = await _body(request)
+        return await _guard(lambda: {"name": nexus_files.bring((d or {}).get("name"))})
 
     # ---- the enhancer, captions and system prompts (nexus_enhance.py) ----
     from . import nexus_enhance as enh
