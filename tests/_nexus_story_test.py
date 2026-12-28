@@ -98,7 +98,8 @@ def render(st, prompt, clip=None, chain="diner"):
     p = os.path.join(d, "clip_%05d.safetensors" % k)
     with open(p, "w") as f:
         json.dump({"prompt": prompt, "geiru_drop": "17"}, f)
-    T[0] += 5
+    # newer than the last one and than now, however slow this machine is
+    T[0] = max(T[0], time.time()) + 5
     os.utime(p, (T[0], T[0]))
     return p
 

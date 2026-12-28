@@ -253,8 +253,9 @@ class Cache:
         self.calls.append(("sampler_model", dict(patches)))
         return work + "+speed"
 
-    def drop_sample(self):
-        self.calls.append(("drop_sample",))
+    def drop_sample(self, memory=None):
+        self.calls.append(("drop_sample",) if memory is None
+                          else ("drop_sample", memory))
 
     def release_clip(self):
         self.calls.append(("release_clip",))
@@ -951,6 +952,11 @@ def memory_checks(P):
                 raised = str(exc) == "patch failed"
         check("failed clone setup drops the clone for %s" % name,
               raised and cache.calls[-1] == ("drop_sample",))
+        cache.calls.clear()
+        P.clear_stages()
+        operation(base(scale="1x", memory="32", seed=4242))
+        check("a %s that went well keeps to the memory class" % name,
+              ("drop_sample", "32") in cache.calls, cache.calls)
 
 
 def refs_checks(R):

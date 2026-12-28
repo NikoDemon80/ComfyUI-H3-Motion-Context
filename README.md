@@ -666,7 +666,8 @@ For each clip it:
 **Memory between steps.** Chain Upscale clears the graphics card before the
 decode and before 48 fps. On 8 and 16 GB cards the models leave RAM too, so
 those steps get all the room. On 24 and 32 GB cards, models under ComfyUI's
-Dynamic VRAM keep their RAM copy and load again from there. Nexus also runs
+Dynamic VRAM keep their RAM copy and load again from there. Nexus treats
+the model the same way after each clip and each upscale. It also runs
 ComfyUI's usual between-nodes clean-up before it samples a clip and before
 the low-res refine, since it does both inside one node.
 

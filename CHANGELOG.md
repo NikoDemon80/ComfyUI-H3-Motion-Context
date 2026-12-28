@@ -8,6 +8,16 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.1.2 - 2026-12-27
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Fixed: Nexus cleared the model from RAM after every clip, also on the
+  24 GB and 32 GB+ memory settings,** which are meant to keep it there, so
+  the next clip loaded it again. After a clip or an upscale it now leaves only
+  the graphics card. ComfyUI can still push it out when RAM runs short. 8 GB
+  and 16 GB clear both, as before. Thanks to traithanhnam90 for the report.
+
 ## 1.1.1 - 2026-12-27
 
 Works with the same ComfyUI versions as 1.0.0.

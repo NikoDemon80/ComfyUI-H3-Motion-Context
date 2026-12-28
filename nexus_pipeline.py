@@ -823,6 +823,8 @@ def _sample_stages(st, s, cfg, ready, positive, latent, record, main_key,
 
     # what encoding the prompt and references left behind
     vram.between_steps("sampling")
+    # the memory class once it went well: an error clears RAM too
+    memory = None
     try:
         model = _sampler_model(ready, cfg, s, trim)
         model, latent, protected = protect(st, model, latent)
@@ -840,13 +842,14 @@ def _sample_stages(st, s, cfg, ready, positive, latent, record, main_key,
                                  on_refine=refining,
                                  main=main[0] if main is not None else None,
                                  watch=watch)
+        memory = upscale_settings(st)["memory"]
     finally:
         if watch:
             watch.close()
         # the speed-patched copy goes as soon as sampling ends, error or not;
         # this run's own name for it has to go too, or nothing is freed
         model = None
-        models.CACHE.drop_sample()
+        models.CACHE.drop_sample(memory)
     out = keep_note(latent, out)
     record = _move(record, "cpu")
     if main is None:
@@ -1015,7 +1018,7 @@ def run_upscale(st, graph=None, unique_id=None, clip=None, movie=False,
         vae, audio_vae = models.CACHE.vaes(cfg)
         ready = {"vae": vae, "audio_vae": audio_vae}
     send(stage="load", state="done", note="")
-    model = None
+    model = memory = None
     try:
         if refining:
             model = _sampler_model(ready, cfg, s, s["hold"])
@@ -1050,11 +1053,12 @@ def run_upscale(st, graph=None, unique_id=None, clip=None, movie=False,
             conditioning=None, audio_vae=ready["audio_vae"],
             soundtrack=soundtrack, clip_sound=clip_sound, latent_path=None, sharpen=u["sharpen"], unique_id=unique_id,
             graph=upscale_graph(st, graph))
+        memory = u["memory"]
     finally:
         model = None
         # Chain Upscale on its own reads the card again
         vram.set_memory_class(None)
-        models.CACHE.drop_sample()
+        models.CACHE.drop_sample(memory)
     path = ((out or {}).get("result") or ("",))[0] or ""
     total = round(time.perf_counter() - t_start, 1)
     log.info("[Nexus] Upscaled %s of %s in %.0fs.", what, s["chain"], total)

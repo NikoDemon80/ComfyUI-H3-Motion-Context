@@ -609,9 +609,15 @@ class ModelCache:
     # dropping, always child first. Each copy is unloaded while still alive:
     # one dropped while loaded leaves its weights on the graphics card for
     # good (ComfyUI's "Potential memory leak" warning)
-    def drop_sample(self):
+    def drop_sample(self, memory=None):
+        """memory: the panel's memory class after a run that went well; on
+        24 and 32 GB the model then stays in RAM. None: out of RAM too."""
         if self.sample is not None:
-            _unload(self.sample)
+            if memory is None:
+                _unload(self.sample)
+            else:
+                from .vram import let_go
+                let_go(self.sample, memory)
             self.sample = None
             gc.collect()
 
@@ -725,6 +731,8 @@ class ModelCache:
         _, speed = split_chain()
         m = apply_patches(work_model.clone(), speed, overrides)
         self.sample = m
+        from .vram import set_home
+        set_home(work_model)
         if sage_wanted(overrides) and _attn_patches(m) == 0:
             raise RuntimeError(
                 "[Nexus] Sage Attention is on but patched nothing, so "
