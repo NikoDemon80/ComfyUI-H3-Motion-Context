@@ -28,6 +28,7 @@ import time
 import uuid
 from datetime import datetime
 
+from . import nexus_ollama as ollama
 from . import nexus_online as online
 
 PRESETS_FILE = "presets.json"
@@ -53,6 +54,8 @@ LLM_DEFAULTS = {"own_server": False, "url": "", "own_model": "", "exe": "", "mod
                 "min_p": None, "presence_penalty": None,
                 "repeat_penalty": None, "flags": "", "own_unload": True,
                 "max_tokens": None,
+                # the user's own server is Ollama, picked by name (nexus_ollama.py)
+                "ollama": False,
                 # an online service (nexus_online.py), each with its own model
                 "online": False, "service": online.DEFAULT, "service_url": "",
                 "online_max_tokens": None,
@@ -259,12 +262,21 @@ def clean_llm(data):
     (nexus_llm.server_problem)."""
     data = data if isinstance(data, dict) else {}
     out = {"own_server": data.get("own_server") is True,
+           "ollama": data.get("ollama") is True,
            "online": data.get("online") is True,
            "service": online.clean_id(data.get("service"))}
     for k in LLM_TEXT:
         v = str(data.get(k) or "")
         v = "".join(c for c in v if c >= " " and c != "\x7f")
         out[k] = v.strip()[:LLM_TEXT_MAX]
+    if out["ollama"] and out["url"]:
+        # kept as the one address requests go to, so the panel shows it and
+        # the token is saved for that server. One that can't be used stays
+        # as typed, and is refused when it is about to be asked.
+        try:
+            out["url"] = ollama.address(out["url"])
+        except ValueError:
+            pass
     # kept, and shown, without the user's name (nexus_llm reads ~ back)
     home = os.path.expanduser("~")
     exe = out["exe"].strip('"')

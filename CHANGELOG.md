@@ -8,6 +8,20 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## Unreleased
+
+- **Ollama has its own choice.** Under Enhancer, and in the Story node's LLM
+  section, Ollama now sits next to My own server, so it is clear which one to
+  pick. Type where Ollama is the way you have it (`gpu-box`,
+  `192.168.1.20:11434`, an address ending in `/api/tags` or `/v1`, `::1`, or
+  `https://example.com/ollama` behind a proxy) and press Connect. Nexus shows
+  the address it uses, says which Ollama answered, and lists its models to
+  pick from, the loaded ones first. It says so when the server can't be
+  reached, isn't Ollama, wants a token, or no longer has the model you had
+  picked. A token, for an Ollama behind a proxy, is kept and sent like the
+  API key of your own server. A setup with Ollama under My own server keeps
+  working as it is.
+
 ## 1.4.0 - 2026-12-31
 
 Works with the same ComfyUI versions as 1.0.0.

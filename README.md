@@ -1459,9 +1459,28 @@ is, it needs two things:
 
 The model has to load again by itself with the next request.
 
-**Ollama** works the same way: type its address, such as
-`http://127.0.0.1:11434`, and the model's name as `ollama list` shows it.
-Ollama sets the context size itself, so give it 24576 or more for Story.
+**Ollama** has its own choice next to My own server. Pick Ollama, type
+where it is and press Connect. Nexus says which Ollama answered, at which
+address, and lists its models, so you pick one from the list. The ones
+Ollama has in memory come first.
+
+- The address can be typed the way you have it. A name or number alone
+  (`127.0.0.1`, `gpu-box`, `::1`) gets `http://` and Ollama's port 11434. A
+  port, a closing `/`, `/api`, `/api/tags` or `/v1` is fine, and so is the
+  line that sets `OLLAMA_HOST`. An address that starts with `http://` or
+  `https://` is taken as written, for an Ollama behind a proxy:
+  `https://example.com/ollama`. The address Nexus then uses is shown in the
+  box.
+- **Token** is for an Ollama behind a proxy that asks for one. It is sent
+  as a Bearer token with every request to that address, and kept like the
+  API key below.
+- If the model you had picked is no longer on the server, Connect says so.
+- Ollama sets the context size itself, so give it 24576 or more for Story
+  (`OLLAMA_CONTEXT_LENGTH`). On another computer it has to listen on the
+  network (`OLLAMA_HOST=0.0.0.0`).
+
+A setup that had Ollama's address under My own server keeps working as it
+is. Picking Ollama keeps the address, the key and the model.
 
 The address has to be plain: `http://` or `https://`, a name or number, a
 port and a path if your server has one. Nexus doesn't follow a server that
@@ -1472,7 +1491,7 @@ Three boxes under the address are for any server of your own:
 - **API key**, if the server asks for one. It is saved on this computer,
   only ever sent to that address, never shown again and never put in a
   workflow. Changing the address means typing the new server's key.
-- **Model name**, for Ollama and servers with several models. Type
+- **Model name**, for servers with several models. Type
   it the way the server names it. It writes, and describes pictures if it
   can see them. Left empty, the server uses the model it has loaded.
 - **Longest answer**, in tokens, the LLM's thinking included. Left on Auto
@@ -1871,6 +1890,7 @@ python tests/_nexus_lyrics_test.py   # Nexus: timing lyrics, .lrc files, and Sto
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
 python tests/_nexus_view_test.py     # Nexus: takes, players, movies
 python tests/_nexus_online_test.py   # Nexus: online services and Ollama, against a stand-in
+python tests/_nexus_ollama_test.py   # Nexus: the Ollama choice, its address, Connect and token
 python tests/_nexus_enhance_test.py  # Nexus: the enhancer, against a fake LLM server
 python tests/_nexus_story_test.py    # Nexus: Story on Nexus's own settings, takes included
 python tests/_story_engine_test.py   # Story: plan, dialogue, checks and a whole chain, against a stand-in LLM

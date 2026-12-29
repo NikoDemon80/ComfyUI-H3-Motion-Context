@@ -82,7 +82,8 @@ async function test(app, api) {
         if (i >= 0) queue.splice(i, 1);
       }
       data = { queue_pending: queue };
-    } else if (path.endsWith("/llm/models")) data = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
+    } else if (path.endsWith("/llm/models") && window.ollamaSays) data = window.ollamaSays;
+    else if (path.endsWith("/llm/models")) data = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
     else if (path.endsWith("/models")) data = { spec, plugins, refmods_ready: true, status: { loaded: true },
       loras: ["turbo.safetensors", "Style/Fine_Detail.safetensors", "Style/anime.safetensors"] };
     else if (url.pathname.endsWith("/patch_schema")) data = schemas[url.searchParams.get("node")] || { installed: false, params: [] };
@@ -456,6 +457,49 @@ async function test(app, api) {
   L = await llmNow();
   check(L.online === false && L.own_server === true && L.model_openrouter === "c/three" && L.online_max_tokens === 9000 && !L.max_tokens
     && b.field("[data-lf=url]").value === "http://box:8080", "and back to your own server as it was");
+  // Ollama: a choice of its own, with the address, key and model of your own server
+  b.change("[data-lf=own_model]", "qwen:q8");
+  b.field("[data-llmown='ollama']").click();
+  L = await llmNow();
+  check(L.own_server === true && L.ollama === true && L.online === false && L.url === "http://box:8080" && L.own_model === "qwen:q8",
+    "Ollama keeps your own server's address and model");
+  check([...b.root.querySelectorAll("[data-llmown].on")].map((x) => x.textContent.trim()).join() === "Ollama"
+    && b.field("[data-lf=own_model]").tagName === "SELECT" && b.field("[data-lf=own_model]").value === "qwen:q8"
+    && b.field("[data-svcmodels]").textContent === "Connect" && /Token/.test(b.field("[data-lkey]").closest(".nx-field").textContent)
+    && /For llama-server, LM Studio and other servers, pick My own server/.test(b.field("[data-lf=url]").closest(".nx-field").parentElement.textContent),
+    "it says Ollama, with Connect, a token and a list of models");
+  window.ollamaSays = { service: "ollama", url: "http://box:11434", version: "0.40.26",
+    models: [{ id: "qwen:q8", note: "loaded, 27B, Q8_0, 29 GB", loaded: true }, { id: "zeta:latest", note: "" }] };
+  const listAsks = () => calls.filter(([p]) => p.endsWith("/llm/models")).length, listAsksBefore = listAsks();
+  b.change("[data-lf=url]", "box/api/tags");
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  const pickable = () => [...b.field("[data-lf=own_model]").options].map((o) => o.textContent);
+  check(listAsks() === listAsksBefore + 1 && b.field("[data-lf=url]").value === "http://box:11434"
+    && b.field("[data-svcmsg]").textContent === "Connected to Ollama 0.40.26 at http://box:11434. It has 2 models.",
+    "a typed address connects by itself, and shows which Ollama and where");
+  check(pickable().join("|") === "Pick a model|qwen:q8 \u00b7 loaded, 27B, Q8_0, 29 GB|zeta:latest"
+    && b.field("[data-lf=own_model]").value === "qwen:q8" && !b.field("[data-svcgone]"), "its models fill the list, the saved one picked");
+  b.change("[data-lf=own_model]", "zeta:latest");
+  L = await llmNow();
+  check(L.own_model === "zeta:latest" && L.url === "http://box:11434" && L.ollama === true, "the picked model and the address are saved");
+  window.ollamaSays = { ...window.ollamaSays, models: [{ id: "qwen:q8", note: "" }] };
+  b.field("[data-svcmodels]").click();
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  check(/zeta:latest is no longer on this server/.test(b.field("[data-svcgone]")?.textContent || "")
+    && pickable().includes("zeta:latest (not on this server)") && b.field("[data-lf=own_model]").value === "zeta:latest",
+    "a saved model that is gone is said, and kept until another is picked");
+  b.change("[data-lkey]", "tok-secret");
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  check(calls.filter(([p]) => p.endsWith("/prefs")).some(([, d]) => d.llm?.api_key === "tok-secret")
+    && !JSON.stringify(b.state()).includes("tok-secret") && !b.root.outerHTML.includes("tok-secret"), "the token goes the way the key does");
+  window.ollamaSays = null;
+  b.field("[data-llmown='1']").click();
+  L = await llmNow();
+  check(L.own_server === true && L.ollama === false && b.field("[data-lf=own_model]").tagName === "INPUT"
+    && b.field("[data-lf=own_model]").value === "zeta:latest" && b.field("[data-lf=url]").value === "http://box:11434",
+    "My own server is still there, with the same address and model");
+  b.change("[data-lf=url]", "http://box:8080");
+  b.change("[data-lf=own_model]", "");
   // Thinking: off to start with, on both kinds of server
   const think = () => b.field('[data-lpt="thinking"]').getAttribute("aria-pressed");
   check(think() === "false", "Thinking starts off");

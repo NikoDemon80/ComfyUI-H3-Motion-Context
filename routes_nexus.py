@@ -872,6 +872,8 @@ def register_nexus_routes():
         # from the request
         cfg = llm.config(store.load_llm(user_dir()))
         try:
+            if cfg["ollama"]:
+                return web.json_response(await _off(llm.ollama_look, cfg))
             return web.json_response({"service": cfg["service"], "url": cfg["url"],
                                       "models": await _off(llm.service_models, cfg)})
         except RuntimeError as e:

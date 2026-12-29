@@ -48,6 +48,8 @@ async function test() {
       result = prefs;
     }
     else if (path.endsWith("/nexus/prefs")) result = prefs;
+    else if (path.endsWith("/nexus/llm/models") && prefs.llm.ollama) result = { service: "ollama", url: "http://box:11434", version: "0.40.26",
+      models: [{ id: "qwen:q8", note: "loaded, 27B", loaded: true }, { id: "zeta:latest", note: "" }] };
     else if (path.endsWith("/nexus/llm/models")) result = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
     else if (path.endsWith("/nexus/llm")) result = { models: ["qwen.gguf", "gemma.gguf"], mmproj: ["mmproj-qwen.gguf"], flags_ok: ["-fa", "-t"] };
     return { ok: true, json: async () => result };
@@ -419,6 +421,25 @@ async function test() {
     && L('[data-l="temperature"]'), "your own server has its own boxes");
   await setLlm('[data-l="url"]', " http://box:8080 ");
   check(llmSaves().at(-1).url === "http://box:8080", "its address is saved");
+  // Ollama: its own choice, with Connect and a list of models
+  L('[data-llmown="ollama"]').click(); await tick(50);
+  check(JSON.stringify(llmSaves().at(-1)) === '{"online":false,"own_server":true,"ollama":true}'
+    && L('[data-llmown="ollama"]').getAttribute("aria-pressed") === "true" && L('[data-l="url"]').value === "http://box:8080"
+    && L('[data-l="own_model"]').tagName === "SELECT" && L("[data-svcmodels]").textContent === "Connect" && L('[data-l="temperature"]'),
+    "Ollama keeps the address, and has Connect and a list");
+  L("[data-svcmodels]").click(); await tick(50);
+  check(/Connected to Ollama 0\.40\.26 at http:\/\/box:11434\. It has 2 models/.test(L("[data-svcmsg]").textContent), "Connect says which Ollama answered");
+  check(llmSaves().at(-1).url === "http://box:11434" && L('[data-l="url"]').value === "http://box:11434"
+    && L('[data-l="own_model"]').options.length === 3 && L('[data-l="own_model"]').options[1].textContent === "qwen:q8 \u00b7 loaded, 27B", "its models fill the list");
+  await setLlm('[data-l="own_model"]', "zeta:latest");
+  check(llmSaves().at(-1).own_model === "zeta:latest" && !L("[data-svcgone]"), "a model is picked from it");
+  prefs.llm.own_model = "old:one";
+  await setLlm('[data-l="max_tokens"]', "");
+  check(/old:one is no longer on this server/.test(L("[data-svcgone]")?.textContent || "") && L('[data-l="own_model"]').value === "old:one",
+    "a saved model that is gone is said");
+  L('[data-llmown="1"]').click(); await tick(50);
+  check(llmSaves().at(-1).ollama === false && L('[data-l="own_model"]').tagName === "INPUT" && L('[data-l="url"]').value === "http://box:11434",
+    "and My own server is as it was");
   L('[data-llmown="online"]').click(); await tick(50);
   check(JSON.stringify(llmSaves().at(-1)) === '{"online":true}' && prefs.llm.own_server === true, "online leaves your server's choice alone");
   check(L('[data-l="service"]').options.length === 5 && /sent to this service/.test(L("[data-svcmodels]").closest("[data-llm]").textContent)
