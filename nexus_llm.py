@@ -49,7 +49,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import nexus_ollama as ollama
+from . import nexus_local as local
 from . import nexus_online as online
 from .safe_paths import is_network, tidy
 
@@ -813,8 +813,9 @@ _AWAY = set()              # servers Nexus had unload, until their next request
 
 
 def _own_url(cfg):
-    """The server's address (server_address), or ValueError."""
-    return server_address(cfg["url"])
+    """The server's address, read the way its kind's is (nexus_local), or
+    ValueError."""
+    return local.address(cfg["url"], cfg.get("own_kind"))
 
 
 def unloads(cfg):
@@ -827,7 +828,7 @@ def unloads(cfg):
     with {"status": "unloaded"} or "not loaded", or error 409 while it is
     busy. "loaded" and "loading" in its /health say how it is now."""
     if not (cfg["own_server"] and cfg.get("url") and cfg.get("own_unload", True)) \
-            or cfg.get("ollama"):
+            or cfg.get("own_kind") == "ollama":
         return None
     try:
         status, body = _get(_own_url(cfg).rstrip("/") + "/health", timeout=1.5,
@@ -1214,9 +1215,9 @@ def config(setup):
         ctx = CTX_DEFAULT
     return {
         "own_server": own,
-        # the user's own server, picked as Ollama: its address is read the
-        # way Ollama's is, and its models can be listed
-        "ollama": own and not away and p.get("ollama") is True,
+        # which kind the user's own server is (nexus_local): its address is
+        # read the way that kind's is, and Connect lists its models
+        "own_kind": local.clean_kind(p.get("own_kind")) if own and not away else "",
         "service": sid if away else OWN if own else "",
         "url": url,
         "url_problem": problem,
@@ -1278,19 +1279,16 @@ def service_models(cfg):
     return online.models(cfg["service"], _service_url(dict(cfg, model="any")), cfg["api_key"])
 
 
-def _ollama_url(cfg):
-    """The address of the Ollama picked under Enhancer, or RuntimeError."""
+def local_look(cfg):
+    """What Connect shows for the server of the user's own: its address as
+    it is asked, what it is and its models."""
+    if not cfg["url"]:
+        raise RuntimeError("Type your server's address first.")
     try:
-        return ollama.address(cfg["url"])
+        url = _own_url(cfg)
     except ValueError as e:
         raise RuntimeError(str(e)) from None
-
-
-def ollama_look(cfg):
-    """What Connect shows for the Ollama picked under Enhancer: its
-    address as it is asked, its version and its models."""
-    url = _ollama_url(cfg)
-    return dict(ollama.look(url, cfg["api_key"]), service="ollama", url=url)
+    return dict(local.look(url, cfg["api_key"], cfg["own_kind"]), service=OWN, url=url)
 
 
 def server_url(cfg, for_caption=False, on_wait=None):
@@ -1302,12 +1300,9 @@ def server_url(cfg, for_caption=False, on_wait=None):
     not reload anything."""
     if _is_online(cfg.get("service")):
         return _service_url(cfg)
-    if cfg.get("ollama"):
-        url = _ollama_url(cfg)
-        if not cfg["model"]:
-            raise RuntimeError("Press Connect under Enhancer, Ollama, and pick a model.")
-        return url
     if cfg["own_server"]:
+        if cfg.get("own_kind") == "ollama" and cfg["url"] and not cfg["model"]:
+            raise RuntimeError("Press Connect under Enhancer, My own server, and pick a model.")
         if not cfg["url"]:
             raise RuntimeError("Type your server's address under Enhancer, "
                                "for example http://127.0.0.1:8080.")

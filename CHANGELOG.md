@@ -10,17 +10,21 @@ layout. Each entry below says which of the two it works with.
 
 ## Unreleased
 
-- **Ollama has its own choice.** Under Enhancer, and in the Story node's LLM
-  section, Ollama now sits next to My own server, so it is clear which one to
-  pick. Type where Ollama is the way you have it (`gpu-box`,
-  `192.168.1.20:11434`, an address ending in `/api/tags` or `/v1`, `::1`, or
-  `https://example.com/ollama` behind a proxy) and press Connect. Nexus shows
-  the address it uses, says which Ollama answered, and lists its models to
-  pick from, the loaded ones first. It says so when the server can't be
-  reached, isn't Ollama, wants a token, or no longer has the model you had
-  picked. A token, for an Ollama behind a proxy, is kept and sent like the
-  API key of your own server. A setup with Ollama under My own server keeps
-  working as it is.
+- **My own server lists the servers you can run.** Under Enhancer, and in
+  the Story node's LLM section, My own server now has a Server list, the
+  way Online service has: Basalt (fast), Ollama (slow), and Other for
+  llama-server, LM Studio, koboldcpp and the rest. Type where it is the way
+  you have it (`gpu-box`, `192.168.1.20:11434`, an address ending in
+  `/v1`, `/health` or `/api/tags`, `::1`, or `https://example.com/ollama`
+  behind a proxy); Basalt and Ollama get their own port when none is typed.
+  Connect shows the address Nexus uses, says what answered, and lists the
+  models to pick from, the loaded ones first. It says so when the server
+  can't be reached, isn't the kind picked, wants a token, no longer has the
+  model you had picked, or, for Basalt, was started without vision or with
+  too small a context for Story. A token, for a server behind a proxy, is
+  kept and sent like the API key. A setup from before keeps working as it
+  is, under Other. On a DGX Spark, Basalt wrote a 45-clip Story plan with
+  Qwen4 35B A3B at about 110 tokens/s, Ollama at about 52 to 56.
 
 ## 1.4.0 - 2026-12-31
 

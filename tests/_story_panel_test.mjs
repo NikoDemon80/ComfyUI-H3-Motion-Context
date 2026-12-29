@@ -48,8 +48,13 @@ async function test() {
       result = prefs;
     }
     else if (path.endsWith("/nexus/prefs")) result = prefs;
-    else if (path.endsWith("/nexus/llm/models") && prefs.llm.ollama) result = { service: "ollama", url: "http://box:11434", version: "0.40.26",
-      models: [{ id: "qwen:q8", note: "loaded, 27B", loaded: true }, { id: "zeta:latest", note: "" }] };
+    else if (path.endsWith("/nexus/llm/models") && prefs.llm.own_server && !prefs.llm.online) result = {
+      ollama: { service: "own", kind: "ollama", url: "http://box:11434", version: "0.40.26",
+        models: [{ id: "qwen:q8", note: "loaded, 27B", loaded: true }, { id: "zeta:latest", note: "" }] },
+      basalt: { service: "own", kind: "basalt", url: "http://box:8080", version: "0.12.0", context: 8192, images: false,
+        models: [{ id: "Qwen4-35B-A3B", note: "loaded, context 8192, text only", loaded: true }] },
+      other: { service: "own", kind: "other", url: "http://box:8080", version: "", models: [{ id: "served.gguf", note: "", loaded: false }] },
+    }[prefs.llm.own_kind || "other"];
     else if (path.endsWith("/nexus/llm/models")) result = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
     else if (path.endsWith("/nexus/llm")) result = { models: ["qwen.gguf", "gemma.gguf"], mmproj: ["mmproj-qwen.gguf"], flags_ok: ["-fa", "-t"] };
     return { ok: true, json: async () => result };
@@ -421,14 +426,20 @@ async function test() {
     && L('[data-l="temperature"]'), "your own server has its own boxes");
   await setLlm('[data-l="url"]', " http://box:8080 ");
   check(llmSaves().at(-1).url === "http://box:8080", "its address is saved");
-  // Ollama: its own choice, with Connect and a list of models
-  L('[data-llmown="ollama"]').click(); await tick(50);
-  check(JSON.stringify(llmSaves().at(-1)) === '{"online":false,"own_server":true,"ollama":true}'
-    && L('[data-llmown="ollama"]').getAttribute("aria-pressed") === "true" && L('[data-l="url"]').value === "http://box:8080"
-    && L('[data-l="own_model"]').tagName === "SELECT" && L("[data-svcmodels]").textContent === "Connect" && L('[data-l="temperature"]'),
-    "Ollama keeps the address, and has Connect and a list");
-  L("[data-svcmodels]").click(); await tick(50);
-  check(/Connected to Ollama 0\.40\.26 at http:\/\/box:11434\. It has 2 models/.test(L("[data-svcmsg]").textContent), "Connect says which Ollama answered");
+  // which server: Other to start with, listed the way the online services are
+  const kinds = () => [...L('[data-l="own_kind"]').options].map((o) => o.textContent).join("|");
+  check(L('[data-l="own_kind"]').value === "other" && kinds() === "Basalt (fast)|Ollama (slow)|Other: llama-server, LM Studio, koboldcpp"
+    && L('[data-l="own_model"]').tagName === "INPUT" && L("[data-svcmodels]").textContent === "Connect" && L('[data-l="own_unload"]'),
+    "My own server lists the servers it knows, Other picked, with Connect");
+  check(/Connected to your server at http:\/\/box:8080\. It lists 1 model\./.test(L("[data-svcmsg]")?.textContent || "")
+    && L('[data-l="url"]').value === "http://box:8080", "a typed address connects by itself; Other's address stays as typed");
+  // Ollama: Connect and a list of models
+  await setLlm('[data-l="own_kind"]', "ollama");
+  check(llmSaves().some((x) => x.own_kind === "ollama") && L('[data-l="own_kind"]').value === "ollama"
+    && L('[data-l="own_model"]').tagName === "SELECT" && !L('[data-l="own_unload"]') && /Token/.test(L("[data-lkey]").closest("label").textContent)
+    && /half Basalt's speed/.test(L("[data-llm]")?.textContent || root.querySelector("[data-llm]").textContent) && L('[data-l="temperature"]'),
+    "Ollama has a token, a list, and says what it is");
+  check(/Connected to Ollama 0\.40\.26 at http:\/\/box:11434\. It has 2 models/.test(L("[data-svcmsg]").textContent), "picking it connects, and says which Ollama answered");
   check(llmSaves().at(-1).url === "http://box:11434" && L('[data-l="url"]').value === "http://box:11434"
     && L('[data-l="own_model"]').options.length === 3 && L('[data-l="own_model"]').options[1].textContent === "qwen:q8 \u00b7 loaded, 27B", "its models fill the list");
   await setLlm('[data-l="own_model"]', "zeta:latest");
@@ -437,9 +448,15 @@ async function test() {
   await setLlm('[data-l="max_tokens"]', "");
   check(/old:one is no longer on this server/.test(L("[data-svcgone]")?.textContent || "") && L('[data-l="own_model"]').value === "old:one",
     "a saved model that is gone is said");
-  L('[data-llmown="1"]').click(); await tick(50);
-  check(llmSaves().at(-1).ollama === false && L('[data-l="own_model"]').tagName === "INPUT" && L('[data-l="url"]').value === "http://box:11434",
-    "and My own server is as it was");
+  // Basalt: Connect says when it was started without what Story needs
+  await setLlm('[data-l="own_kind"]', "basalt");
+  const said = L("[data-svcmsg]")?.textContent || "";
+  check(/Connected to Basalt 0\.12\.0 at http:\/\/box:8080\. It has 1 model\./.test(said) && /--max-context 32768/.test(said)
+    && /--vision dynamic/.test(said) && L('[data-l="own_unload"]') && /Blackwell/.test(root.querySelector("[data-llm]").textContent),
+    "Basalt connects, says it is too small and blind for Story, and can be unloaded");
+  await setLlm('[data-l="own_kind"]', "other");
+  check(llmSaves().at(-1).own_kind === "other" && L('[data-l="own_model"]').tagName === "INPUT" && L('[data-l="own_unload"]'),
+    "and back to Other");
   L('[data-llmown="online"]').click(); await tick(50);
   check(JSON.stringify(llmSaves().at(-1)) === '{"online":true}' && prefs.llm.own_server === true, "online leaves your server's choice alone");
   check(L('[data-l="service"]').options.length === 5 && /sent to this service/.test(L("[data-svcmodels]").closest("[data-llm]").textContent)

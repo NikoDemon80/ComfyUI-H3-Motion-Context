@@ -1435,20 +1435,54 @@ the prompts well and follows the whole process closely. It also suits cards
 with little memory. The A3B in its name means only about 3 of its 35
 billion parameters work on each word, so most of the model can sit in
 system RAM and it still writes at a usable speed. Qwen3.6 35B A3B works the
-same way and handles the job too.
+same way and handles the job too. Those two are about the smallest that
+do: smaller models lose Story's format and structure whatever context they
+get.
 
-Running **Basalt** instead of llama.cpp? In Nexus's Enhancer section, or the
-Story node's LLM section, pick My own server and type its address, such as `http://127.0.0.1:8080`. Start it
-with `--vision dynamic` and a context of 24576 or more. Nexus tells it to
-unload its model before every render, and it loads again when it's next
-needed. When it has too little memory left to read a picture, Nexus and Story
-unload it, clear ComfyUI's models off the card and try once more. Switch **Unload
-the server before renders** off, under the address, if it runs on another card
-or computer. Any other server of your own works too, but keeps its memory
-during renders, unless it says it can unload.
+**My own server** is any LLM server you run yourself. Pick which one under
+Server, type where it is and press Connect. Nexus says what answered, at
+which address, and lists its models, so you pick one from the list. The
+ones in memory come first.
 
-**Making a server, or a proxy for one?** To be unloaded before renders, as Basalt
-is, it needs two things:
+| Server | Runs on | Story plan, Qwen4 35B A3B on a DGX Spark |
+|---|---|---|
+| **Basalt (fast)** | NVIDIA Blackwell only: RTX 50 series, RTX PRO, DGX Spark | about 110 tokens/s, 24–42 s |
+| **Ollama (slow)** | most cards | about 52–56 tokens/s, 47–62 s |
+| **Other**: llama-server, LM Studio, koboldcpp, vLLM... | depends on the server | |
+
+The Story plan figures are three runs each of a 45-clip plan, thinking off:
+Basalt with its NVFP4 pack, Ollama with the Q8_0 and the Q4_K_M GGUF of the
+same model (Q4 was no faster than Q8 there).
+
+- **Basalt** ([github.com/jesdga95/basalt](https://github.com/jesdga95/basalt)):
+  start it with `--vision dynamic` and a context of 24576 or more
+  (`--max-context 32768`). Connect says so if it was started without them.
+  Nexus tells it to unload its model before every render, and it loads
+  again when it's next needed. When it has too little memory left to read a
+  picture, Nexus and Story unload it, clear ComfyUI's models off the card and
+  try once more. Switch **Unload the server before renders** off, under the
+  address, if it runs on another card or computer. A name or number alone
+  gets its port 8080.
+- **Ollama**: a name or number alone gets its port 11434. Ollama sets the
+  context size itself, so give it 24576 or more for Story
+  (`OLLAMA_CONTEXT_LENGTH`). On another computer it has to listen on the
+  network (`OLLAMA_HOST=0.0.0.0`). Nexus can't unload it, so on this
+  computer it keeps its memory during renders.
+- **Other** keeps its memory during renders too, unless it says it can
+  unload (below); the same switch turns that off. Type its address as it
+  gives it, such as `http://127.0.0.1:8080`. Connect lists its models if it
+  lists them the OpenAI way. Leave the model empty if it has one loaded.
+
+For Basalt and Ollama the address can be typed the way you have it: a name
+or number (`127.0.0.1`, `gpu-box`, `::1`), with a port, a closing `/`,
+`/v1`, `/health`, `/api/tags`, or the line that sets `OLLAMA_HOST`. One that
+starts with `http://` or `https://` is taken as written, for a server
+behind a proxy: `https://example.com/ollama`. The address Nexus then uses is
+shown in the box. If the model you had picked is no longer on the server,
+Connect says so.
+
+**Making a server, or a proxy for one?** Pick it as Other. To be unloaded before
+renders, as Basalt is, it needs two things:
 
 - `GET /health` answers with `{"unload": true, "loaded": true}`. `loaded` is
   whether the model is in memory now.
@@ -1459,40 +1493,17 @@ is, it needs two things:
 
 The model has to load again by itself with the next request.
 
-**Ollama** has its own choice next to My own server. Pick Ollama, type
-where it is and press Connect. Nexus says which Ollama answered, at which
-address, and lists its models, so you pick one from the list. The ones
-Ollama has in memory come first.
-
-- The address can be typed the way you have it. A name or number alone
-  (`127.0.0.1`, `gpu-box`, `::1`) gets `http://` and Ollama's port 11434. A
-  port, a closing `/`, `/api`, `/api/tags` or `/v1` is fine, and so is the
-  line that sets `OLLAMA_HOST`. An address that starts with `http://` or
-  `https://` is taken as written, for an Ollama behind a proxy:
-  `https://example.com/ollama`. The address Nexus then uses is shown in the
-  box.
-- **Token** is for an Ollama behind a proxy that asks for one. It is sent
-  as a Bearer token with every request to that address, and kept like the
-  API key below.
-- If the model you had picked is no longer on the server, Connect says so.
-- Ollama sets the context size itself, so give it 24576 or more for Story
-  (`OLLAMA_CONTEXT_LENGTH`). On another computer it has to listen on the
-  network (`OLLAMA_HOST=0.0.0.0`).
-
-A setup that had Ollama's address under My own server keeps working as it
-is. Picking Ollama keeps the address, the key and the model.
-
 The address has to be plain: `http://` or `https://`, a name or number, a
 port and a path if your server has one. Nexus doesn't follow a server that
 sends it on to another address, so type the final one.
 
 Three boxes under the address are for any server of your own:
 
-- **API key**, if the server asks for one. It is saved on this computer,
+- **API key** (Ollama's **Token**), if the server, or a proxy in front of it, asks for one. It is saved on this computer,
   only ever sent to that address, never shown again and never put in a
   workflow. Changing the address means typing the new server's key.
-- **Model name**, for servers with several models. Type
-  it the way the server names it. It writes, and describes pictures if it
+- **Model**, picked from the list Connect fills. For Other, type it
+  the way the server names it, or leave it empty. It writes, and describes pictures if it
   can see them. Left empty, the server uses the model it has loaded.
 - **Longest answer**, in tokens, the LLM's thinking included. Left on Auto
   it is 3072 for Enhance, 400 for Describe and 4096 for Story, with 12288
@@ -1890,7 +1901,7 @@ python tests/_nexus_lyrics_test.py   # Nexus: timing lyrics, .lrc files, and Sto
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
 python tests/_nexus_view_test.py     # Nexus: takes, players, movies
 python tests/_nexus_online_test.py   # Nexus: online services and Ollama, against a stand-in
-python tests/_nexus_ollama_test.py   # Nexus: the Ollama choice, its address, Connect and token
+python tests/_nexus_local_test.py    # Nexus: Basalt, Ollama and other servers: address, Connect and token
 python tests/_nexus_enhance_test.py  # Nexus: the enhancer, against a fake LLM server
 python tests/_nexus_story_test.py    # Nexus: Story on Nexus's own settings, takes included
 python tests/_story_engine_test.py   # Story: plan, dialogue, checks and a whole chain, against a stand-in LLM
