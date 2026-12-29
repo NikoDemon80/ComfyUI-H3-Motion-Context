@@ -1,0 +1,159 @@
+"""Upload a clip to the scene bar (nexus_import): what a file becomes, the
+part that is picked, the crop to the clip's size, and the frames Describe
+sees. Real small videos made with PyAV; no ComfyUI, no models.
+Run: python tests/_nexus_import_test.py"""
+
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _nexus_view_test import FAILS, check, install, tone, RATE  # noqa: E402
+
+FPS = 24
+
+
+def make(vo, path, seconds, w=320, h=180, sound=True):
+    """Each frame's middle is grey (i * 5) % 250; the left and right
+    eighths are red and blue, so a crop from the middle shows neither."""
+    import numpy as np
+    frames = int(round(seconds * FPS))
+
+    def pics():
+        for i in range(frames):
+            f = np.full((h, w, 3), (i * 5) % 250, np.uint8)
+            f[:, : w // 8] = (255, 0, 0)
+            f[:, w - w // 8:] = (0, 0, 255)
+            yield f
+    n = int(round(seconds * RATE))
+    vo.write_video(pics, tone(0, n) if sound else None, RATE, path,
+                   gpu=False, keyframes=(0,))
+
+
+def make_rate(path, fps, seconds, w=128, h=72):
+    """A video at another frame rate: frame i's grey is (i * 10) % 250."""
+    import av
+    import numpy as np
+    from fractions import Fraction
+    with av.open(path, "w") as c:
+        st = c.add_stream("libx264", rate=Fraction(fps).limit_denominator(1001))
+        st.width, st.height, st.pix_fmt = w, h, "yuv444p"
+        st.options = {"qp": "0"}
+        for i in range(int(round(seconds * fps))):
+            f = av.VideoFrame.from_ndarray(
+                np.full((h, w, 3), (i * 10) % 250, np.uint8), format="rgb24")
+            for pkt in st.encode(f):
+                c.mux(pkt)
+        for pkt in st.encode():
+            c.mux(pkt)
+
+
+def blend_run(items):
+    """Stands in for RIFE: the average of each pair, the last frame twice."""
+    import numpy as np
+    items = list(items)
+    for k, f in enumerate(items):
+        yield f
+        nxt = items[k + 1] if k + 1 < len(items) else f
+        yield ((f.astype(np.uint16) + nxt) // 2).astype(np.uint8)
+
+
+def main():
+    out, inp = tempfile.mkdtemp(), tempfile.mkdtemp()
+    try:
+        view, vo = install(out, inp)
+        import nxview_pkg.nexus_import as imp
+        long_, short, tiny, held = (os.path.join(inp, n) for n in
+                                    ("long.mp4", "short.mp4", "tiny.mp4", "held.mp4"))
+        make(vo, long_, 10.0)
+        make(vo, short, 3.0)
+        make(vo, tiny, 0.5)
+        make(vo, held, 1.3)
+
+        # lengths: 17k+5, down for a short file
+        check("snap down keeps a 17k+5 length", imp.snap_down(124) == 124
+              and imp.snap_down(123) == 107 and imp.snap_down(21) == 0)
+        check("steps match the node's", imp._steps(22) == 7 and imp._steps(124) == 37
+              and imp._steps(6) is None)
+
+        p = imp.plan(long_, 124, 22)
+        check("a longer file keeps the clip length and says there is more",
+              p["length"] == 124 and p["longer"] and not p["shorter"]
+              and abs(p["have_seconds"] - 10.0) < 0.1, str(p))
+        p2 = imp.plan(short, 124, 22)
+        check("a shorter file becomes a shorter clip, still 17k+5, with its spare second to pick from",
+              p2["length"] == 56 and p2["shorter"] and p2["longer"], str(p2))
+        try:
+            imp.plan(tiny, 124)
+            check("a file under one cycle is refused", False)
+        except ValueError as e:
+            check("a file under one cycle is refused", "at least 22 frames" in str(e), str(e))
+        try:
+            imp.plan(held, 124, 22)
+            check("a clip too short to be held is refused", False)
+        except ValueError as e:
+            check("a clip too short to be held is refused", "has to be longer" in str(e), str(e))
+        check("without a hold the same file is fine", imp.plan(held, 124, 0)["length"] == 22)
+
+        check("the start stays inside the file",
+              imp.clamp_start(-3, p) == 0 and imp.clamp_start(99, p) == round(p["have_seconds"] - p["seconds"], 4)
+              and imp.clamp_start("x", p) == 0 and imp.clamp_start(float("nan"), p) == 0)
+        check("cover size covers and keeps the shape",
+              imp.cover_size(320, 180, 96, 96) == (172, 96)
+              and imp.cover_size(1920, 1080, 864, 480) == (864, 486))
+
+        got = imp.frames(long_, 1.0, 10, 96, 96)
+        mid = [int(got[i, 48, 48].mean()) for i in range(10)]
+        want = [((24 + i) * 5) % 250 for i in range(10)]
+        check("the picked part starts at the picked second",
+              all(abs(a - b) <= 6 for a, b in zip(mid, want)), "%s vs %s" % (mid, want))
+        check("scaled to the clip's size", got.shape == (10, 96, 96, 3))
+        edge = got[:, :, :2].astype(int)
+        check("cropped from the middle: no red or blue edge",
+              int(abs(edge[..., 0] - edge[..., 2]).max()) < 30)
+        whole = imp.frames(short, 0.0, 56, 64, 48)
+        check("a short file gives all the frames its clip needs", whole.shape[0] == 56)
+
+        # frame rate: VHS-style decimation above 24, in-betweens below
+        fast, slow = os.path.join(inp, "fast.mp4"), os.path.join(inp, "slow.mp4")
+        make_rate(fast, 48, 3.0)
+        make_rate(slow, 12, 3.0)
+        check("the plan says how the rate changes",
+              imp.plan(fast, 22)["rate"] == "decimate" and imp.plan(slow, 22)["rate"] == "interpolate"
+              and imp.plan(long_, 22)["rate"] == "same" and imp.rate_change(23.976) == "same")
+        f48 = imp.frames(fast, 1.0, 22, 64, 64, 48)
+        g = [int(f48[i, 32, 32].mean()) for i in range(22)]
+        want = [((48 + 2 * i) * 10) % 250 for i in range(22)]
+        check("48 fps: every other frame, by time stamp",
+              all(abs(a - b) <= 6 for a, b in zip(g, want)), "%s vs %s" % (g, want))
+        f12 = imp.frames(slow, 1.0, 22, 64, 64, 12, blend_run)
+        g = [int(f12[i, 32, 32].mean()) for i in range(22)]
+        want = [((12 + i // 2) * 10 + (5 if i % 2 else 0)) % 250 for i in range(22)]
+        check("12 fps: an in-between frame drawn for every other slot",
+              all(abs(a - b) <= 6 for a, b in zip(g, want)), "%s vs %s" % (g, want))
+        rep = imp.frames(slow, 1.0, 22, 64, 64, 12)
+        g = [int(rep[i, 32, 32].mean()) for i in range(22)]
+        want = [((12 + i // 2) * 10) % 250 for i in range(22)]
+        check("12 fps without a model: frames repeat",
+              all(abs(a - b) <= 6 for a, b in zip(g, want)), "%s vs %s" % (g, want))
+
+        pics = imp.strip_png(long_, 2.0, 124 / 24)
+        check("Describe sees three frames", len(pics) == 3
+              and all(x[:8] == b"\x89PNG\r\n\x1a\n" for x in pics))
+        wave, rate = imp.sound(long_, 0, 5)
+        check("the sound is read, stereo", rate == RATE and wave.shape[0] == 2
+              and wave.shape[1] > 9 * RATE, str(wave.shape))
+        silent = os.path.join(inp, "silent.mp4")
+        make(vo, silent, 2.0, sound=False)
+        w2, r2 = imp.sound(silent, 0, 1)
+        check("no sound: silence", w2.shape[0] == 2 and not w2.any())
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+        shutil.rmtree(inp, ignore_errors=True)
+    print("%d failed" % len(FAILS) if FAILS else "all passed")
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == "__main__":
+    main()

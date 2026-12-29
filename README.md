@@ -208,6 +208,28 @@ Ctrl K searches settings and help together.
   window, which leaves full screen. Dropping and pasting work too.
 - **Takes:** every run of a clip is kept. Switch between them at any time;
   each keeps its own upscale.
+- **Upload a clip:** a video of your own can be the clip being made, and the
+  next clip continues from it as from one Nexus made. Press **+** in the
+  scene bar, then **Upload a clip...**, or drop a video file on the scene
+  bar. It is scaled to fill the clip's width and height and cropped from
+  the middle. A faster video is brought to 24 fps by dropping frames by
+  time, as Load Video (VHS) does at a forced rate; a slower one gets
+  in-between frames drawn first, with the frame interpolation model Upscale
+  uses for 48 fps (without one, its frames repeat).
+  - Longer than the clip length: drag the highlighted part over the video
+    to pick which seconds become the clip. It loops while you pick.
+  - Shorter: the clip is made shorter, to the longest clip length that fits
+    (17k+5 frames). A video too short to be held by the next clip is
+    refused and says how long it needs to be.
+  - **Describe** asks the enhancer's LLM about the picked part, from its
+    first, middle and last frames. What is in the box becomes the clip's
+    prompt: Story and the enhancer read it to know what happened.
+  - **Add as clip N** queues it like a run. The video and audio VAEs encode
+    it into the chain's latent for that clip, and the text encoder captures
+    the description as its conditioning, so Upscale refine works on it like
+    on any clip. A take is kept and the clip plays in the scene bar. Nothing
+    is sampled, so it takes seconds once the models are loaded.
+    Without sound the clip gets silence.
 - **Audio track:** one song, voice or other sound under the whole chain.
   Pick where clip 1 starts and every later clip finds its own part, held
   frames and Geiru drop included. Finished clips and movies carry the
@@ -1870,6 +1892,7 @@ python tests/_nexus_voices_test.py   # Nexus: saved voices, their numbers and ho
 python tests/_nexus_lyrics_test.py   # Nexus: timing lyrics, .lrc files, and Story's use of word times
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
 python tests/_nexus_view_test.py     # Nexus: takes, players, movies
+python tests/_nexus_import_test.py   # Nexus: upload a clip to the scene bar
 python tests/_nexus_online_test.py   # Nexus: online services and Ollama, against a stand-in
 python tests/_nexus_enhance_test.py  # Nexus: the enhancer, against a fake LLM server
 python tests/_nexus_story_test.py    # Nexus: Story on Nexus's own settings, takes included
@@ -1879,6 +1902,7 @@ node tests/_chain_controls_test.mjs  # the Chain node's buttons
 node tests/_chain_upscale_panel_test.mjs <chrome>   # the Chain Upscale panel
 node tests/_nexus_panel_test.mjs <chrome>           # the Nexus panel
 node tests/_player_rest_test.mjs <chrome>           # both players resting while ComfyUI works
+node tests/_clip_editor_test.mjs <chrome>           # Upload a clip: picking the part that becomes the clip
 node tests/_nexus_song_panel_test.mjs <chrome>      # the Nexus audio track strip
 node tests/_story_panel_test.mjs <chrome>           # the Story panel
 python tests/seam_probe.py A.flac B_untrimmed.flac    # is the join real continuation?
@@ -2039,6 +2063,7 @@ Open an issue.
 | `nexus_story.py` | Story inside Nexus: what Story reads from Nexus's panel instead of a workflow, and following takes. |
 | `nexus_plugins.py` | Finds and runs Nexus plugins. |
 | `nexus_presets.py`, `nexus_view.py`, `nexus_bridge.py`, `routes_nexus.py` | Presets, takes and players, calling other nodes by name, and the panel's routes. |
+| `nexus_import.py` | Upload a clip to the scene bar: what a video becomes at the clip's length and size, and encoding it as a clip of the chain. |
 | `web/h3_run_watch.js` | Tells the players in Nexus and Chain Upscale when ComfyUI is working, so they show a still picture instead of an open video. |
 | `web/h3_nexus.js`, `web/h3_nexus_viewer.js`, `web/h3_nexus_help.js`, `web/fonts/` | The Nexus panel, its players, its help and its fonts. |
 | `story_node.py`, `story_engine.py`, `story_sources.py`, `prompts/story/` | H3 Motion Context Story: the node and its routes, how a clip is written, what it reads from the workflow, and its system prompts. |

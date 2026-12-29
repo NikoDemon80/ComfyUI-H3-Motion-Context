@@ -399,6 +399,8 @@ def register_nexus_routes():
     from .nexus_bridge import has_node
     from .nexus_models import CACHE, offered
     from . import nexus_refs as refs
+    from . import nexus_import
+    from .nexus_pipeline import settings as pipeline_settings
 
     routes = server.routes
 
@@ -1003,6 +1005,48 @@ def register_nexus_routes():
         mods = data.get("refmods") if isinstance(data.get("refmods"), list) else []
         return await _llm_job("Writing the prompt", lambda watch: dict(
             enh.enhance(st, user_dir(), mods, watch=watch), running=llm.running_shown()))
+
+    # Upload a clip to the scene bar (nexus_import). The file is uploaded
+    # to the input folder first, with ComfyUI's own /upload/image.
+    @routes.post(PREFIX + "/import/plan")
+    @require_same_origin
+    async def _import_plan(request):
+        data = await _body(request)
+        if data is None:
+            return _bad("Bad request body.")
+        path = refs.input_path(data.get("name"))
+        if not path:
+            return _bad("That file is not in the input folder.", 404)
+        st = data.get("state") if isinstance(data.get("state"), dict) else {}
+        s = pipeline_settings(st)
+        # the next clip holds this one's last frames: it has to be long
+        # enough to be held
+        return await _guard(lambda: dict(
+            nexus_import.plan(path, s["frames"], s["hold"]),
+            width_to=s["width"], height_to=s["height"], clip=s["clip"],
+            chain=s["chain"]))
+
+    @routes.post(PREFIX + "/import/describe")
+    @require_same_origin
+    async def _import_describe(request):
+        data = await _body(request)
+        if data is None:
+            return _bad("Bad request body.")
+        path = refs.input_path(data.get("name"))
+        if not path:
+            return _bad("That file is not in the input folder.", 404)
+        st = data.get("state") if isinstance(data.get("state"), dict) else {}
+        try:
+            p = nexus_import.plan(path, pipeline_settings(st)["frames"])
+        except ValueError as e:
+            return _bad(str(e))
+        start = nexus_import.clamp_start(data.get("start"), p)
+        return await _llm_job(
+            "Describing %s" % os.path.basename(path),
+            lambda watch: {"text": enh.describe_clip(
+                nexus_import.strip_png(path, start, p["seconds"]), st,
+                user_dir(), watch=watch), "running": llm.running_shown()},
+            pictures=True)
 
     @routes.post(PREFIX + "/caption")
     @require_same_origin

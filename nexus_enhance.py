@@ -402,6 +402,31 @@ def caption_message(role):
     return (lead + " " if lead else "") + "Describe this picture."
 
 
+# Describe for an uploaded clip (nexus_import): three frames of the part
+# that becomes the clip, so the description says how it moves and ends.
+CLIP_MESSAGE = ("These three pictures are the first, middle and last frames "
+                "of one video clip, in that order. Describe the clip as one "
+                "shot: who and what is in it, where, what happens from the "
+                "first frame to the last, and how it ends. Write it as a "
+                "prompt for this shot.")
+
+
+def describe_clip(pictures, st, user_root, watch=None):
+    """A prompt-style description of an uploaded clip from its frames
+    (PNG bytes, first, middle, last)."""
+    names = st.get("sys_prompts") if isinstance(st.get("sys_prompts"), dict) else {}
+    system = read_prompt(user_root, "caption", names.get("caption") or BUILT_IN)
+    cfg = llm_config(user_root)
+    watch = watch or llm.Watch("Describing")
+    url = llm.server_url(cfg, for_caption=True, on_wait=watch.check)
+    model = (cfg["caption_model"] or cfg["model"]) if cfg["own_server"] else ""
+    return llm.chat(url, system, CLIP_MESSAGE, images=list(pictures),
+                    max_tokens=llm.answer_room(cfg, CAPTION_TOKENS * 2, False),
+                    temperature=0.2, model=model, api_key=cfg["api_key"],
+                    service=cfg["service"], cancelled=watch.gone.is_set,
+                    tell=watch.hear)
+
+
 def caption(path, st, user_root, on_wait=None, role=None, watch=None):
     """Describe one picture or the first frame of one video. role: first,
     last, appearance, scene, reference or video (see CAPTION_ROLES)."""
