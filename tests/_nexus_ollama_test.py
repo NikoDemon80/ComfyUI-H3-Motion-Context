@@ -198,9 +198,9 @@ def problems(base):
     an_ollama()
     said = raises(ollama.look, "http://127.0.0.1:9")
     check("nothing there", "Could not reach Ollama at http://127.0.0.1:9" in said
-          and "Is Ollama running" in said, said)
+          and "Start Ollama" in said and said.endswith("0.0.0.0)."), said)
     said = raises(ollama.look, base.replace("http://", "https://"))
-    check("http typed as https", "Could not reach Ollama" in said and "Try http://" in said, said)
+    check("http typed as https", "Could not reach Ollama" in said and "only http." in said, said)
     check("a name nobody has", "no computer goes by that name" in raises(ollama.look, "http://no-such-box.invalid:11434"))
     check("a certificate this computer doesn't trust", "certificate isn't trusted" in ollama._why(
         urllib.error.URLError(ssl.SSLCertVerificationError(1, "self-signed certificate"))))

@@ -67,16 +67,16 @@ def _why(e):
     if isinstance(why, ssl.SSLCertVerificationError):
         return "its certificate isn't trusted by this computer"
     if isinstance(why, ssl.SSLError):
-        return "it doesn't speak https there. Try http://"
+        return "the server there doesn't use https, only http"
     if isinstance(why, ConnectionRefusedError):
-        return ("nothing is listening there. Is Ollama running, and for another "
-                "computer started with OLLAMA_HOST=0.0.0.0?")
+        return ("nothing is listening there. Start Ollama, and for another computer "
+                "have it listen on the network (OLLAMA_HOST=0.0.0.0)")
     if isinstance(why, socket.gaierror):
         return "no computer goes by that name here"
     if isinstance(why, TimeoutError) or "timed out" in str(why):
         return "no answer in time"
     if isinstance(why, http.client.HTTPException):
-        return "what answers there doesn't speak http. For https, type https://"
+        return "what answers there doesn't speak http. It may want https"
     return str(why) or why.__class__.__name__
 
 
