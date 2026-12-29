@@ -383,7 +383,7 @@ export const HELP = [
       "The first press takes longer because the model has to load. Nexus unloads it before every render, so it never takes memory away from your video.",
       { h: "Use a server you already run" },
       "Pick **My own server**, then the kind of server under **Server**: Basalt (fast), Ollama (slow), or Other for llama-server, LM Studio, koboldcpp and the rest. Type where it is and press **Connect**. It shows the address it uses, says what answered, and lists the models to pick from.",
-      "Basalt runs on NVIDIA Blackwell cards only (RTX 50, RTX PRO, DGX Spark). It writes about twice as fast as Ollama.",
+      "Basalt runs on NVIDIA Blackwell cards (RTX 50, RTX PRO, DGX Spark), and its Basalt-Ada and Basalt-Ampere forks on the RTX 40 and RTX 30 series. It writes about twice as fast as Ollama.",
       { warn: "Nexus can have Basalt unload before a render, and any other server that says it can. Most can't, like Ollama and LM Studio. On a small card, unload those yourself." },
       { h: "Use an online service" },
       "Pick **Online service** for OpenRouter, ChatGPT, Gemini or Claude. You need an API key from that company, and a ChatGPT or Claude subscription isn't one. Your prompts and reference pictures get sent to them, and most of them charge for it.",

@@ -24,7 +24,9 @@ layout. Each entry below says which of the two it works with.
   too small a context for Story. A token, for a server behind a proxy, is
   kept and sent like the API key. A setup from before keeps working as it
   is, under Other. On a DGX Spark, Basalt wrote a 45-clip Story plan with
-  Qwen4 35B A3B at about 110 tokens/s, Ollama at about 52 to 56.
+  Qwen4 35B A3B at about 110 tokens/s, Ollama at about 52 to 56. Basalt
+  itself runs on Blackwell cards; its Basalt-Ada and Basalt-Ampere forks
+  bring it to the RTX 40 and RTX 30 series.
 
 ## 1.4.0 - 2026-12-31
 

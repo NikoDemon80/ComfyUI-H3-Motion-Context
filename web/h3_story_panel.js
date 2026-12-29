@@ -117,7 +117,7 @@ export const serviceOf = (C) => Object.hasOwn(SERVICES, C.service || "") ? C.ser
 // services are. Speeds are Qwen4 35B A3B writing a Story plan on a DGX Spark.
 export const LOCAL_KINDS = {
   basalt: { name: "Basalt (fast)", key: "API key", where: "127.0.0.1:8080",
-    note: "Runs on NVIDIA Blackwell cards only: the RTX 50 series, RTX PRO and the DGX Spark. About twice as fast as Ollama with the same model. Nexus unloads it before every render. Start it with --vision dynamic and, for Story, --max-context 24576 or more." },
+    note: "Basalt runs on NVIDIA Blackwell cards: the RTX 50 series, RTX PRO and the DGX Spark. For the RTX 40 series use the Basalt-Ada fork, for the RTX 30 series Basalt-Ampere. About twice as fast as Ollama with the same model, and more on cards with little memory. Nexus unloads it before every render. Start it with --vision dynamic and, for Story, --max-context 24576 or more." },
   ollama: { name: "Ollama (slow)", key: "Token", where: "127.0.0.1:11434",
     note: "Runs on most cards, at about half Basalt's speed. Ollama sets the context size itself, so give it 24576 or more for Story (OLLAMA_CONTEXT_LENGTH). Nexus can't unload it, so on this computer it keeps its memory during renders." },
   other: { name: "Other: llama-server, LM Studio, koboldcpp", key: "API key", where: "http://127.0.0.1:8080",

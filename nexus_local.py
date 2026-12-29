@@ -9,9 +9,10 @@ the kind adds is that nobody has to know its details:
   - Connect asks the server what it is and which models it has (look), so a
     model is picked from a list and not typed.
 
-Basalt (github.com/jesdga95/basalt) runs on NVIDIA Blackwell cards only:
-the RTX 50 series, RTX PRO and the DGX Spark. Nexus unloads it before a
-render (nexus_llm.free_own_server).
+Basalt (github.com/jesdga95/basalt) runs on NVIDIA Blackwell cards: the
+RTX 50 series, RTX PRO and the DGX Spark; its community forks Basalt-Ada and
+Basalt-Ampere on the RTX 40 and RTX 30 series. They answer the same way.
+Nexus unloads it before a render (nexus_llm.free_own_server).
 
 The token, for a server behind a proxy that asks for one, is the API key of
 the user's own server: kept and sent the same way (nexus_presets.py).

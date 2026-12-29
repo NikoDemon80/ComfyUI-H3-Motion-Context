@@ -1446,13 +1446,14 @@ ones in memory come first.
 
 | Server | Runs on | Story plan, Qwen4 35B A3B on a DGX Spark |
 |---|---|---|
-| **Basalt (fast)** | NVIDIA Blackwell only: RTX 50 series, RTX PRO, DGX Spark | about 110 tokens/s, 24–42 s |
+| **Basalt (fast)** | NVIDIA RTX 50 series, RTX PRO, DGX Spark; RTX 40 with [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), RTX 30 with [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) | about 110 tokens/s, 24–42 s |
 | **Ollama (slow)** | most cards | about 52–56 tokens/s, 47–62 s |
 | **Other**: llama-server, LM Studio, koboldcpp, vLLM... | depends on the server | |
 
 The Story plan figures are three runs each of a 45-clip plan, thinking off:
 Basalt with its NVFP4 pack, Ollama with the Q8_0 and the Q4_K_M GGUF of the
-same model (Q4 was no faster than Q8 there).
+same model (Q4 was no faster than Q8 there). The gap grows on cards with
+little memory, where most of the model has to stream from system RAM.
 
 - **Basalt** ([github.com/jesdga95/basalt](https://github.com/jesdga95/basalt)):
   start it with `--vision dynamic` and a context of 24576 or more
