@@ -188,6 +188,9 @@ def main():
               and "<Picture 2>: no note given" in msg, msg)
         check("no references: said so", "No reference pictures." in enh.clip_message([0.0], [])
               and "The first" not in enh.clip_message([0.0], []))
+        echoed = "PROMPT\nA fox walks.\n\nSUBJECTS\n- Mira (<Picture 1>): a fox.\n\nSPEECH\nNo one speaks.\n\nSOUND\nWind.\n\nRules:\n- Describe only what the frames show."
+        check("rules the model copies after SOUND are cut", enh.tidy_clip_answer(echoed).endswith("SOUND\nWind.")
+              and enh.tidy_clip_answer("PROMPT\nRules: none here.\nSOUND\nWind.") == "PROMPT\nRules: none here.\nSOUND\nWind.")
         check("the clip system prompt is a kind of its own", "clip" in enh.KINDS
               and "SUBJECTS" in enh.read_prompt(out, "clip") and "SPEECH" in enh.read_prompt(out, "clip"))
 
