@@ -402,25 +402,37 @@ def caption_message(role):
     return (lead + " " if lead else "") + "Describe this picture."
 
 
-# Describe for an uploaded clip (nexus_import): three frames of the part
-# that becomes the clip, so the description says how it moves and ends.
-CLIP_MESSAGE = ("These three pictures are the first, middle and last frames "
-                "of one video clip, in that order. Describe the clip as one "
-                "shot: who and what is in it, where, what happens from the "
-                "first frame to the last, and how it ends. Write it as a "
-                "prompt for this shot.")
+# Describe for an uploaded clip (nexus_import): frames across the part that
+# becomes the clip, in order with their times, so the description says what
+# happens from start to end, how the camera moves and how it ends.
+def clip_message(times):
+    """What Describe asks, given when each frame was taken (seconds from
+    the clip's start)."""
+    n = len(times)
+    when = ", ".join("%d at %.1fs" % (k + 1, t) for k, t in enumerate(times))
+    return ("These %d pictures are frames of one video clip, in order, taken "
+            "evenly from its first frame to its last (frame %s). Read them as "
+            "one shot playing out over time. Describe it: who and what is in "
+            "it, where, and what happens from frame to frame: every action, "
+            "change of direction or pose, anything that enters, leaves or is "
+            "hidden, and how the camera moves. Say what happens in the order "
+            "it happens and how the clip ends. Write it as a prompt for this "
+            "shot." % (n, when))
 
 
-def describe_clip(pictures, st, user_root, watch=None):
+def describe_clip(pictures, st, user_root, watch=None, times=None):
     """A prompt-style description of an uploaded clip from its frames
-    (PNG bytes, first, middle, last)."""
+    (PNG bytes, in order; times, seconds from the clip's start)."""
+    pictures = list(pictures)
+    if not times or len(times) != len(pictures):
+        times = [float(k) for k in range(len(pictures))]
     names = st.get("sys_prompts") if isinstance(st.get("sys_prompts"), dict) else {}
     system = read_prompt(user_root, "caption", names.get("caption") or BUILT_IN)
     cfg = llm_config(user_root)
     watch = watch or llm.Watch("Describing")
     url = llm.server_url(cfg, for_caption=True, on_wait=watch.check)
     model = (cfg["caption_model"] or cfg["model"]) if cfg["own_server"] else ""
-    return llm.chat(url, system, CLIP_MESSAGE, images=list(pictures),
+    return llm.chat(url, system, clip_message(times), images=pictures,
                     max_tokens=llm.answer_room(cfg, CAPTION_TOKENS * 2, False),
                     temperature=0.2, model=model, api_key=cfg["api_key"],
                     service=cfg["service"], cancelled=watch.gone.is_set,

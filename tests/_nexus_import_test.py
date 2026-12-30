@@ -139,8 +139,20 @@ def main():
               all(abs(a - b) <= 6 for a, b in zip(g, want)), "%s vs %s" % (g, want))
 
         pics = imp.strip_png(long_, 2.0, 124 / 24)
-        check("Describe sees three frames", len(pics) == 3
-              and all(x[:8] == b"\x89PNG\r\n\x1a\n" for x in pics))
+        check("Describe sees about two frames a second, in order, first to last",
+              len(pics) == 10 and all(x[:8] == b"\x89PNG\r\n\x1a\n" for x in pics))
+        t = imp.strip_times(124 / 24)
+        check("Describe's frame times run from the first frame to the last",
+              len(t) == 10 and t[0] == 0 and abs(t[-1] - 123 / 24) < 0.01
+              and all(b > a for a, b in zip(t, t[1:])), str(t))
+        check("6 frames at least, 12 at most",
+              len(imp.strip_times(1.0)) == 6 and len(imp.strip_times(10.0)) == 12)
+        from PIL import Image
+        import io as _io
+        greys = [Image.open(_io.BytesIO(x)).convert("L").getpixel((40, 40)) for x in pics]
+        want = [((48 + round(v * 24)) * 5) % 250 for v in t]
+        check("each frame is the one at its time",
+              all(abs(a - b) <= 8 for a, b in zip(greys, want)), "%s vs %s" % (greys, want))
         wave, rate = imp.sound(long_, 0, 5)
         check("the sound is read, stereo", rate == RATE and wave.shape[0] == 2
               and wave.shape[1] > 9 * RATE, str(wave.shape))

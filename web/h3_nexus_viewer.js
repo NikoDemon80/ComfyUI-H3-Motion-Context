@@ -1084,7 +1084,7 @@ export function openClipEditor(o) {
       <div class="nv-up-tl" title="${spare > 0 ? `Drag the highlighted part, or click, to pick which ${fmt(len)} become the clip` : "The whole video becomes the clip"}"><div class="nv-up-win"></div><div class="nv-up-head"></div></div>
       <div class="nv-up-t"><span>From <b data-from></b> to <b data-to></b></span><span>${esc(o.name || "")} · ${fmt(dur)}</span></div>
       <div class="nv-up-n" data-what></div>
-      <div class="nv-up-row"><span class="nv-up-l">What happens in this clip</span>${o.describe ? `<button class="nv-up-btn" data-describe title="Ask the enhancer's LLM to describe the picked part from its first, middle and last frames">Describe</button>` : ""}</div>
+      <div class="nv-up-row"><span class="nv-up-l">What happens in this clip</span>${o.describe ? `<button class="nv-up-btn" data-describe title="Ask the enhancer's LLM to describe the picked part from frames taken across it, in order">Describe</button>` : ""}</div>
       <textarea placeholder="Who and what is in it and what happens. It becomes the clip's prompt: the next clip continues from this clip, and Story and the enhancer read this to know what happened." spellcheck="true"></textarea>
     </div>
     <footer><button class="nv-up-btn" data-cancel>Cancel</button><button class="nv-up-btn primary" data-add>Add as clip ${esc(p.clip)}</button></footer>

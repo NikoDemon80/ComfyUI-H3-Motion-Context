@@ -245,9 +245,28 @@ def _input_name(path):
     return os.path.relpath(real, root).replace(os.sep, "/")
 
 
-def strip_png(path, start, seconds, edge=512):
-    """The picked part's first, middle and last frames, as PNG bytes each,
-    for Describe."""
+# Describe's frames: about two a second across the picked part, so the LLM
+# sees what happens between the first frame and the last.
+STRIP_PER_SECOND = 2.0
+STRIP_FEWEST, STRIP_MOST = 6, 12
+
+
+def strip_times(seconds, count=None):
+    """When Describe's frames are taken, in seconds from the picked start:
+    evenly from the first frame to the last, about two a second, 6 to 12."""
+    seconds = max(0.0, float(seconds))
+    if count is None:
+        count = int(round(seconds * STRIP_PER_SECOND))
+        count = max(STRIP_FEWEST, min(STRIP_MOST, count))
+    end = max(0.0, seconds - 1.0 / FPS)
+    if count <= 1:
+        return [0.0]
+    return [round(end * k / (count - 1), 3) for k in range(count)]
+
+
+def strip_png(path, start, seconds, edge=512, count=None):
+    """Describe's frames of the picked part (strip_times), in order, as PNG
+    bytes each."""
     import io
     pics = []
     with open_media(path) as container:
@@ -255,7 +274,8 @@ def strip_png(path, start, seconds, edge=512):
         if vs is None:
             raise ValueError("This file has no picture in it.")
         tb = vs.time_base
-        for at in (start, start + seconds / 2.0, start + max(0.0, seconds - 1 / FPS)):
+        for offset in strip_times(seconds, count):
+            at = start + offset
             if tb:
                 container.seek(int(max(0.0, at) / tb), stream=vs,
                                backward=True, any_frame=False)
@@ -263,7 +283,7 @@ def strip_png(path, start, seconds, edge=512):
             for frame in container.decode(vs):
                 t = float(frame.pts * tb) if frame.pts is not None and tb else 0.0
                 pick = frame
-                if t + 0.5 / FPS >= at:
+                if t + 0.25 / FPS >= at:
                     break
             if pick is None:
                 continue

@@ -221,8 +221,10 @@ Ctrl K searches settings and help together.
   - Shorter: the clip is made shorter, to the longest clip length that fits
     (17k+5 frames). A video too short to be held by the next clip is
     refused and says how long it needs to be.
-  - **Describe** asks the enhancer's LLM about the picked part, from its
-    first, middle and last frames. What is in the box becomes the clip's
+  - **Describe** asks the enhancer's LLM about the picked part, from frames
+    taken evenly across it in order (about two a second, 6 to 12), each
+    with its time, so it can say what happens from start to end and how
+    the camera moves. What is in the box becomes the clip's
     prompt: Story and the enhancer read it to know what happened.
   - **Add as clip N** queues it like a run. The video and audio VAEs encode
     it into the chain's latent for that clip, and the text encoder captures

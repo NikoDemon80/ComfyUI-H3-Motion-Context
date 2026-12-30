@@ -1045,7 +1045,9 @@ def register_nexus_routes():
             "Describing %s" % os.path.basename(path),
             lambda watch: {"text": enh.describe_clip(
                 nexus_import.strip_png(path, start, p["seconds"]), st,
-                user_dir(), watch=watch), "running": llm.running_shown()},
+                user_dir(), watch=watch,
+                times=nexus_import.strip_times(p["seconds"])),
+                "running": llm.running_shown()},
             pictures=True)
 
     @routes.post(PREFIX + "/caption")

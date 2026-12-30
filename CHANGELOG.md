@@ -18,7 +18,8 @@ layout. Each entry below says which of the two it works with.
   slower one with the frame interpolation model. If it is longer
   than the clip length, an editor lets you pick which seconds to use; if it
   is shorter, the clip is made shorter to fit. Describe writes what happens
-  in it from three of its frames, and that becomes the clip's prompt, which
+  in it from 6 to 12 frames taken across it in order, and that becomes the
+  clip's prompt, which
   Story and the enhancer read. It is encoded with the video and audio VAEs
   into the chain's latent, with the description's conditioning captured
   beside it, so the hold and Upscale refine work as with any clip. New: `nexus_import.py`, `tests/_nexus_import_test.py`.
