@@ -1043,12 +1043,26 @@ def register_nexus_routes():
         start = nexus_import.clamp_start(data.get("start"), p)
         return await _llm_job(
             "Describing %s" % os.path.basename(path),
-            lambda watch: {"text": enh.describe_clip(
-                nexus_import.strip_png(path, start, p["seconds"]), st,
-                user_dir(), watch=watch,
-                times=nexus_import.strip_times(p["seconds"])),
-                "running": llm.running_shown()},
+            lambda watch: _describe_clip(path, start, p, st, watch),
             pictures=True)
+
+    def _describe_clip(path, start, p, st, watch):
+        """Whisper first, while the LLM is idle, then Describe."""
+        from . import nexus_whisper as whisper
+        lines, note = [], ""
+        try:
+            wave, rate = nexus_import.sound(path, 0.0, start + p["seconds"])
+            lines, note = whisper.transcribe(wave, rate, start, p["seconds"])
+        except Exception as e:           # never stops Describe
+            note = "No transcript: %s" % e
+            log.warning("[Nexus] Whisper failed: %s", e)
+        text = enh.describe_clip(
+            nexus_import.strip_png(path, start, p["seconds"]), st,
+            user_dir(), watch=watch,
+            times=nexus_import.strip_times(p["seconds"]),
+            transcript=whisper.as_text(lines, note))
+        return {"text": text, "transcript": [list(x) for x in lines],
+                "transcript_note": note, "running": llm.running_shown()}
 
     @routes.post(PREFIX + "/caption")
     @require_same_origin

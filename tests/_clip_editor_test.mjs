@@ -31,8 +31,10 @@ async function test(V, movie) {
     width: 160, height: 96, width_to: 96, height_to: 96, has_audio: false, clip: 3, chain: "demo", fps: 12, rate: "interpolate" };
   const added = [];
   let asked = null;
+  const refList = [{ label: "Picture 1", name: "mira.png", note: "Mira, a red fox", url: window.still }];
   const ed = V.openClipEditor({ src: movie, plan, name: "fox.webm",
-    describe: async (start) => { asked = start; return "A fox runs through snow."; },
+    describe: async (start) => { asked = start; return { text: "A fox runs through snow.", transcript_note: "No transcript: no Whisper model in models/whisper." }; },
+    refs: () => refList, addRefs: async (files) => { refList.push({ label: `Picture ${refList.length + 1}`, name: files[0].name, note: "", url: window.still }); },
     add: async (o) => { added.push(o); } });
   const box = ed.root, q = (s) => box.querySelector(s);
   check(q("header span").textContent === "Upload as clip 3 of demo", "titled with the clip and chain: " + q("header span").textContent);
@@ -68,8 +70,17 @@ async function test(V, movie) {
   await sleep(1300);
   check(video.currentTime >= 0.95 && video.currentTime <= 1 + 22 / 24 + 0.15, "stays inside the picked part: " + video.currentTime);
 
+  const refs = q("[data-refs]");
+  check(refs.querySelectorAll(".nv-up-ref").length === 1 && /Picture 1/.test(refs.textContent) && /Mira, a red fox/.test(refs.textContent),
+    "the References show with their labels and notes: " + refs.textContent);
+  const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], "fox2.png", { type: "image/png" }));
+  refs.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  await until(() => refs.querySelectorAll(".nv-up-ref").length === 2, "a picture dropped on References is added to them");
+  check(/Picture 2/.test(refs.textContent), "and numbered after the others");
+
   q("[data-describe]").click();
   await until(() => q("textarea").value === "A fox runs through snow.", "Describe fills the box");
+  check(/no Whisper model/.test(q("[data-what]").textContent), "Describe's transcript note is shown");
   check(asked === 1, "Describe looks at the picked part: " + asked);
   q("textarea").value = "  A fox runs through snow and stops.  ";
   q("[data-add]").click();
@@ -77,11 +88,12 @@ async function test(V, movie) {
   check(added.length === 1 && added[0].start === 1 && added[0].note === "A fox runs through snow and stops.", "Add hands over the start and the note: " + JSON.stringify(added));
 
   // shorter than the clip: said, and nothing to drag
-  const short = V.openClipEditor({ src: movie, plan: { ...plan, length: 56, seconds: 56 / 24, have_seconds: 2.5, longer: true, shorter: true, wanted: 124, has_audio: true, fps: 60, rate: "decimate" },
+  const short = V.openClipEditor({ refs: () => [], src: movie, plan: { ...plan, length: 56, seconds: 56 / 24, have_seconds: 2.5, longer: true, shorter: true, wanted: 124, has_audio: true, fps: 60, rate: "decimate" },
     name: "short.webm", add: async () => { throw Error("The queue said no."); } });
   const sq = (s) => short.root.querySelector(s);
   check(/shorter than the clip length \(5\.17s\)/.test(sq("[data-what]").textContent) && /2\.33s clip \(56 frames\)/.test(sq("[data-what]").textContent) && /60 fps: frames are dropped/.test(sq("[data-what]").textContent), "a short video says it becomes a shorter clip: " + sq("[data-what]").textContent);
   check(!sq("[data-describe]"), "no Describe button without a describer");
+  check(/No reference pictures/.test(sq("[data-refs]").textContent) && !sq(".nv-up-addref"), "no references: it says why to add them; no add button without addRefs");
   sq("[data-add]").click();
   await until(() => /The queue said no/.test(sq("[data-what]").textContent), "a failed Add says why");
   check(short.root.isConnected && !sq("[data-add]").disabled, "and stays open to try again");

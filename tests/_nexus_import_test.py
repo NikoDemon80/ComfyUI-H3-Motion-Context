@@ -153,6 +153,44 @@ def main():
         want = [((48 + round(v * 24)) * 5) % 250 for v in t]
         check("each frame is the one at its time",
               all(abs(a - b) <= 8 for a, b in zip(greys, want)), "%s vs %s" % (greys, want))
+        # Whisper helpers (no model needed) and what Describe asks
+        import numpy as np
+        import nxview_pkg.nexus_whisper as wh
+        sys.modules["folder_paths"].models_dir = os.path.join(out, "models")
+        sys.modules["folder_paths"].folder_names_and_paths = {}
+        check("times read as [MM:SS.mmm]", wh.stamp(0) == "00:00.000" and wh.stamp(75.5) == "01:15.500")
+        mono = wh.mono16k(np.ones((2, 48000 * 3), np.float32), 48000, 1.0, 1.0)
+        check("the picked part of the sound, mono at 16 kHz", mono.shape == (16000,) and abs(float(mono.mean()) - 1) < 1e-3)
+        ok, why = wh.available()
+        check("without a model (or the package) Describe is told why", not ok and "No transcript" in why, why)
+        lines, note = wh.transcribe(np.zeros((2, 48000 * 2), np.float32), 48000, 0, 1)
+        check("no transcript gives a note, never an error", lines == [] and note, note)
+        mdir = os.path.join(out, "models", "whisper")
+        for n in ("small", "faster-whisper-large-v3", "large-v3-turbo-ct2"):
+            os.makedirs(os.path.join(mdir, n))
+            open(os.path.join(mdir, n, "model.bin"), "wb").close()
+        os.makedirs(os.path.join(mdir, "not-a-model"))
+        check("models in models/whisper are found, turbo first",
+              list(wh.models()) == ["large-v3-turbo-ct2", "faster-whisper-large-v3", "small"], str(list(wh.models())))
+        check("the transcript as Describe gets it",
+              wh.as_text([(0.5, 1.75, "Hello there.")]) == "[00:00.500 - 00:01.750] Hello there."
+              and wh.as_text([], "No sound.") == "No sound.")
+        import nxview_pkg.nexus_enhance as enh
+        st_refs = {"ref_images": [{"name": "a.png", "note": "Mira, a red fox"}, {"name": "b.png", "enabled": False},
+                                  {"name": "c.png"}]}
+        rl = enh.reference_list(st_refs)
+        check("references that are on, numbered as H3 numbers them",
+              rl == [("<Picture 1>", "a.png", "Mira, a red fox"), ("<Picture 2>", "c.png", "")], str(rl))
+        msg = enh.clip_message([0.0, 2.5], rl, "[00:01.000 - 00:02.000] Hi.")
+        check("the message: references first, which images are which, the times, the transcript",
+              msg.index("REFERENCES") < msg.index("<Picture 1>: Mira, a red fox") < msg.index("The first 2 images")
+              < msg.index("1 at 0.0s, 2 at 2.5s") < msg.index("TRANSCRIPT") < msg.index("Hi.")
+              and "<Picture 2>: no note given" in msg, msg)
+        check("no references: said so", "No reference pictures." in enh.clip_message([0.0], [])
+              and "The first" not in enh.clip_message([0.0], []))
+        check("the clip system prompt is a kind of its own", "clip" in enh.KINDS
+              and "SUBJECTS" in enh.read_prompt(out, "clip") and "SPEECH" in enh.read_prompt(out, "clip"))
+
         wave, rate = imp.sound(long_, 0, 5)
         check("the sound is read, stereo", rate == RATE and wave.shape[0] == 2
               and wave.shape[1] > 9 * RATE, str(wave.shape))

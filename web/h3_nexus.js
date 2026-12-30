@@ -4053,7 +4053,10 @@ app.registerExtension({
         const clip = Number(st.clip_index);
         openClipEditor({
           src: viewURL(name), plan, name: leaf(name),
-          describe: async (start) => (await post("/import/describe", { name, start, state: st })).text,
+          describe: async (start) => await post("/import/describe", { name, start, state: st }),
+          refs: () => (st.ref_images || []).filter(refOn).map((it, i) => ({
+            label: `Picture ${i + 1}`, name: it.name || it, note: it.note || "", url: viewURL(it.name || it) })),
+          addRefs: (files) => addRefFiles(files, "ref_images"),
           add: async ({ start, note }) => {
             if (busy()) throw new Error("A run started. Add the clip once it is done.");
             if (Number(st.clip_index) !== clip) throw new Error(`The clip being made is now ${st.clip_index}. Close this and upload again.`);
@@ -4609,7 +4612,7 @@ app.registerExtension({
       let confirmSysDel = false;
       const VERSIONS_MAX = 50;      // saved prompts kept for each box
       const BUILT_IN = "Built in";
-      const KIND_LABEL = { t2v: "Text", i2v: "First frame", l2v: "Last frame", fl2v: "First and last frame", ref: "Reference", caption: "Describe a picture" };
+      const KIND_LABEL = { t2v: "Text", i2v: "First frame", l2v: "Last frame", fl2v: "First and last frame", ref: "Reference", caption: "Describe a picture", clip: "Describe an uploaded clip" };
       // The LLM setup belongs to this computer: shared by every Nexus node,
       // saved with the look settings, never in a workflow or a preset.
       const LC = () => ({ ...LLM_DEFAULTS, ...(PREFS.llm || {}) });

@@ -160,6 +160,12 @@ export const VIEWER_CSS = `
 .nv-up button.nv-up-btn.primary{background:#7AA7FF;border-color:#7AA7FF;color:#0F1114;font-weight:600;}
 .nv-up button.nv-up-btn:disabled{opacity:.5;cursor:default;}
 .h3nx .nv-bar.nv-drop{outline:2px dashed var(--accent);outline-offset:-2px;}
+.nv-up .nv-up-refs{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;}
+.nv-up .nv-up-ref{width:76px;display:flex;flex-direction:column;gap:3px;font-size:11px;color:#9AA1AB;}
+.nv-up .nv-up-ref img{width:76px;height:76px;object-fit:cover;border-radius:6px;border:1px solid #272B31;background:#131518;}
+.nv-up .nv-up-ref span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.nv-up .nv-up-addref{width:76px;height:76px;border:2px dashed #33383F;border-radius:6px;background:none;color:#9AA1AB;font-size:22px;cursor:pointer;}
+.nv-up .nv-up-addref:hover{border-color:#7AA7FF;color:#7AA7FF;}
 `;
 
 const svg = (d, w = 14) =>
@@ -1069,7 +1075,11 @@ export function createLive(player) {
 //                longer, shorter, wanted, width, height, width_to, height_to,
 //                has_audio, clip, chain
 //   o.name       the file's name, for the title
-//   o.describe(start) -> Promise<text>, or none to leave Describe out
+//   o.describe(start) -> Promise<text or {text, transcript_note}>, or none
+//                to leave Describe out
+//   o.refs()     -> [{label, name, url, note}] the panel's reference pictures
+//                that are on; Describe matches the clip's subjects to them
+//   o.addRefs(files) -> Promise; adds pictures to the panel's References
 //   o.add({start, note}) -> Promise; the dialog closes once it resolves
 export function openClipEditor(o) {
   const p = o.plan, len = Number(p.seconds) || 0, dur = Math.max(Number(p.have_seconds) || 0, len);
@@ -1084,7 +1094,9 @@ export function openClipEditor(o) {
       <div class="nv-up-tl" title="${spare > 0 ? `Drag the highlighted part, or click, to pick which ${fmt(len)} become the clip` : "The whole video becomes the clip"}"><div class="nv-up-win"></div><div class="nv-up-head"></div></div>
       <div class="nv-up-t"><span>From <b data-from></b> to <b data-to></b></span><span>${esc(o.name || "")} · ${fmt(dur)}</span></div>
       <div class="nv-up-n" data-what></div>
-      <div class="nv-up-row"><span class="nv-up-l">What happens in this clip</span>${o.describe ? `<button class="nv-up-btn" data-describe title="Ask the enhancer's LLM to describe the picked part from frames taken across it, in order">Describe</button>` : ""}</div>
+      ${o.refs ? `<div class="nv-up-row"><span class="nv-up-l">References</span></div>
+      <div class="nv-up-refs" data-refs></div>` : ""}
+      <div class="nv-up-row"><span class="nv-up-l">What happens in this clip</span>${o.describe ? `<button class="nv-up-btn" data-describe title="Ask the enhancer's LLM to describe the picked part: it reads the References first and names the people and things in the clip after them, from frames taken across it in order and, with a Whisper model, what is said">Describe</button>` : ""}</div>
       <textarea placeholder="Who and what is in it and what happens. It becomes the clip's prompt: the next clip continues from this clip, and Story and the enhancer read this to know what happened." spellcheck="true"></textarea>
     </div>
     <footer><button class="nv-up-btn" data-cancel>Cancel</button><button class="nv-up-btn primary" data-add>Add as clip ${esc(p.clip)}</button></footer>
@@ -1152,9 +1164,39 @@ export function openClipEditor(o) {
   q("header button").onclick = close;
   q("[data-cancel]").onclick = close;
   box.onclick = (ev) => { if (ev.target === box) close(); };
+  const refsBox = q("[data-refs]");
+  const paintRefs = () => {
+    if (!refsBox) return;
+    const list = o.refs() || [];
+    refsBox.innerHTML = list.map((r) => `<div class="nv-up-ref" title="${esc(r.note || r.name)}"><img src="${esc(r.url)}" alt=""/><span><b>${esc(r.label)}</b></span><span>${esc(r.note || r.name)}</span></div>`).join("")
+      + (o.addRefs ? `<button class="nv-up-addref" title="Add reference pictures of the people and things in this clip. They go into References, so Describe matches the clip to them and later clips can use them.">+</button>` : "")
+      + (list.length ? "" : `<span class="nv-up-n">No reference pictures. Add the people and things in this clip so Describe and the clips after it name them the same way.</span>`);
+    const addB = refsBox.querySelector(".nv-up-addref");
+    if (addB) addB.onclick = () => {
+      const pick = document.createElement("input");
+      pick.type = "file"; pick.accept = "image/*"; pick.multiple = true;
+      pick.onchange = async () => { if (pick.files?.length) { await o.addRefs(Array.from(pick.files)); paintRefs(); } };
+      pick.click();
+    };
+  };
+  if (refsBox && o.addRefs) {
+    refsBox.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
+    refsBox.addEventListener("drop", async (e) => {
+      const files = Array.from(e.dataTransfer?.files || []).filter((f) => /^image\//.test(f.type));
+      if (!files.length) return;
+      e.preventDefault(); e.stopPropagation();
+      await o.addRefs(files); paintRefs();
+    });
+  }
+  paintRefs();
   if (descB) descB.onclick = async () => {
     descB.disabled = true; const was = descB.textContent; descB.textContent = "Describing...";
-    try { const text = await o.describe(start); if (text) note.value = text; }
+    try {
+      const got = await o.describe(start);
+      const text = typeof got === "string" ? got : got?.text;
+      if (text) note.value = text;
+      if (got?.transcript_note) q("[data-what]").innerHTML += ` <span class="warn">${esc(got.transcript_note)}</span>`;
+    }
     catch (err) { q("[data-what]").innerHTML += ` <span class="warn">Describe failed: ${esc(err.message || err)}</span>`; }
     finally { descB.disabled = false; descB.textContent = was; }
   };
@@ -1167,7 +1209,7 @@ export function openClipEditor(o) {
     }
   };
   paint();
-  return { close, setStart, start: () => start, root: box };
+  return { close, setStart, start: () => start, root: box, paintRefs };
 }
 
 // ---------------------------------------------------------------------------
