@@ -8,6 +8,43 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.3.0 - 2026-12-29
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Time lyrics in Nexus.** With an audio track loaded and the Prompt tab on
+  Story, a button under the waveform listens to the song and puts a time on
+  every line of your lyrics. With no lyrics typed it writes a first draft of
+  what it hears. It uses HeartTranscriptor by HeartMuLa, a model made for
+  singing: about 3 GB, downloaded once, and only when you press Download. It
+  leaves the graphics card when it's done.
+- **Your lyrics under the waveform.** Every line sits where it is sung: drag
+  it to move it, double-click to hear it. Guesses are orange. **Tap** (or T)
+  as each line starts to time them by ear, with or without the model. **Undo**
+  takes any of it back.
+- **Follow**, on the audio track: zooms in and scrolls the waveform and lyrics
+  by as the track plays. Zoom has its own buttons now, and the waveform is
+  drawn finer up close.
+- **More room, most of all in full screen.** Drag the bar above the audio track
+  up for a taller waveform and lyrics, or down for taller players. **Hide
+  buttons** folds the track's buttons away, a click on Scene bar or Clips folds
+  the clips, and a player shown alone no longer keeps an empty row under its
+  buttons.
+- **Help is rewritten.** It has steps, tables, tips and warnings in place of
+  plain gray text, its topics are in five groups, there's a Common questions
+  topic, and a setting's name in it opens that setting.
+- **Load and save .lrc files**, with a time on every word too if you want.
+- **Story cuts a sung line at the right word.** When a line runs from one clip
+  into the next, each clip gets the words really sung in it, once the words
+  have times. The Story node does the same with an .lrc that has word times.
+- **Lock all and Unlock all** in Story's plan, above the beats, with a count of
+  how many are locked.
+- **Fixed: outside full screen, the line under the mouse on the audio track
+  drifted away from it** the further right you went, and the Start and End
+  handles had to be grabbed beside where they were drawn.
+- **Fixed: Rewrite dropped the clips after it without asking.** It asks in the
+  button again and wants a second click, as Start over does.
+
 ## 1.2.0 - 2026-12-28
 
 Works with the same ComfyUI versions as 1.0.0.

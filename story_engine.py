@@ -794,6 +794,11 @@ def user_beat(data, k):
     return locked_beats(data).get(int(k), "")
 
 
+def lock_beats(data, lock):
+    """The panel's Lock all and Unlock all."""
+    data["locked"] = sorted(int(n) for n in data.get("beats") or {}) if lock else []
+
+
 def set_beat(data, n, text=None, lock=None):
     """The panel's beat edits. New text locks the beat; lock=False hands it
     back to the LLM."""
@@ -1252,19 +1257,87 @@ _STAMP = re.compile(r"\[(\d+):(\d{1,2}(?:[.:]\d+)?)\]")
 _TAG_LINE = re.compile(r"^\s*(?:\[[^\]]*\]|-+)\s*$")       # [Chorus], [ar:...], or a lone dash
 
 
+_WORD_STAMP = re.compile(r"<(\d+):(\d{1,2}(?:[.:]\d+)?)>")
+
+
+def _seconds(m, s):
+    return int(m) * 60 + float(s.replace(":", "."))
+
+
+def with_word_times(text, times):
+    """The lyrics with a <mm:ss.xx> in front of every word whose time is
+    known, as an .lrc with word times has them. times: {a line's text: for
+    each time it's sung, {"o": [seconds from the line's start to each of its
+    pieces]}}. A line whose words were changed since has none."""
+    if not isinstance(times, dict) or not times:
+        return text
+    used, out = {}, []
+    for ln in (text or "").splitlines():
+        m = _STAMP.match(ln.strip()) if len(_STAMP.findall(ln)) == 1 else None
+        said = _STAMP.sub("", ln).strip()
+        n = used[said] = used.get(said, -1) + 1
+        known = times.get(said)
+        known = known[n] if m and isinstance(known, list) and n < len(known) else None
+        starts = known.get("o") if isinstance(known, dict) else None
+        line = (parse_user_dialogue(said) or [None])[0]
+        ps = [p for p, _ in pieces(line["text"])] if line else []
+        real = [p for p in ps if _norm(p)]
+        if not isinstance(starts, list) or not real or len(starts) != len(real) \
+                or not all(isinstance(x, (int, float)) for x in starts):
+            out.append(ln)
+            continue
+        t, left = _seconds(*m.groups()), list(starts)
+        marked = "".join(("<%02d:%05.2f>" % divmod(max(0.0, t + left.pop(0)), 60) if _norm(p) else "") + p
+                         for p in ps)
+        out.append(m.group(0) + (line["speaker"] + ": " if line["speaker"] else "") + marked)
+    return "\n".join(out)
+
+
+def _word_marks(ln):
+    """A line with <mm:ss.xx> times -> (its text, when each piece is sung).
+    A time may stand before a word, or before a syllable of one."""
+    marks = list(_WORD_STAMP.finditer(ln))
+    if not marks:
+        return ln, None
+    spots = [(_seconds(*m.groups()), ln[m.end():n.start() if n else len(ln)])
+             for m, n in zip(marks, marks[1:] + [None])]
+    # with no space anywhere, every time starts a word of its own
+    joint = "" if _CJK.search(ln) or any(re.search(r"\s", x) for _, x in spots[:-1]) else " "
+    said, times = "", []              # the words, and a time for each letter
+    for k, (t, words) in enumerate(spots):
+        words = (joint if said else "") + (words if said else words.lstrip())
+        later = spots[k + 1][0] if k + 1 < len(spots) else t + 0.4 * len(pieces(words))
+        each = min(0.1, max(0.0, later - t) / max(1, len(words.strip())))
+        lead = len(words) - len(words.lstrip())
+        times += [t + max(0, c - lead) * each for c in range(len(words))]
+        said += words
+    out, at = [], 0
+    for p, _ in pieces(said):
+        at = said.index(p, at)
+        out.append(times[at])
+        at += len(p)
+    return ln[:marks[0].start()] + said, out
+
+
 def parse_song(text):
     """The lyrics as typed -> (timed, parts). With a [mm:ss.xx] time on the
-    lines, parts are the lines in order, each with its time "t" and how long
-    it's sung, "for". Without, parts are blocks between empty lines, one per
+    lines, parts are the lines in order, each with its time "t", how long
+    it's sung, "for", and when each piece of it is, "when", if the words have
+    times too. Without, parts are blocks between empty lines, one per
     clip; a block holding only a dash or a [note] has no singing."""
     timed, blocks, block, used = [], [], [], False
     for ln in (text or "").splitlines():
         stamps = _STAMP.findall(ln)
         if stamps:
-            said = re.sub(r"<[\d:.]+>", " ", _STAMP.sub("", ln)).strip()
-            line = (parse_user_dialogue(said) or [None])[0]
+            bare = _STAMP.sub("", ln)
+            said, starts = _word_marks(bare)
+            line = (parse_user_dialogue(re.sub(r"\s+", " ", said).strip()) or [None])[0]
+            if not line or len(starts or ()) != len(pieces(line["text"])):
+                starts = None
+            first = _seconds(*stamps[0])
             for m, s in stamps:
-                timed.append((int(m) * 60 + float(s.replace(":", ".")), line))
+                t = _seconds(m, s)
+                timed.append((t, dict(line, when=[x + t - first for x in starts]) if starts else line))
         elif not ln.strip():
             if used:
                 blocks.append(block)
@@ -1299,10 +1372,13 @@ def song_lines(text, k, begins, frames, fps, held):
     out = []
     for l in parts:
         ps = pieces(l["text"])
-        when = [l["t"] + l["for"] * (i + 0.5) / len(ps) for i in range(len(ps))]
+        known = l.get("when")
+        when = [x + 0.15 for x in known] if known else \
+            [l["t"] + l["for"] * (i + 0.5) / len(ps) for i in range(len(ps))]
         inside = [i for i, t in enumerate(when) if begins <= t < ends]
         if inside:
-            at = max(l["t"], l["t"] + l["for"] * inside[0] / len(ps), begins) - begins
+            at = max(known[inside[0]] if known else l["t"] + l["for"] * inside[0] / len(ps),
+                     l["t"], begins) - begins
             out.append({"speaker": l["speaker"], "sung": True, "at": round(at + held / float(fps), 2),
                         "text": "".join(ps[i][0] for i in inside).strip()})
     return out

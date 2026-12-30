@@ -46,7 +46,9 @@ AUDIO_HZ = 40.0             # H3's sound steps a second
 # them again, so the first steps are not encoded from a cold start
 LEAD_STEPS = 8
 TAIL_SECONDS = 0.25         # and this much after it
-PEAKS = 1600                # columns in the panel's waveform
+PEAKS = 1600                # columns in the panel's waveform, at least
+PEAKS_A_SECOND = 100        # and enough of them to look right zoomed in
+PEAKS_MOST = 60000
 # sample rates AAC, the sound of H.264 and H.265 files, can hold
 AAC_RATES = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000,
              12000, 11025, 8000)
@@ -133,7 +135,7 @@ def info(name):
     wave, rate = decode(name)
     n = wave.shape[1]
     mono = np.abs(wave).max(axis=0)
-    cols = min(PEAKS, n)
+    cols = min(n, PEAKS_MOST, max(PEAKS, int(n / float(rate) * PEAKS_A_SECOND)))
     edges = (np.arange(cols) * n // cols).astype(np.int64)
     peaks = np.maximum.reduceat(mono, edges)
     top = float(peaks.max()) or 1.0

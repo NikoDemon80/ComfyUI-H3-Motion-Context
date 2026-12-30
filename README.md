@@ -214,6 +214,12 @@ Ctrl K searches settings and help together.
   original sound, not the model's copy of it. The waveform under the
   players zooms, scrubs, loops and plays each join, and Start and End
   drag into place.
+- **Making room:** drag the bar above the audio track up for a taller waveform
+  and lyrics, down for taller players, and double-click it to put it back.
+  **Hide buttons**, at the bar's right end, leaves only the waveform and the
+  lyrics. Click **Scene bar** or **Clips** under a player to fold the clips
+  away. Drag between the columns for their widths. Full screen remembers its
+  own sizes.
 - **Custom sigmas** (Clip, More settings): type the main pass's noise levels
   yourself, for models made for an exact list. It replaces Steps and
   Scheduler, and **Fill from scheduler** gives you their numbers to start
@@ -232,6 +238,9 @@ Ctrl K searches settings and help together.
   as the separate nodes.
 - **Story:** switch the Prompt tab from Single clip to Story and an LLM writes
   the whole chain from one idea. See [Story in Nexus](#story-in-nexus).
+- **Time lyrics:** finds when each line and word of your song is sung, so
+  every clip of a music video gets its own words. See
+  [Timing the lyrics](#timing-the-lyrics).
 - **Enhancer:** rewrites your prompt and describes your pictures with an
   LLM on your own machine (llama.cpp, or any server that speaks the OpenAI
   chat API) or at an [online service](#online-services). **Extra flags** under the enhancer's settings adds your own
@@ -1290,7 +1299,9 @@ H3 as `<Audio 1>`, and switch on **Music video**. Your dialogue box becomes
 - With times, `[mm:ss.xx]` in front of each line: each clip finds the words
   sung in its own part of the song, held frames and Geiru drop included, and
   a line that runs across a join is cut there. **Song starts at** says where
-  in the song clip 1 begins.
+  in the song clip 1 begins. If every word has a time as well, as in an .lrc
+  with `<mm:ss.xx>` in front of the words, it is cut at the word really sung
+  there. Nexus can make one: see [Timing the lyrics](#timing-the-lyrics).
 
 It also works outside Motion Context: name the story in the panel's
 "Outside Motion Context" section, and it reads each clip's ending from the
@@ -1315,7 +1326,8 @@ nothing to wire:
   and the next clip is written again to follow it. A take made in Single clip
   mode counts too, with its own prompt.
 - With an **audio track** loaded, the film is a music video: the dialogue box
-  takes the lyrics, and [mm:ss] times are times in the track.
+  takes the lyrics, and [mm:ss] times are times in the track. See
+  [Timing the lyrics](#timing-the-lyrics).
 - **Clear latents** deletes the chain's clips (latents, low-res videos and
   takes) and keeps the story, the chain movie and upscales. **Start over**
   wipes the story and goes back
@@ -1326,6 +1338,48 @@ nothing to wire:
   space it frees. The upscaled movie and saved copies are kept.
 
 The story is kept in `output/Nexus/<chain>/clip_story.json`.
+
+### Timing the lyrics
+
+For a music video in Nexus. Load an audio track, set the Prompt tab to
+**Story** and put the whole song's words in **Lyrics**, a line to a row.
+Headings like `[Chorus]` and empty rows may stay. The buttons are under the
+waveform.
+
+- **Time lyrics** listens to the track and puts a `[mm:ss.xx]` in front of
+  every line. Your words stay as you typed them; only the times come from what
+  it hears. The first time it asks to download its model, HeartTranscriptor,
+  about 3 GB, into `ComfyUI/models/h3_lyrics/HeartTranscriptor`. It needs the
+  graphics card for a moment, so it unloads the LLM and ComfyUI's models
+  first, and itself afterwards. It can't run during a render.
+- **Lines that have times already** are only replaced if you say so. **Keep my
+  lines, find the words** leaves every line where you put it and finds only
+  when its words are sung.
+- **With the Lyrics box empty** it writes down what it hears as a first draft.
+  Singing is often misheard: correct the words, then press Time lyrics again.
+- **The lines under the waveform** sit where they're sung. Orange ones are
+  guesses: hardly any of their words were heard, so they were placed between
+  their neighbors. Click a line to go to it, double-click to hear it, drag it
+  to move it.
+- **Tap** (or T, with the waveform clicked): play the track and tap as each
+  line starts. A line without a time goes in at the playhead. Once every line
+  has one, the line nearest the playhead moves to it, so lines never jump over
+  each other. This needs no model.
+- **Follow** (or F) zooms in to 12 seconds and scrolls the waveform and the
+  lyrics by as the track plays, with the playhead staying put, so you can see
+  whether each line starts where you hear it. **-** and **+** set how much is
+  on screen.
+- **Undo** (or Ctrl+Z, with the waveform clicked) takes back taps, drags, Time
+  lyrics, Load and Clear times. **Clear times** takes the times off every line,
+  to tap the whole song in from the start.
+- **Load .lrc** and **Save .lrc** keep the lyrics as a file. **Save word
+  times** adds a time to every word, which Story also reads. Not every music
+  player does. Both are saved in the chain's folder, named after the track, and
+  the next save goes over the last. Clear latents leaves them alone.
+
+Times are usually within a few tenths of a second. Long held notes and words
+after an instrumental part are the ones to check. A line with no time is left
+out of the clips once other lines have one.
 
 ### Which LLM
 
@@ -1488,7 +1542,8 @@ the panel warns when it's too small.
   its own section in the message, the clip carries it out in full
   starting from where the last clip ended, and the dialogue serves it.
   Only the steer field and the required dialogue come before it. The lock button next to
-  each beat locks or unlocks it. Rewriting clip 1 makes a new plan built
+  each beat locks or unlocks it, and **Lock all** and **Unlock all** above
+  the beats do it for the whole plan. Rewriting clip 1 makes a new plan built
   around your locked beats, which stay locked. With every beat ahead
   locked, there's nothing to plan and that step is skipped.
 - **References**, plus **Add picture** for workflows without a reference
@@ -1748,6 +1803,7 @@ python tests/_nexus_models_test.py   # Nexus: loading, LoRAs, speed patches
 python tests/_nexus_pipeline_test.py # Nexus: a clip from prompt to saved take, plugins, upscale
 python tests/_live_preview_test.py   # Nexus: which frames the live preview shows and when, and that it never stops a clip
 python tests/_nexus_song_test.py     # Nexus: which part of the audio track each clip gets
+python tests/_nexus_lyrics_test.py   # Nexus: timing lyrics, .lrc files, and Story's use of word times
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
 python tests/_nexus_view_test.py     # Nexus: takes, players, movies
 python tests/_nexus_online_test.py   # Nexus: online services and Ollama, against a stand-in
@@ -1843,6 +1899,11 @@ the chain and upscale workflow end to end.
 **drozbay** wrote the ComfyUI changes this pack stands on: the H3 layout
 rewrite that lets a keyframe anchor at any frame, which is why nothing in
 ComfyUI is patched any more, and the mask path the hold uses.
+
+Time lyrics listens with
+[HeartTranscriptor](https://huggingface.co/HeartMuLa/HeartTranscriptor-oss)
+by **HeartMuLa**, a Whisper model trained on singing (Apache 2.0). It isn't
+part of this pack; Nexus downloads it when you ask.
 
 The prompting section comes out of a 16-clip, 4:34 multicam sitcom episode
 chained with this pack at 736x576 on a 5070 Ti, about two hours of

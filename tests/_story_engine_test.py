@@ -352,6 +352,12 @@ def main():
     llm = FakeLLM()
     d = eng.new_story()
     eng.write_clip(llm, d, 1, dict(job, clips=0))
+    was = list(d.get("locked") or [])
+    eng.lock_beats(d, True)
+    check("Lock all locks every beat", sorted(eng.locked_beats(d)) == sorted(int(n) for n in d["beats"]), d["locked"])
+    eng.lock_beats(d, False)
+    check("Unlock all hands them all back", eng.locked_beats(d) == {} and d["locked"] == [])
+    d["locked"] = was
     eng.set_beat(d, 1, "Ana spills the coffee")
     eng.set_beat(d, 3, "Ben finally laughs")
     eng.plan_new(llm, d, "a new idea", "", 0, "", 124, 24, 0, 0, 1)

@@ -77,7 +77,8 @@ STEPS = {
 DEFAULT_UI = {"idea": "", "dialogue": "", "clips": 0, "ahead": 6, "steer": "", "steer_clip": 0, "mode": "auto",
               "chain": "my story", "next_run": "auto", "think": False, "seed": 1,
               "frames": 124, "fps": 24.0, "held": 0, "trim": 0,
-              "ref_notes": {}, "extra_refs": [], "song": False, "song_start": 0.0}
+              "ref_notes": {}, "extra_refs": [], "song": False, "song_start": 0.0,
+              "word_times": {}}
 
 
 def user_root():
@@ -115,6 +116,8 @@ def parse_ui(text):
         out["song_start"] = min(36000.0, max(0.0, float(out["song_start"])))
     except (TypeError, ValueError):
         out["song_start"] = 0.0
+    if out["song"]:
+        out["dialogue"] = eng.with_word_times(str(out["dialogue"] or ""), out["word_times"])
     return out
 
 
@@ -1406,7 +1409,9 @@ def register_story_routes():
     async def _edit(where, body):
         def work():
             data = eng.load(where.path)
-            if "beat" in body:
+            if "lock_all" in body:
+                eng.lock_beats(data, bool(body["lock_all"]))
+            elif "beat" in body:
                 eng.set_beat(data, body["beat"], body.get("text"),
                              None if body.get("lock") is None else bool(body["lock"]))
             else:

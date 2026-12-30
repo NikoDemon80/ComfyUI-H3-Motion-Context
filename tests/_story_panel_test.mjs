@@ -327,6 +327,42 @@ async function test() {
   await tick(100);
   const l = calls.filter((c) => c.path.endsWith("/story/edit")).pop();
   check(l.body.beat === 1 && l.body.lock === true, "lock sent");
+  // Lock all, and Unlock all, which asks first
+  const lockAll = () => [...root.querySelectorAll("[data-lockall]")].map((x) => x.dataset.lockall);
+  const lastEdit = () => calls.filter((c) => c.path.endsWith("/story/edit")).pop().body;
+  check(/1 of 2 beats locked/.test(root.querySelector(".st-lockall").textContent) && lockAll().join() === "1,", "both offered when some are locked");
+  root.querySelector('[data-lockall="1"]').click();
+  await tick(100);
+  check(lastEdit().lock_all === true && !("beat" in lastEdit()), "lock all sent");
+  const editsWere = calls.length, unlockAll = root.querySelector('[data-lockall=""]');
+  unlockAll.click();
+  await tick(100);
+  check(calls.length === editsWere && /Click again/.test(unlockAll.textContent) && unlockAll.classList.contains("sure"), "Unlock all asks first");
+  unlockAll.click();
+  await tick(100);
+  check(lastEdit().lock_all === false, "unlock all sent");
+  // Rewrite drops the clips after it, so it asks first too; the last clip has none
+  const CLIP = VIEW.clips[0];
+  emit({ view: { ...VIEW, clips: [{ ...CLIP, clip: 1 }, { ...CLIP, clip: 2 }, { ...CLIP, clip: 3 }] } });
+  await tick();
+  const writes = () => calls.filter((c) => c.path.endsWith("/story/write")).length;
+  const writesWere = writes(), again1 = root.querySelector('[data-rewrite="1"]');
+  again1.click();
+  await tick(100);
+  check(writes() === writesWere && again1.textContent === "Drops the 2 clips after it. Click again", "Rewrite asks before dropping clips");
+  emit({ view: { ...VIEW, clips: [{ ...CLIP, clip: 1 }, { ...CLIP, clip: 2 }] } });
+  await tick();
+  root.querySelector('[data-rewrite="1"]').click();
+  check(root.querySelector('[data-rewrite="1"]').textContent === "Drops the clip after it. Click again", "one clip in words");
+  const LOCKS = (a, b) => ({ ...VIEW, beats: [{ ...VIEW.beats[0], locked: a }, { ...VIEW.beats[1], locked: b }] });
+  emit({ view: LOCKS(true, true) });
+  await tick();
+  check(lockAll().join() === "", "only Unlock all when every beat is locked");
+  emit({ view: LOCKS(false, false) });
+  await tick();
+  check(lockAll().join() === "1", "only Lock all when none is");
+  emit({ view: VIEW });
+  await tick();
   // reference note
   const note = root.querySelector('[data-note="natalie.png"]');
   note.value = "Natalie, character sheet";

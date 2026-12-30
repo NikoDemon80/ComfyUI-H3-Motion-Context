@@ -20,7 +20,8 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { openFileMenu } from "./h3_file_menu.js";
 import { VIEWER_CSS, createLive, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
-import { HELP } from "./h3_nexus_help.js";
+import { HELP, HELP_CSS, helpHTML, helpText } from "./h3_nexus_help.js";
+import { LYRICS_CSS, createLyrics } from "./h3_nexus_lyrics.js";
 import { DEFAULTS as STORY, LOOKS, THEME_VARS, LLM_SOURCES, LLM_TIPS, OWN_NOTE, SENT_NOTE, SERVICES, createStoryPanel, dragTaller, findModels, flagProblem, mixNote, onLlm, onLook, pickNote, post as storyPost, serviceKey, serviceOf, shareLlm, shareLook, sourceOf, sourcePatch, themeVars } from "./h3_story_panel.js";
 
 const NODE_ID = "MiniMaxH3MotionContextNexus";
@@ -302,7 +303,24 @@ const CSS = `
 /* the audio track under the chain: its waveform, with every clip's place */
 .h3nx .nx-song{display:flex;flex-direction:column;gap:8px;padding:10px 12px;flex-shrink:0;}
 .h3nx .nx-song[hidden]{display:none;}
-.h3nx .nx-song-wave{position:relative;height:calc(var(--fs) * 5);border-radius:var(--rs);background:var(--stage);overflow:hidden;cursor:text;touch-action:none;outline:none;}
+/* room for the strip or for the players: the bar above it, dragged up or
+   down, and its buttons folded away. --tall scales waveform and lyrics. */
+.h3nx .nx-song{position:relative;--tall:1;}
+.h3nx .nx-song-pull{position:absolute;left:0;right:0;top:calc(var(--gap) * -1);height:var(--gap);cursor:row-resize;touch-action:none;}
+.h3nx .nx-song-pull::after{content:"";position:absolute;left:50%;top:50%;width:64px;height:3px;margin:-1.5px 0 0 -32px;border-radius:2px;background:var(--dim);opacity:.45;transition:opacity .15s,width .15s,margin .15s;}
+.h3nx .nx-song-pull:hover::after,.h3nx .nx-song-pull.drag::after{opacity:1;background:var(--accent);width:160px;margin-left:-80px;}
+.h3nx .nx-song-fold{position:absolute;right:12px;top:calc(var(--gap) * -1);height:var(--gap);padding:0 8px;border:0;background:none;color:var(--dim);font:inherit;font-size:.74em;line-height:var(--gap);cursor:pointer;}
+.h3nx .nx-song-fold:hover{color:var(--accent);}
+/* folded rows still come out for a warning, a choice to make, or Stop */
+.h3nx .nx-song.fold .nx-song-row:not(:has(.nx-now,.nx-warn,[data-spick]>button,.nx-lyr-say.err)){display:none;}
+.h3nx .nv-shelf-h{cursor:pointer;}
+.h3nx .nv-shelf-h b::before{content:"";display:inline-block;width:5px;height:5px;margin:0 7px 2px 1px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);}
+.h3nx .nx-viewers.shelf-fold .nv-shelf-h b::before{transform:rotate(-45deg);}
+.h3nx .nx-viewers.shelf-fold .nv-bar{display:none;}
+.h3nx .nx-viewers.shelf-fold .nv-shelf{padding-bottom:8px;}
+/* room for a second row of buttons keeps two players level; one needs none */
+.h3nx .nx-viewers.one .nv-actions{min-height:0;}
+.h3nx .nx-song-wave{position:relative;height:calc(var(--fs) * 5 * var(--tall));border-radius:var(--rs);background:var(--stage);overflow:hidden;cursor:text;touch-action:none;outline:none;}
 .h3nx .nx-song-wave:focus-visible{box-shadow:0 0 0 2px var(--accent);}
 .h3nx .nx-song-wave.band{cursor:pointer;}
 .h3nx .nx-song-wave.grab{cursor:ew-resize;}
@@ -314,6 +332,8 @@ const CSS = `
 .h3nx .nx-song-vol{display:flex;align-items:center;gap:6px;}
 .h3nx .nx-song-vol input{width:calc(var(--fs) * 6);accent-color:var(--accent);}
 .h3nx .nx-song-t{cursor:text;}
+.h3nx .nx-song-span{font-family:var(--mono);font-size:.82em;color:var(--dim);}
+.h3nx .nx-song-span:empty{display:none;}
 .h3nx .nx-song-wave canvas{display:block;width:100%;height:100%;}
 .h3nx .nx-song-head{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.6);pointer-events:none;z-index:1;}
 .h3nx .nx-song-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}
@@ -364,13 +384,6 @@ const CSS = `
 .h3nx .nx-colors label{display:flex;flex-direction:column;gap:4px;font-size:.8em;color:var(--dim);}
 .h3nx .nx-colors input[type=color]{width:100%;height:calc(var(--fs) * 2.4615);padding:2px;border:1px solid var(--edge-soft);border-radius:var(--rs);background:var(--panel);cursor:pointer;}
 /* help */
-.h3nx .nx-help{display:flex;flex-direction:column;gap:6px;}
-.h3nx .nx-help details{border:1px solid var(--edge-soft);border-radius:var(--rs);background:var(--panel);}
-.h3nx .nx-help summary{cursor:pointer;padding:8px 10px;font-weight:600;font-size:.9em;list-style:none;display:flex;align-items:center;gap:8px;}
-.h3nx .nx-help summary::-webkit-details-marker{display:none;}
-.h3nx .nx-help details[open] summary{color:var(--accent);}
-.h3nx .nx-help ul{margin:0;padding:0 12px 10px 28px;display:flex;flex-direction:column;gap:5px;font-size:.86em;line-height:1.5;}
-.h3nx .nx-help mark{background:color-mix(in srgb,var(--accent) 30%,transparent);color:inherit;border-radius:2px;}
 /* enhancer */
 .h3nx .nx-enh-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;row-gap:6px;}
 .h3nx .nx-enh-bar .nx-sel{min-width:calc(var(--fs) * 9);}
@@ -455,7 +468,7 @@ function injectCSS() {
   if (document.getElementById("h3nx-styles")) return;
   const s = document.createElement("style");
   s.id = "h3nx-styles";
-  s.textContent = FONTS + CSS + VIEWER_CSS;
+  s.textContent = FONTS + CSS + VIEWER_CSS + LYRICS_CSS + HELP_CSS;
   document.head.appendChild(s);
 }
 
@@ -792,7 +805,7 @@ app.registerExtension({
         return out;
       };
       // the Story settings Nexus doesn't have its own of
-      const STORY_KEYS = ["idea", "dialogue", "clips", "ahead", "steer", "steer_clip", "think", "seed"];
+      const STORY_KEYS = ["idea", "dialogue", "clips", "ahead", "steer", "steer_clip", "think", "seed", "word_times"];
       const cleanStory = (x) => Object.fromEntries(STORY_KEYS.map((k) => {
         const v = x && x[k], d = STORY[k];
         if (typeof d === "number") return [k, Number.isFinite(Number(v)) && v !== null && v !== "" && v !== undefined ? Math.max(0, Math.round(Number(v))) : d];
@@ -933,8 +946,10 @@ app.registerExtension({
         id: () => ioId,
         state: () => st.story,
         touch: () => {},
+        typed: () => lyrics.draw(),
         song: () => !!st.song,
-        locked: () => rendering() ? "Wait for the render to finish." : enhBusy ? "The LLM is busy with a description or the enhancer." : "",
+        locked: () => rendering() ? "Wait for the render to finish."
+          : enhBusy ? enhAbout === LYRICS ? "Wait for Time lyrics to finish." : "The LLM is busy with a description or the enhancer." : "",
         problem: () => !llmReady() ? "Pick the LLM under Enhancer first."
           : !canVision() ? "Pick a vision file (mmproj) under Enhancer: every clip after the first is written from how the last one ended." : "",
         ask: async (path, more = {}) => {
@@ -1160,12 +1175,18 @@ app.registerExtension({
       songCard.setAttribute("aria-label", "Audio track");
       songCard.hidden = true;
       songCard.innerHTML = `
+        <div class="nx-song-pull" data-spull role="separator" aria-orientation="horizontal" title="Drag up for a taller waveform and lyrics, down for taller players. Double-click to put it back."></div>
+        <button class="nx-song-fold" data-sfold></button>
         <div class="nx-song-wave" data-swave tabindex="0" aria-label="Audio track. Click to move the playhead, Space to play, arrows to step."><canvas></canvas><div class="nx-song-live" data-slive hidden><i></i></div><div class="nx-song-hover" data-shover hidden></div><div class="nx-song-head" data-shead></div><div class="nx-song-tip" data-stip hidden></div></div>
         <div class="nx-song-row">
           <button class="nx-btn sm" data-splay style="min-width:calc(var(--fs) * 5)" title="Play or pause from the playhead (Space)">Play</button>
           <span class="nx-song-t" data-stime title="Click to type a time for the playhead, like 1:23.40 or 83.4"></span>
           <button class="nx-btn sm" data-sloop aria-pressed="false" title="Repeat: the stretch you Shift-dragged on the waveform, or else the last clip part or join you played, or else Start to End (L)">Loop</button>
           <button class="nx-btn sm" data-sjoin title="Play a second either side of the join nearest the playhead (J)">Play join</button>
+          <button class="nx-btn sm" data-sfollow aria-pressed="false" title="Zoom in and let the waveform and the lyrics scroll by as the track plays, with the playhead staying put (F)">Follow</button>
+          <button class="nx-btn sm" data-sout title="Zoom out (Ctrl and the wheel do it too)" aria-label="Zoom out">-</button>
+          <button class="nx-btn sm" data-sin title="Zoom in (Ctrl and the wheel do it too)" aria-label="Zoom in">+</button>
+          <span class="nx-song-span" data-sspan title="How much of the track is on screen"></span>
           <button class="nx-btn sm" data-szoom hidden title="Show the whole track again (or double-click the waveform)">Whole track</button>
           <span class="nx-song-vol"><button class="nx-btn sm" data-smute aria-pressed="false" title="Mute the audio track">Mute</button><input type="range" data-svol min="0" max="1" step="0.01" title="Audio track volume" aria-label="Audio track volume"/></span>
           <button class="nx-btn sm" data-sstart title="Clip 1 starts where the playhead is now">Start here</button>
@@ -1196,6 +1217,77 @@ app.registerExtension({
       const vueTick = setInterval(paintVue, 2000);
 
       root.append(head, vueWarn, body, songCard, strip);
+
+      // Room: how tall the audio strip is, and whether its buttons and the
+      // clips under the players are folded. Kept in this browser, full
+      // screen apart from the node.
+      const ROOM_KEY = "h3nx.room";
+      const TALL = [0.6, 6];
+      const roomAll = () => { try { return JSON.parse(localStorage.getItem(ROOM_KEY) || "{}") || {}; } catch { return roomKept; } };
+      let roomKept = {};              // when the browser keeps nothing
+      const roomSide = () => isFull() ? "full" : "node";
+      const roomNow = () => ({ tall: 1, buttons: true, shelf: true, ...(roomAll()[roomSide()] || {}) });
+      const setRoom = (x) => {
+        const all = roomAll(), k = roomSide();
+        all[k] = { ...roomNow(), ...x };
+        roomKept = all;
+        try { localStorage.setItem(ROOM_KEY, JSON.stringify(all)); } catch { /* private mode */ }
+        paintRoom();
+      };
+      const fsPx = () => parseFloat(getComputedStyle(root).getPropertyValue("--fs")) || 13;
+      const tallUnit = () => (songCard.querySelector(".nx-lyr-lane")?.clientHeight ? 7 : 5) * fsPx();
+      const tallNow = () => Number(songCard.style.getPropertyValue("--tall")) || 1;
+      // the columns always keep some height, whatever was saved elsewhere
+      const tallMost = () => Math.max(TALL[0], Math.min(TALL[1], tallNow() + (body.clientHeight - fsPx() * 24) / tallUnit()));
+      const paintRoom = () => {
+        const r = roomNow();
+        const want = Math.max(TALL[0], Number(r.tall) || 1);
+        if (songCard.hidden || !body.clientHeight) songCard.style.setProperty("--tall", "1");
+        else songCard.style.setProperty("--tall", String(Math.round(Math.min(want, tallMost()) * 1000) / 1000));
+        songCard.classList.toggle("fold", !r.buttons);
+        const f = songCard.querySelector("[data-sfold]");
+        f.textContent = r.buttons ? "Hide buttons" : "Show buttons";
+        f.title = r.buttons ? "Fold the audio track's buttons away. Space, T, F and the other keys still work with the waveform clicked."
+          : "Bring the audio track's buttons back";
+        f.setAttribute("aria-expanded", String(!!r.buttons));
+        viewers.classList.toggle("shelf-fold", !r.shelf);
+        viewers.querySelectorAll(".nv-shelf-h").forEach((h) => {
+          h.title = r.shelf ? "Click to fold the clips away and give the player their room" : "Click to show the clips";
+          h.setAttribute("aria-expanded", String(!!r.shelf));
+        });
+      };
+      songCard.querySelector("[data-sfold]").onclick = (e) => { e.stopPropagation(); setRoom({ buttons: !roomNow().buttons }); };
+      viewers.addEventListener("click", (e) => {
+        if (!e.target.closest?.(".nv-shelf-h")) return;
+        e.stopPropagation(); setRoom({ shelf: !roomNow().shelf });
+      });
+      const pull = songCard.querySelector("[data-spull]");
+      pull.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault(); e.stopPropagation();
+        try { pull.setPointerCapture(e.pointerId); } catch { /* the pointer is gone */ }
+        pull.classList.add("drag");
+        const y0 = e.clientY, was = tallNow(), unit = tallUnit(), most = tallMost();
+        const scale = root.getBoundingClientRect().width / (root.offsetWidth || 1) || 1;
+        let moved = false;
+        const move = (ev) => {
+          const dy = (y0 - ev.clientY) / scale;
+          if (Math.abs(dy) >= 1) moved = true;
+          songCard.style.setProperty("--tall", String(Math.round(Math.min(most, Math.max(TALL[0], was + dy / unit)) * 1000) / 1000));
+        };
+        const ends = ["pointerup", "pointercancel", "lostpointercapture"];
+        const done = () => {
+          pull.removeEventListener("pointermove", move);
+          for (const ev of ends) pull.removeEventListener(ev, done);
+          pull.classList.remove("drag");
+          if (moved) setRoom({ tall: tallNow() });
+        };
+        pull.addEventListener("pointermove", move);
+        for (const ev of ends) pull.addEventListener(ev, done);
+      });
+      pull.addEventListener("dblclick", (e) => { e.stopPropagation(); setRoom({ tall: 1 }); });
+      const roomSize = new ResizeObserver(() => paintRoom());
+      roomSize.observe(root);
 
       // Keep the canvas from grabbing clicks, drags and scrolls meant for
       // the panel. Attached once; per-render stacking was an Oasis bug.
@@ -1261,7 +1353,7 @@ app.registerExtension({
           for (const [k, v] of Object.entries(themeVars(custom))) root.style.setProperty(k, v);
         } else root.dataset.look = LOOKS.some((l) => l.id === look) ? look : "obsidian";
         root.style.setProperty("--fs", fontNow() + "px");
-        paintWidths();
+        paintWidths(); paintRoom();
         renderHead();
         paintLiveSw();
         if (open.look || open.enhancer) renderRail();
@@ -1483,6 +1575,7 @@ app.registerExtension({
         });
         const lowCard = viewers.querySelector("[data-lowcard]"), upCard = viewers.querySelector("[data-upcard]");
         lowCard.hidden = v === "up"; upCard.hidden = v === "low";
+        viewers.classList.toggle("one", v !== "split");
         if (lowCard.hidden) low.player.pause();
         if (upCard.hidden) up.player.pause();
         paintLink();
@@ -1975,8 +2068,10 @@ app.registerExtension({
       const queueJob = async (j) => {
         const inactive = node.mode === 2 || node.mode === 4;
         const inGraph = inactive ? "" : pluginInGraph(), clash = inactive ? "" : guardClash();
-        if (inactive || inGraph || clash) {
+        const timing = !!enhBusy && enhAbout === LYRICS;
+        if (inactive || inGraph || clash || timing) {
           errorText = inactive ? "Enable this Nexus node before starting a run."
+            : timing ? TIMING
             : clash || `Remove the ${inGraph} node from the workflow (or bypass it). Nexus runs it itself, with the settings in its own section.`;
           chainFailed(); renderStrip();
           return;
@@ -2175,6 +2270,9 @@ app.registerExtension({
       let songDrag = null, songHover = null, songTyping = false;
       const SONG_BAND = 16;          // px at the top of a clip's block: click picks the clip
       const SONG_MIN_VIEW = 0.5;     // seconds: the closest zoom
+      const FOLLOW_VIEW = 12;        // seconds on screen when Follow zooms in
+      const FOLLOW_AT = 0.35;        // where on the strip the playhead stays
+      let songFollow = false;
       const VOL_KEY = "h3nx.song_volume";
       const songVol = (() => { try { return { volume: 1, muted: false, ...JSON.parse(localStorage.getItem(VOL_KEY) || "{}") }; } catch { return { volume: 1, muted: false }; } })();
       const saveVol = () => { try { localStorage.setItem(VOL_KEY, JSON.stringify(songVol)); } catch { /* private mode */ } };
@@ -2195,6 +2293,13 @@ app.registerExtension({
         return Math.min(songInfo.duration, Math.max(0, a + (clientX - r.left) / Math.max(1, r.width) * (b - a)));
       };
       const pxOf = (t) => { const [a, b] = viewOf(); return (t - a) / (b - a) * songWave.clientWidth; };
+      // The pointer on the strip in its own pixels. On ComfyUI's canvas the
+      // node is drawn bigger or smaller by the canvas's zoom, and the
+      // pointer comes in screen pixels.
+      const songAt = (e) => {
+        const r = songWave.getBoundingClientRect(), by = songWave.clientWidth / Math.max(1, r.width);
+        return { x: (e.clientX - r.left) * by, y: (e.clientY - r.top) * by, width: songWave.clientWidth };
+      };
       const snapFrame = (t) => Math.round(t * FPS()) / FPS();
       // every clip on the track: the ones made, and the one being made.
       // at/end: all it hears; from/to: the part it keeps.
@@ -2219,17 +2324,18 @@ app.registerExtension({
       const saveView = () => {
         if (!viewKey() || !songOn()) return;
         SONG_VIEWS.set(viewKey(), { song: st.song, t: songAudio.currentTime || 0, view: songView,
-                                    sel: songSel, part: songPart, loop: songLoopOn });
+                                    sel: songSel, part: songPart, loop: songLoopOn, follow: songFollow });
         if (SONG_VIEWS.size > 64) SONG_VIEWS.delete(SONG_VIEWS.keys().next().value);
       };
       const restoreView = () => {
         const v = SONG_VIEWS.get(viewKey());
-        if (!v || v.song !== st.song) { songView = songSel = songPart = null; return; }
-        ({ view: songView, sel: songSel, part: songPart, loop: songLoopOn } = v);
+        if (!v || v.song !== st.song) { songView = songSel = songPart = null; songFollow = false; return; }
+        ({ view: songView, sel: songSel, part: songPart, loop: songLoopOn, follow: songFollow } = v);
         const seekTo = () => { songAudio.currentTime = Math.min(v.t, songInfo?.duration || v.t); paintHead(); };
         if (songAudio.readyState >= 1) seekTo(); else songAudio.addEventListener("loadedmetadata", seekTo, { once: true });
       };
-      const drawSong = () => {
+      // scrolling: only the picture moves, the rest of the row stays
+      const drawSong = (scrolling = false) => {
         const w = songWave.clientWidth, h = songWave.clientHeight;
         if (!w || !h || !songOn()) return;
         const dpr = Math.min(3, window.devicePixelRatio || 1);
@@ -2253,16 +2359,17 @@ app.registerExtension({
         }
         if (songSel) block(songSel.a, songSel.b, "#ffffff", 0.16);
         const peaks = songInfo.peaks || [], N = peaks.length, stop = songStop(), mid = H / 2;
-        const bars = Math.max(1, Math.floor(W / (2 * dpr)));
-        for (let i = 0; i < bars; i++) {
-          const t0 = va + i / bars * (vb - va), t1 = va + (i + 1) / bars * (vb - va);
+        // bars sit at fixed times, so they keep their height while scrolling
+        const each = (vb - va) / Math.max(1, Math.floor(W / (2 * dpr)));
+        for (let i = Math.floor(va / each + 1e-6); i * each < vb; i++) {
+          const t0 = Math.max(0, i * each), t1 = (i + 1) * each;
           const a = Math.min(N - 1, Math.floor(t0 / dur * N)), b = Math.max(a + 1, Math.floor(t1 / dur * N));
           let v = 0;
           for (let k = a; k < b; k++) v = Math.max(v, peaks[k] || 0);
           const t = (t0 + t1) / 2, size = Math.max(dpr, v * (H - 4 * dpr));
           g.globalAlpha = t >= st.song_start && t <= stop ? 0.95 : 0.28;
           g.fillStyle = dim;
-          g.fillRect(i * 2 * dpr, mid - size / 2, dpr, size);
+          g.fillRect(x(t0), mid - size / 2, dpr, size);
         }
         g.globalAlpha = 1;
         g.font = `600 ${Math.round(11 * dpr)}px ui-monospace, Consolas, monospace`;
@@ -2282,6 +2389,31 @@ app.registerExtension({
           g.fillRect(at, 0, 2 * dpr, H);
           g.beginPath(); g.moveTo(at - 5 * dpr, H); g.lineTo(at + 7 * dpr, H); g.lineTo(at + dpr, H - 8 * dpr); g.closePath(); g.fill();
         }
+        if (scrolling) lyrics.lay(); else lyrics.draw();
+      };
+      // Follow: the stretch on screen moves so the playhead stays put. Not
+      // while something is dragged, which would run away from the pointer.
+      const songScroll = () => {
+        if (!songFollow || !songView || songDrag || lyrics.dragging()) return false;
+        const [a, b] = viewOf(), span = b - a, was = a;
+        const from = Math.min(Math.max(0, (songAudio.currentTime || 0) - span * FOLLOW_AT), songInfo.duration - span);
+        songView = [from, from + span];
+        return Math.abs(from - was) > 1e-4;
+      };
+      const setFollow = (on) => {
+        songFollow = on;
+        if (on && (!songView || songView[1] - songView[0] > 30)) songView = [0, Math.min(FOLLOW_VIEW, songInfo.duration)];
+        songScroll(); paintSong(); saveView();
+      };
+      // the buttons zoom around the playhead when it's on screen, else around the middle
+      const songZoom = (by) => {
+        const dur = songInfo.duration, [a, b] = viewOf(), span = b - a, t0 = songAudio.currentTime || 0;
+        const t = t0 >= a && t0 <= b ? t0 : (a + b) / 2;
+        const next = Math.min(dur, Math.max(SONG_MIN_VIEW, span * by));
+        const from = Math.min(Math.max(0, t - (t - a) * next / span), dur - next);
+        songView = next >= dur - 1e-6 ? null : [from, from + next];
+        if (!songView) songFollow = false;
+        songScroll(); paintSong(); saveView();
       };
       // the clip being rendered: outlined, filled as its steps go by
       const paintLive = () => {
@@ -2304,6 +2436,7 @@ app.registerExtension({
         head.style.left = `${Math.min(100, Math.max(0, f * 100))}%`;
         if (!songTyping) songQ("[data-stime]").textContent = `${songTime(t)} / ${songTime(songInfo.duration)}`;
         songQ("[data-splay]").textContent = songAudio.paused ? "Play" : "Pause";
+        lyrics.head();
       };
       let songTick = 0;
       const songLoop = () => {
@@ -2314,6 +2447,7 @@ app.registerExtension({
           const r = loopRange();
           if (t >= r.b || t < r.a - 0.05) songAudio.currentTime = r.a;
         } else if (songStopAt != null && t >= songStopAt) { songAudio.pause(); songStopAt = null; saveView(); }
+        if (songScroll()) drawSong(true);
         paintHead();
         songTick = requestAnimationFrame(songLoop);
       };
@@ -2339,6 +2473,9 @@ app.registerExtension({
         if (!songOn()) return;
         songAudio.currentTime = Math.min(songInfo.duration, Math.max(0, t));
         songStopAt = null;
+        // a jump out of the stretch on screen takes it along
+        const [a, b] = viewOf();
+        if (songFollow && (t < a || t > b) && songScroll()) drawSong();
         paintHead(); saveView();
       };
       const playJoin = () => {
@@ -2364,8 +2501,9 @@ app.registerExtension({
         if (removed) return;
         if ((songFor ?? "") !== (st.song || "")) { loadSong(); return; }
         const on = songOn();
-        songCard.hidden = !on;
+        if (songCard.hidden === on) { songCard.hidden = !on; paintRoom(); }
         if (!on) return;
+        if (storyOn()) lyrics.asked();
         const p = songPlan(), warn = songWarn(), off = busy() ? " disabled" : "";
         let text, pick = "";
         const b = (attr, label, title, sel) => `<button class="nx-btn sm${sel ? " primary" : ""}" ${attr} title="${esc(title)}"${off}>${esc(label)}</button>`;
@@ -2396,6 +2534,12 @@ app.registerExtension({
         loop.classList.toggle("primary", songLoopOn);
         songQ("[data-sjoin]").disabled = !songJoins().length;
         songQ("[data-szoom]").hidden = !songView;
+        const follow = songQ("[data-sfollow]"), [va, vb] = viewOf();
+        follow.setAttribute("aria-pressed", String(songFollow));
+        follow.classList.toggle("primary", songFollow);
+        songQ("[data-sout]").disabled = !songView;
+        songQ("[data-sin]").disabled = vb - va <= SONG_MIN_VIEW + 1e-6;
+        songQ("[data-sspan]").textContent = songView ? `${(vb - va).toFixed(vb - va < 10 ? 1 : 0)} s` : "";
         const mute = songQ("[data-smute]");
         mute.textContent = songVol.muted ? "Unmute" : "Mute";
         mute.setAttribute("aria-pressed", String(!!songVol.muted));
@@ -2418,7 +2562,10 @@ app.registerExtension({
       songQ("[data-spart]").onclick = (e) => { e.stopPropagation(); const p = songPlan(); if (p.at != null) songPlay(p.at, p.end); };
       songQ("[data-sloop]").onclick = (e) => { e.stopPropagation(); setLoop(!songLoopOn); };
       songQ("[data-sjoin]").onclick = (e) => { e.stopPropagation(); playJoin(); };
-      songQ("[data-szoom]").onclick = (e) => { e.stopPropagation(); songView = null; drawSong(); paintSong(); saveView(); };
+      songQ("[data-szoom]").onclick = (e) => { e.stopPropagation(); songView = null; songFollow = false; paintSong(); saveView(); };
+      songQ("[data-sfollow]").onclick = (e) => { e.stopPropagation(); setFollow(!songFollow); };
+      songQ("[data-sin]").onclick = (e) => { e.stopPropagation(); songZoom(0.6); };
+      songQ("[data-sout]").onclick = (e) => { e.stopPropagation(); songZoom(1 / 0.6); };
       songQ("[data-smute]").onclick = (e) => { e.stopPropagation(); songVol.muted = !songVol.muted; applyVol(); saveVol(); paintSong(); };
       songQ("[data-svol]").oninput = (e) => {
         songVol.volume = Number(e.target.value); if (songVol.volume > 0) songVol.muted = false;
@@ -2456,7 +2603,7 @@ app.registerExtension({
       // the top of a clip picks that clip
       const markerNear = (clientX) => {
         if (busy()) return null;
-        const r = songWave.getBoundingClientRect(), x = clientX - r.left;
+        const { x } = songAt({ clientX, clientY: 0 });
         const d = [["song_start", Math.abs(pxOf(st.song_start) - x)], ["song_end", Math.abs(pxOf(songStop()) - x)]]
           .filter(([, v]) => v <= 6).sort((a, b) => a[1] - b[1]);
         return d.length ? d[0][0] : null;
@@ -2467,7 +2614,7 @@ app.registerExtension({
         loadTakes(); renderRail(); renderStrip(); renderControls();
       };
       const showHover = (e) => {
-        const r = songWave.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+        const { x, y, width } = songAt(e);
         const t = tAt(e.clientX), b = blockAt(t), mark = songDrag?.kind === "marker" ? songDrag.k : markerNear(e.clientX);
         const band = !mark && !songDrag && y < SONG_BAND && b;
         songWave.classList.toggle("grab", !!mark);
@@ -2484,7 +2631,7 @@ app.registerExtension({
         }
         tip.textContent = text;
         const w = tip.offsetWidth;
-        tip.style.left = `${Math.min(Math.max(0, x + 10), r.width - w - 4)}px`;
+        tip.style.left = `${Math.min(Math.max(0, x + 10), width - w - 4)}px`;
       };
       const hideHover = () => {
         songQ("[data-shover]").hidden = songQ("[data-stip]").hidden = true;
@@ -2494,7 +2641,7 @@ app.registerExtension({
         if (!songOn() || e.button !== 0) return;
         e.stopPropagation();
         songWave.focus({ preventScroll: true });
-        const t = tAt(e.clientX), y = e.clientY - songWave.getBoundingClientRect().top;
+        const t = tAt(e.clientX), { y } = songAt(e);
         const mark = markerNear(e.clientX), b = y < SONG_BAND ? blockAt(t) : null;
         if (mark) songDrag = { kind: "marker", k: mark };
         else if (e.shiftKey) { songDrag = { kind: "sel", a: t }; songSel = null; drawSong(); }
@@ -2527,13 +2674,13 @@ app.registerExtension({
       songWave.addEventListener("dblclick", (e) => {
         e.stopPropagation();
         if (!songOn()) return;
-        const y = e.clientY - songWave.getBoundingClientRect().top, b = y < SONG_BAND ? blockAt(tAt(e.clientX)) : null;
+        const { y } = songAt(e), b = y < SONG_BAND ? blockAt(tAt(e.clientX)) : null;
         if (b) songPlay(b.at, b.end);
-        else if (songView) { songView = null; drawSong(); paintSong(); saveView(); }
+        else if (songView) { songView = null; songFollow = false; paintSong(); saveView(); }
       });
       // Ctrl and the wheel zoom around the pointer; the wheel alone scrolls
       // sideways while zoomed in
-      songWave.addEventListener("wheel", (e) => {
+      const songWheel = (e) => {
         if (!songOn()) return;
         const dur = songInfo.duration, [a, b] = viewOf(), span = b - a;
         if (e.ctrlKey || e.metaKey) {
@@ -2541,6 +2688,7 @@ app.registerExtension({
           const t = tAt(e.clientX), next = Math.min(dur, Math.max(SONG_MIN_VIEW, span * Math.exp(e.deltaY * 0.002)));
           const from = Math.min(Math.max(0, t - (t - a) * next / span), dur - next);
           songView = next >= dur - 1e-6 ? null : [from, from + next];
+          if (!songView) songFollow = false;
         } else if (songView) {
           e.preventDefault();
           const move = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / Math.max(1, songWave.clientWidth) * span;
@@ -2548,16 +2696,50 @@ app.registerExtension({
           songView = [from, from + span];
         } else return;
         drawSong(); paintHead(); paintSong(); saveView();
-        showHover(e);
-      }, { passive: false });
+        if (songWave.contains(e.target)) showHover(e);
+      };
+      songWave.addEventListener("wheel", songWheel, { passive: false });
+      // the lyrics under it, for a story
+      const lyrics = createLyrics({
+        esc,
+        on: () => songOn() && storyOn(),
+        why: () => rendering() ? "Wait for the render to finish." : enhBusy ? "The LLM is busy." : "",
+        text: () => String(st.story.dialogue || ""), words: () => st.story.word_times,
+        put: (text, words) => story.setLyrics(text, words),
+        song: () => st.song, chain: chainName, time: () => songAudio.currentTime || 0, dur: () => songInfo.duration,
+        view: viewOf, seek: songSeek, play: songPlay, wheel: songWheel,
+        focus: () => songWave.focus({ preventScroll: true }),
+        get: async (path) => {
+          const r = await api.fetchApi(`${BASE}${path}`, { timeoutMs: null });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        },
+        post: (path, body) => post(path, body),
+        working: () => !!enhBusy && enhAbout === LYRICS,
+        showWork: (box) => { box.innerHTML = nowLine(); bindNow(box); },
+        run: async (what, work) => {
+          const show = () => { renderEnh(); renderRefs(); story.sync(); lyrics.paint(); };
+          enhBusy = what; enhAbout = LYRICS; enhErr = false; enhMsg = "";
+          followLLM(); show();
+          try { return await work(); }
+          finally {
+            enhBusy = "";
+            if (!removed) { if (errorText === TIMING) { errorText = ""; renderStrip(); } show(); }
+          }
+        },
+      });
+      songCard.insertBefore(lyrics.el, songWave.nextSibling);
       // keys while the waveform has focus
       songWave.addEventListener("keydown", (e) => {
+        if (songOn() && storyOn() && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); lyrics.undo(); return; }
         if (!songOn() || e.ctrlKey || e.metaKey || e.altKey) return;
         const step = e.shiftKey ? 1 : 1 / FPS();
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") songSeek((songAudio.currentTime || 0) + (e.key === "ArrowLeft" ? -step : step));
         else if (e.key === " ") { if (songAudio.paused) songPlay(null); else { songStopAt = null; songAudio.pause(); saveView(); } }
         else if (e.key === "j" || e.key === "J") playJoin();
         else if (e.key === "l" || e.key === "L") setLoop(!songLoopOn);
+        else if (e.key === "f" || e.key === "F") setFollow(!songFollow);
+        else if (e.key === "t" || e.key === "T") { if (!e.repeat) lyrics.tap(); }
         else if (e.key === "Escape" && songSel) { songSel = null; drawSong(); saveView(); }
         else return;
         e.preventDefault();
@@ -3253,19 +3435,22 @@ app.registerExtension({
         });
       };
 
-      const helpBody = () => {
-        const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const hay = (t) => `${t.title} ${t.keys} ${t.points.join(" ")}`.toLowerCase();
-        const shown = words.length ? HELP.filter((t) => words.every((w) => hay(t).includes(w))) : HELP;
-        const mark = (txt) => {
-          let h = esc(txt);
-          for (const w of words) if (w.length > 2) h = h.replace(new RegExp(`(${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "ig"), "<mark>$1</mark>");
-          return h;
-        };
-        if (!shown.length) return `<div class="nx-note">No help topic matches "${esc(query.trim())}".</div>`;
-        return `<div class="nx-help">${shown.map((t) => `<details${words.length || open[`help_${t.id}`] ? " open" : ""} data-help="${t.id}">
-          <summary>${SICON.help}${mark(t.title)}</summary>
-          <ul>${t.points.map((x) => `<li>${mark(x)}</li>`).join("")}</ul></details>`).join("")}</div>`;
+      const helpBody = () => helpHTML(query.trim().toLowerCase().split(/\s+/).filter(Boolean),
+        (id) => !!open[`help_${id}`], esc, SICON.help);
+      // a link in Help: opens the section it names, or another topic
+      const helpGo = (to) => {
+        const topic = /^help:/.test(to) ? to.slice(5) : "", key = topic ? "help" : to;
+        query = ""; searchIn.value = ""; searchShut.clear();
+        open[key] = true;
+        if (topic) open[`help_${topic}`] = true;
+        renderRail();
+        const at = topic ? scope.querySelector(`[data-help="${cssEsc(topic)}"]`)
+          : scope.querySelector(`[data-sec="${cssEsc(key)}"]`)?.closest(".nx-sec");
+        const box = at?.closest(".nx-rail-scroll");
+        if (!box) return;
+        const r = box.getBoundingClientRect(), by = box.offsetHeight / Math.max(1, r.height);
+        box.scrollTop += (at.getBoundingClientRect().top - r.top) * by - 4;
+        if (!topic) at.classList.add("found");
       };
       const BASE_SECTIONS = [
         { key: "presets", label: "Presets", keys: "preset save load rename delete order setup",
@@ -3296,7 +3481,7 @@ app.registerExtension({
           sum: () => LC().online ? (LC().service === "other" ? "online service" : SERVICES[LC().service]?.name || "online service") : LC().own_server ? "your server" : LC().model ? leaf(LC().model) : "not set up", body: () => hooks.enhBody() },
         { key: "look", label: "Appearance", keys: "appearance look theme color colour obsidian console mint chocolate cyber text size font",
           sum: () => `${(LOOKS.find((l) => l.id === PREFS.look) || LOOKS[0]).label} · ${fontNow()} px`, body: lookBody },
-        { key: "help", label: "Help", keys: "help guide how " + HELP.map((t) => `${t.title} ${t.keys} ${t.points.join(" ")}`).join(" "),
+        { key: "help", label: "Help", keys: "help guide how " + HELP.map(helpText).join(" "),
           sum: () => `${HELP.length} topics`, body: () => helpBody() },
       ];
 
@@ -3516,6 +3701,7 @@ app.registerExtension({
           renderRail();
         });
         $$("[data-help]").forEach((d) => d.addEventListener("toggle", () => { if (!query.trim()) open[`help_${d.dataset.help}`] = d.open; }));
+        $$("[data-helpgo]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); helpGo(b.dataset.helpgo); });
         $$("[data-more]").forEach((b) => b.onclick = (e) => {
           e.stopPropagation(); const k = `more_${b.dataset.more}`; open[k] = !open[k]; renderRail();
         });
@@ -4186,6 +4372,8 @@ app.registerExtension({
 
       // ---- the enhancer, captions and system prompts ----
       let LLM = null;               // model files, llama-server, what is loaded, the prompt library
+      const LYRICS = " lyrics";     // enhAbout while Time lyrics listens
+      const TIMING = "Time lyrics is using the graphics card. Wait for it to finish, or press Stop beside it.";
       let enhBusy = "";             // what the LLM is doing right now
       let enhMsg = "", enhErr = false;
       let enhAbout = "";            // the reference being described, or the last one, by its label
@@ -5436,8 +5624,8 @@ app.registerExtension({
         if (root.classList.contains("nx-fill")) unfill();
         window.removeEventListener("focus", lookAgain);
         document.removeEventListener("visibilitychange", onVisible);
-        songAudio.pause(); songAudio.removeAttribute("src"); songSize.disconnect();
-        low.destroy(); up.destroy(); story.destroy(); clearTimeout(storyWait);
+        songAudio.pause(); songAudio.removeAttribute("src"); songSize.disconnect(); roomSize.disconnect();
+        low.destroy(); up.destroy(); lyrics.destroy(); story.destroy(); clearTimeout(storyWait);
         if (_removed) _removed.apply(this, arguments);
       };
 

@@ -25,7 +25,7 @@ const EVENT = "h3mc-story/update";
 export const DEFAULTS = {
   idea: "", dialogue: "", clips: 0, ahead: 6, steer: "", steer_clip: 0, mode: "auto", chain: "my story",
   next_run: "auto", think: false, seed: 1, frames: 124, fps: 24, held: 0, trim: 0,
-  ref_notes: {}, extra_refs: [], song: false, song_start: 0,
+  ref_notes: {}, extra_refs: [], song: false, song_start: 0, word_times: {},
 };
 const SAMPLING = [
   ["temperature", "Temperature", 0, 2, 0.05],
@@ -496,7 +496,8 @@ export function createStoryPanel(host) {
   const syncSong = () => {
     $("[data-dlabel]").textContent = isSong() ? "Lyrics" : "Your dialogue (optional)";
     $('[data-k="dialogue"]').placeholder = isSong()
-      ? "The words sung in clip 1, an empty line, then clip 2's."
+      ? embed ? "The whole song, a line to a row. Time lyrics, under the waveform, then finds when each one is sung."
+        : "The words sung in clip 1, an empty line, then clip 2's."
       : "One spoken line per line, as Name: words. Only these lines are spoken. An empty line starts the next clip's.";
     $("[data-songstart]").hidden = !isSong();
     $("[data-songhint]").hidden = !isSong();
@@ -543,6 +544,7 @@ export function createStoryPanel(host) {
         if (k === "clips") syncAhead();
         if (k === "dialogue" || k === "clips") syncDialogue();
         if (k === "song") syncSong();
+        if (k === "dialogue") host.typed?.();
         host.touch();
       };
     });
@@ -625,6 +627,18 @@ export function createStoryPanel(host) {
   };
   // the clips, the plan and the references. A box being typed in is left
   // alone, and drawn once the typing is over
+  // a button that can lose work asks in itself and wants a second click: a
+  // browser's own question leaves full screen
+  const twice = (b, question, go) => {
+    let timer = null;
+    const was = b.textContent;
+    const calm = () => { clearTimeout(timer); timer = null; b.textContent = was; b.classList.remove("sure"); };
+    b.onclick = () => {
+      if (timer) { calm(); go(); return; }
+      b.textContent = question; b.classList.add("sure");
+      timer = setTimeout(calm, 4000);
+    };
+  };
   const draw = () => {
     const v = view;
     const clips = $("[data-clips]");
@@ -662,7 +676,12 @@ export function createStoryPanel(host) {
           </details>
         </div>`).join("") + joinNote;
     }
-    plan.innerHTML = v.plan ? `<pre>${esc(v.plan)}</pre>` + (v.beats || []).map((b) => `
+    const held = (v.beats || []).filter((b) => b.locked).length, all = v.beats?.length || 0;
+    // both when only some are locked: the one that would do nothing is left out
+    const lockAll = !all ? "" : `<div class="st-row st-lockall" style="align-items:center"><span class="st-dim">${held} of ${all} beats locked</span><span style="flex:1"></span>
+        ${held < all ? `<button data-lockall="1" title="Keep every beat word for word as it is now. With all of them locked, Story skips planning before each clip, so the plan no longer follows how the clips turn out.">\u{1F512} Lock all</button>` : ""}
+        ${held ? `<button data-lockall="" title="Hand every beat back to the LLM, to rewrite as the film goes, the ones you wrote yourself included.">\u{1F513} Unlock all</button>` : ""}</div>`;
+    plan.innerHTML = v.plan ? `<pre>${esc(v.plan)}</pre>` + lockAll + (v.beats || []).map((b) => `
         <div class="st-beat"><span class="n">${b.n}</span><textarea rows="2" data-beat="${b.n}" title="Saved and locked when you click out of the box.">${esc(edits.get(`beat ${b.n}`)?.body.text ?? b.text)}</textarea>
           <button class="st-lock ${b.locked ? "on" : ""}" data-lock="${b.n}" title="${b.locked
             ? "Locked: the LLM keeps this beat word for word. Click to hand it back to the LLM."
@@ -671,8 +690,12 @@ export function createStoryPanel(host) {
       : `<div class="st-dim">The plan is written with clip 1.</div>`;
     addGrips(clips);
     addGrips(plan);
-    clips.querySelectorAll("[data-rewrite]").forEach((b) => b.onclick = () => act("write", { clip: Number(b.dataset.rewrite) },
-      Number(b.dataset.rewrite) < (v.clips.length) ? `Rewrite clip ${b.dataset.rewrite}? The clips after it are dropped.` : null));
+    clips.querySelectorAll("[data-rewrite]").forEach((b) => {
+      const k = Number(b.dataset.rewrite), after = v.clips.length - k;
+      const go = () => act("write", { clip: k });
+      if (after > 0) twice(b, `Drops the ${after === 1 ? "clip" : `${after} clips`} after it. Click again`, go);
+      else b.onclick = go;
+    });
     clips.querySelectorAll("[data-prompt]").forEach((ta) => ta.onchange = () => {
       const k = Number(ta.dataset.prompt);
       const c = (view.clips || []).find((x) => x.clip === k);
@@ -682,6 +705,10 @@ export function createStoryPanel(host) {
       const n = Number(b.dataset.lock);
       const cur = (view.beats || []).find((x) => x.n === n);
       act("edit", { beat: n, lock: !cur?.locked });
+    });
+    plan.querySelectorAll("[data-lockall]").forEach((b) => {
+      if (b.dataset.lockall) b.onclick = () => act("edit", { lock_all: true });
+      else twice(b, "Yours may be rewritten. Click again", () => act("edit", { lock_all: false }));
     });
     plan.querySelectorAll("[data-beat]").forEach((ta) => ta.onchange = () => {
       const n = Number(ta.dataset.beat);
@@ -1083,6 +1110,12 @@ export function createStoryPanel(host) {
   return {
     root,
     bind: bindInputs,                 // the settings came from somewhere else
+    setLyrics: (text, words) => {     // Nexus timed them, or a line was dragged
+      st.dialogue = text; st.word_times = words;
+      $('[data-k="dialogue"]').value = text;
+      syncDialogue();
+      host.touch();
+    },
     load: () => act("state"),
     reload, changed,
     sync: () => { syncSong(); lockButtons(busy || writing); },   // what the host decides changed

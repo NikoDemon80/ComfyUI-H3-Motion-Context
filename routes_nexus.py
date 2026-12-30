@@ -31,6 +31,11 @@
   POST llm/stop        stop the LLM Nexus runs
   GET  llm/now         what Enhance or Describe is doing
   POST llm/cancel      stop that Enhance or Describe
+  GET  lyrics/model    whether the model that times lyrics is there
+  POST lyrics/download get it from Hugging Face in the background
+  POST lyrics/convert  an .lrc into what the box holds
+  POST lyrics/save     the lyrics as an .lrc in the chain's folder
+  POST lyrics/time     when each line and word of the track is sung
   POST enhance         write the enhanced prompt
   POST caption         describe one picture, or a video's first frame
   GET  prompts/text    one system prompt's text
@@ -52,6 +57,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 
 from . import nexus_presets as store
 from . import nexus_registry as reg
@@ -783,6 +789,7 @@ def register_nexus_routes():
     # ---- the enhancer, captions and system prompts (nexus_enhance.py) ----
     from . import nexus_enhance as enh
     from . import nexus_llm as llm
+    from . import nexus_lyrics as lyrics
     from . import nexus_story
     llm.shutdown_at_exit()
 
@@ -858,6 +865,82 @@ def register_nexus_routes():
             return _bad("A package is missing: %s" % e, 500)
         finally:
             llm.REQUEST.release()
+
+    async def _lyrics_job(what, model, work):
+        """As _llm_job, for the model that times lyrics."""
+        if _rendering():
+            return _bad("Wait for the render to finish. It needs the graphics card.", 409)
+        if nexus_story.writing():
+            return _bad("Story is writing a clip. Wait for it to finish.", 409)
+        if not llm.REQUEST.acquire(blocking=False):
+            return _bad("The LLM is still busy with the last request.", 409)
+        try:
+            return web.json_response(await _off(
+                llm.followed, llm.Watch(what), {"model": model, "own_server": False}, work))
+        except (RuntimeError, ValueError, OSError) as e:
+            return _bad(str(e))
+        except ImportError as e:
+            return _bad("A package is missing: %s" % e, 500)
+        finally:
+            llm.REQUEST.release()
+
+    @routes.get(PREFIX + "/lyrics/model")
+    async def _lyrics_model(request):
+        return web.json_response(await _off(lyrics.state))
+
+    @routes.post(PREFIX + "/lyrics/download")
+    @require_same_origin
+    async def _lyrics_download(request):
+        lyrics.start_download()
+        return web.json_response(await _off(lyrics.state))
+
+    @routes.post(PREFIX + "/lyrics/convert")
+    @require_same_origin
+    async def _lyrics_convert(request):
+        data = await _body(request)
+        if data is None:
+            return _bad("Bad request body.")
+        text = str(data.get("text") or "")[:200000]
+        text, words = lyrics.opened(text)
+        return web.json_response({"text": text, "words": words})
+
+    @routes.post(PREFIX + "/lyrics/save")
+    @require_same_origin
+    async def _lyrics_save(request):
+        data = await _body(request)
+        if data is None:
+            return _bad("Bad request body.")
+        words = data.get("words")
+        try:
+            return web.json_response({"file": await _off(
+                lyrics.save, str(data.get("chain") or ""), str(data.get("song") or ""),
+                str(data.get("text") or "")[:200000], words if isinstance(words, dict) else None)})
+        except (OSError, ValueError) as e:
+            return _bad(tidy("Couldn't save the lyrics: %s" % e))
+
+    @routes.post(PREFIX + "/lyrics/time")
+    @require_same_origin
+    async def _lyrics_time(request):
+        data = await _body(request)
+        if data is None:
+            return _bad("Bad request body.")
+        path = refs.input_path(str(data.get("song") or ""))
+        if not path:
+            return _bad("The audio track is not in the input folder any more.")
+        language = str(data.get("language") or "")
+        if language and not re.fullmatch("[a-z]{2,3}", language):
+            return _bad("Unknown language.")
+        text = str(data.get("text") or "")[:200000]
+        if not await _off(lyrics.ready):
+            return _bad("The model that times lyrics isn't downloaded yet.")
+
+        def work(watch):
+            watch.hear("making room")
+            llm.stop()
+            llm.free_own_server(enh.llm_config(user_dir()))
+            llm.free_comfy_memory()
+            return lyrics.time_song(path, text, language, watch, bool(data.get("keep")))
+        return await _lyrics_job("Timing the lyrics", lyrics.NAME, work)
 
     @routes.post(PREFIX + "/enhance")
     @require_same_origin
