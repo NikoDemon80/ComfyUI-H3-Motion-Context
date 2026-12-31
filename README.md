@@ -1402,7 +1402,9 @@ with `--vision dynamic` and a context of 24576 or more. Nexus tells it to
 unload its model before every render, and it loads again when it's next
 needed. Switch that off under the address if Basalt runs on another card or
 computer. Any other server of your own works too, but keeps its memory
-during renders.
+during renders, unless its `/health` says `"unload": true` and it answers
+`POST /unload` the same way (a proxy or another engine exposing that
+capability).
 
 **Ollama** works the same way: type its address, such as
 `http://127.0.0.1:11434`, and the model's name as `ollama list` shows it.

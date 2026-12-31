@@ -432,6 +432,16 @@ def main():
                 {"own_server": True, "url": where, "own_unload": False})) and not asked)
             now["service"] = "other"
             check("any other server is left alone", not llm.free_own_server(mine) and not asked)
+            # a server that is not Basalt but announces "unload": true (a proxy
+            # in front of another engine, for example) is asked the same way
+            now["service"], now["unload"], now["loaded"] = "strata", True, True
+            check("a server announcing unload needs no room", not llm.needs_room(mine))
+            check("a server announcing unload is asked", llm.free_own_server(mine) and asked == [("/unload", "application/json", None)], asked)
+            now["loaded"] = False
+            check("room is made before it loads again", llm.server_url(mine) == "http://" + where and cleared == [1, 1])
+            now["loaded"], now["unload"] = True, False
+            asked.clear()
+            check("a server without the capability is left alone", not llm.free_own_server(mine) and not asked)
             check("llama-server's setup asks nothing", not llm.free_own_server(llm.config({"url": where})) and not asked)
         finally:
             srv.shutdown()

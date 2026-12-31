@@ -813,10 +813,21 @@ def _own_url(cfg):
     return server_address(cfg["url"])
 
 
+def _can_unload(told):
+    """Whether this server said it can give its model back through /unload.
+    Basalt says so by its name; any other server (a proxy, another engine)
+    says so with "unload": true in its /health."""
+    if not isinstance(told, dict):
+        return False
+    if told.get("service") == "basalt":
+        return True
+    return told.get("unload") is True
+
+
 def basalt(cfg):
-    """What Basalt says of itself (its /health), when the user's own server
-    is one and Nexus may unload it, or None. Asks nothing of any other
-    setup."""
+    """What the user's own server says of itself (its /health), when it is
+    one that can unload its model ("service": "basalt", or "unload": true),
+    or None. Asks nothing of any other setup."""
     if not (cfg["own_server"] and cfg.get("url") and cfg.get("own_unload", True)):
         return None
     try:
@@ -825,7 +836,7 @@ def basalt(cfg):
         told = json.loads(body.decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
         return None
-    return told if isinstance(told, dict) and told.get("service") == "basalt" else None
+    return told if _can_unload(told) else None
 
 
 def needs_room(cfg):
