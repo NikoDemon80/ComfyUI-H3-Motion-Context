@@ -250,10 +250,12 @@ def _upstream_file(graph, link, ext, hops=8):
 
 def media_files(graph):
     """The reference videos and sounds wired into H3's Reference to Video
-    node, as [{"kind": "Video" or "Audio", "n", "name", "load", "sound"}],
-    each kind numbered from 1 in H3's order. name is None when the file
-    can't be found; load holds its loader's settings; sound says whether a
-    video's own soundtrack is wired too."""
+    node, as [{"kind": "Video" or "Audio", "n", "slot", "name", "load",
+    "sound"}], numbered as H3 does: the videos' own sound counts first, so
+    with one of those the first sound is <Audio 2>. slot counts the sounds
+    alone. name is None when the file can't be found; load holds its
+    loader's settings; sound is the number of a video's own soundtrack, 0
+    when it isn't wired."""
     out = []
     for _, node in nodes_of(graph, REF_NODE):
         ins = node.get("inputs") or {}
@@ -262,12 +264,14 @@ def media_files(graph):
             return sorted((int(m.group(1)), v) for k, v in ins.items() if isinstance(v, list)
                           for m in [re.search(kind + r"_(\d+)$", k)] if m)
         tracks = {n for n, _ in wired("ref_video_audio")}
+        heard = 0
         for i, (slot, link) in enumerate(wired("ref_video"), start=1):
             name, load = _upstream_file(graph, link, CLIP_EXT)
-            out.append({"kind": "Video", "n": i, "name": name, "load": load,
-                        "sound": slot in tracks})
+            heard += slot in tracks
+            out.append({"kind": "Video", "n": i, "slot": 0, "name": name, "load": load,
+                        "sound": heard if slot in tracks else 0})
         for i, (_, link) in enumerate(wired("ref_audio"), start=1):
-            out.append({"kind": "Audio", "n": i, "load": {}, "sound": False,
+            out.append({"kind": "Audio", "n": heard + i, "slot": i, "load": {}, "sound": 0,
                         "name": _upstream_file(graph, link, SOUND_EXT)[0]})
         if out:
             break

@@ -8,6 +8,7 @@ chain written against a stand-in LLM. Torch-free, ComfyUI-free.
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -101,6 +102,125 @@ def _raise(x):
 
 
 def main():
+    # ---- speaker IDs: a person's <Subject N> and S# are one number ----
+    L = lambda *ls: [{"speaker": w, "text": t} for w, t in ls]
+    first = L(("Marcus", "What's this one about?"), ("Lena", "Some true crime doc."), ("Marcus", "Right,"))
+    ids = lambda ls, before, *a: [l.get("sid") for l in eng.with_ids(ls, before, *a)]
+    plan = ("CHARACTERS:\n- Marcus: The bandmate from <Picture 2>, gravelly\n- Lena: The woman from Picture 1\n"
+            "- Delivery Guy: a young man\nSETTING: a couch")
+    who = eng.plan_people(plan)
+    check("people are numbered by their picture", who == {"Lena": 1, "Marcus": 2}, who)
+    check("by the plan when it names none, nobody off-screen", eng.plan_people(
+        "CHARACTERS:\n- Elena: tall\n- Ben (off-screen), dry\n- Mark: short\nSETTING: x") == {"Elena": 1, "Mark": 2})
+    given = eng.with_ids(first, [], who)
+    check("the second person keeps their number when they speak first", [l["sid"] for l in given] == ["S2", "S1", "S2"]
+          and "sid" not in first[0], given)
+    t = eng.required_dialogue(given, {}, 8, subjects=eng.people_note(who, True))
+    check("the writer is told who is who", "Marcus (S2): What's this one about?" in t and "Lena (S1): Some true crime doc." in t
+          and "in this order: <Subject 1> Lena, <Subject 2> Marcus." in t and "same number as their <Subject N>" in t, t)
+    check("no subject tags where the format has none, and the speaking order counts", "<Subject" not in
+          eng.required_dialogue(eng.with_ids(first, []), {}, 8) and ids(first, []) == ["S1", "S2", "S1"])
+    check("someone without a reference comes after", ids(L(("Delivery Guy", "Pizza.")), [], who, 3) == ["S4"])
+    defs = ("subject_definitions:\n<Subject 1> Lena: the woman beside Marcus.\n<Subject 2> = Marcus, next to Lena.\n"
+            "<Subject 3> The couch Lena sits on.\n\nretention_analysis:\n<Subject 1>: Marcus.\n")
+    check("read back from a prompt", eng.prompt_people(defs, ["Marcus", "Lena", "Guy"]) == {"Lena": 1, "Marcus": 2},
+          eng.prompt_people(defs, ["Marcus", "Lena", "Guy"]))
+    p1 = ("<Subject 2> (S1) asks: <d>[en]What's this one about?</d> <Subject 1> (Lena) (S2) says: "
+          "<d>[en]Some true crime doc.</d> A voice (S3) adds: <d>[en]Hm.</d> Marcus (S1) nods.")
+    check("a prompt's IDs follow its subjects", eng.match_ids(p1) == p1.replace("(S1)", "(Sx)").replace("(S2)", "(S1)").replace("(Sx)", "(S2)"),
+          eng.match_ids(p1))
+    off = "A voice (S1) calls: <d>[en]Hey.</d> <Subject 1> (S2) says: <d>[en]Hi.</d> The voice (S1) again."
+    check("a speaker who is no subject makes room", eng.match_ids(off) == off.replace("(S1)", "(S3)").replace("(S2)", "(S1)"), eng.match_ids(off))
+    check("one that is right, or has no subjects, stays", eng.match_ids(eng.match_ids(p1)) == eng.match_ids(p1)
+          and eng.match_ids("A man (S2) says: <d>x</d>") == "A man (S2) says: <d>x</d>")
+    one = [{"clip": 1, "prompt": p1, "lines": first}]
+    check("without subjects an earlier prompt's own IDs are kept", ids(L(("Lena", "Pizza!"), ("Guy", "Large?"), ("marcus", "Yes.")), one) == ["S2", "S3", "S1"])
+    check("the order heard counts when a prompt has no IDs", ids(L(("Lena", "Hi.")), [dict(one[0], prompt="x")]) == ["S2"])
+    stray = [{"clip": 1, "prompt": p1, "lines": L(("S1", "What's this one about?"))}]
+    check("no guessing after a clip made without Story, unless its subjects are named", ids(L(("Lena", "Hi.")), stray) == [None]
+          and ids(L(("Lena", "Hi.")), stray, {"Lena": 1}) == ["S1"])
+    check("a line nobody is named for has none", ids(L(("", "Hi.")), []) == [None])
+    w = eng.required_song(eng.with_ids([{"speaker": "Ben", "text": "la la", "at": 1.5}], []), 1, "")
+    check("sung lines too", "Ben (S1): la la  (sung from 1.5 s)" in w and "same number as" in w, w)
+
+    # ---- every line has its speaker named ----
+    D = "subject_definitions:\n<Subject 1> Elena is a woman.\n<Subject 2> Mark is a man.\n\ndetailed_description:\n"
+    two = L(("Mark", "How's it looking?"), ("Elena", "It's coming."))
+    fill = lambda body, ls=two: eng.name_speakers(D + body, ls, ["Elena", "Mark", "Guy"])[len(D):]
+    M = "At [00:02.5], <Subject 2> (S2) asks: <d>[en]How's it looking?</d> "
+    for was, now in (
+            ("She looks out. She answers slowly, per <Audio 2>: ", "She looks out. <Subject 1> (S1) answers slowly, per <Audio 2>: "),
+            ("Elena answers: ", "<Subject 1> (S1) answers: "),
+            ("<Subject 1> answers: ", "<Subject 1> (S1) answers: "),
+            ("As wind rises, <Subject 1> says to <Subject 2>: ", "As wind rises, <Subject 1> (S1) says to <Subject 2>: "),
+            ("Turning her head, she says: ", "Turning her head, she says, <Subject 1> (S1) says: "),
+            ("", "<Subject 1> (S1) says: ")):
+        t = fill(M + was + "<d>[en]It's coming.</d> End.")
+        check("speaker filled in: %r" % was, t.replace("  ", " ") == M + now + "<d>[en]It's coming.</d> End.", t)
+    good = M + "<Subject 1> (S1) says: <d>[en]It's coming.</d>"
+    check("one that's there is left alone", fill(good) == good)
+    same = M + "He waits. <d>[en]And?</d>"
+    check("so is the same person going on", fill(same, L(("Mark", "How's it looking?"), ("Mark", "And?"))) == same)
+    odd = M + "He shouts: <d>[en]Made up.</d> Someone calls: <d>[en]Pizza!</d>"
+    check("and a line nobody gave, or someone who is no subject", fill(odd, two + L(("Guy", "Pizza!"))) == odd)
+
+    # ---- typed dialogue: the planner knows each line's clip ----
+    t = eng.dialogue_plan("Ana: One two three four five six.\nBen: Seven eight nine ten.\nAna: Eleven twelve.", 0, lambda n: 3.0 if n == 1 else 2.5)
+    check("laid out by what fits", t.startswith("Laid out by clip.\nClip 1: Ana: One two three four five six.\nClip 2: Ben: Seven eight")
+          and t.endswith("Any clip after that: no one speaks"), t)
+    check("as typed without the room, and nothing when empty", eng.dialogue_plan("Ana: Hi.") == "Ana: Hi."
+          and eng.dialogue_plan("", 0, lambda n: 3) == "none")
+    check("only the film's clips", "Clip 2" not in eng.dialogue_plan("Ana: One two three four five six.\nBen: Seven eight nine ten.", 1, lambda n: 3.0))
+
+    # ---- saved voices: who gets one, and how the prompt names it ----
+    V = lambda room=3, first=1, *names: {"room": room, "first": first, "list": [{"id": n.lower(), "name": n} for n in names]}
+    got = lambda *a: [[(v["name"], v["n"]) for v in a_] if i == 0 else a_ for i, a_ in enumerate(eng.pick_voices(*a))]
+    talk = L(("Marcus", "Hi."), ("Lena", "Hello there, you."), ("Marcus", "Yes."))
+    check("only the people who speak, in the order they do", got(talk, V(3, 2, "Ben", "Lena", "Marcus"), []) == [[("Marcus", 2), ("Lena", 3)], []])
+    check("or the order of their subjects, whoever speaks first", got(talk, V(3, 1, "Ben", "Lena", "Marcus"), [], {"Lena": 1, "Marcus": 2})
+          == [[("Lena", 1), ("Marcus", 2)], []])
+    check("when there's no room for all, most words win", got(talk, V(1, 3, "Lena", "Marcus"), []) == [[("Lena", 3)], ["Marcus"]])
+    check("nobody speaks, no voices", got([], V(3, 1, "Lena"), []) == [[], []] and got(talk, None, []) == [[], []])
+    check("a longer form of a name", got(L(("Ana Ruiz", "Hi.")), V(3, 1, "Ana"), ["Ana Ruiz", "Ben"])[0] == [("Ana", 1)])
+    check("not when it could be someone else", got(L(("Ana Ruiz", "Hi.")), V(3, 1, "Ana"), ["Ana Ruiz", "Ana Lopez"])[0] == [])
+    check("the plan's names", eng.cast("CHARACTERS:\n- **Lena**: tall\n- Ben (off-screen), dry\n- Delivery Guy (off-screen initially): young\nSETTING: x\n- no")
+          == ["Lena", "Ben", "Delivery Guy"])
+    old = "subject_definitions:\n<Subject 1> Lena.\n<Audio 1> Lena's voice.\n<Audio 2> Marcus's voice.\n\nBody: Lena in <Audio 1>, Marcus in <Audio 2>."
+    was = [{"id": "l", "name": "Lena", "n": 1}, {"id": "m", "name": "Marcus", "n": 2}]
+    now = eng.voices_now(old, was, [{"id": "m", "name": "Marcus", "n": 1}])
+    check("the last prompt is shown with this clip's numbers", "<Audio 1> Marcus's voice." in now and "<Audio 2>" not in now
+          and "Lena in Lena's own voice, Marcus in <Audio 1>" in now and "<Audio 1> Lena" not in now, now)
+
+    class Voiced(FakeLLM):
+        """Names the sounds it is told of, or the ones in `say`."""
+        say = None
+
+        def ask(self, system, text, *a, **k):
+            out = FakeLLM.ask(self, system, text, *a, **k)
+            if "REQUIRED DIALOGUE" not in text or system.startswith("You repair"):
+                return out
+            heard = re.findall(r"^<Audio (\d+)> a recording of (\w+)", text, re.M) if self.say is None else self.say
+            return out.replace("N/A", "\n".join("<Audio %s> (%s): fully_copy - the voice." % h for h in heard) or "N/A", 1)
+    vjob = {"idea": "two hunters", "dialogue": "", "clips": 0, "steer": "", "mode": "ref", "refs": [], "frames": 124,
+            "fps": 24, "held": 22, "trim": 17, "think": False, "seed": 3, "voices": V(3, 1, "Ben", "Ana", "Zoe")}
+    llm, d = Voiced(), eng.new_story()
+    e, n = eng.write_clip(llm, d, 1, vjob)
+    w = [c for c in llm.calls if "USER'S REQUEST: " in c["text"]][-1]["text"]
+    check("Story names the voices of who speaks", [(v["name"], v["n"]) for v in e["voices"]] == [("Ana", 1), ("Ben", 2)]
+          and "<Audio 1> a recording of Ana's voice" in w and "Zoe" not in w, (e["voices"], w[-900:]))
+    check("and never as a copy", "<Audio 1> (Ana): reference" in e["prompt"] and "fully_copy" not in e["prompt"], e["prompt"])
+    e, _ = eng.write_clip(llm, d, 2, dict(vjob, ending={"jpgs": [b"1"], "notes": ["a"]}))
+    w = [c for c in llm.calls if c["system"].startswith("You write the prompt for the next")][-1]["text"]
+    check("the next clip has only its own speaker's, numbered anew", [(v["name"], v["n"]) for v in e["voices"]] == [("Ben", 1)]
+          and "<Audio 2>" not in w and "<Audio 1> (Ana)" not in w, (e["voices"], w))
+    llm, d = Voiced(), eng.new_story()
+    llm.say = [("2", "Ben")]
+    e, n = eng.write_clip(llm, d, 1, vjob)
+    asked = [c["text"] for c in llm.calls if "LAST DRAFT WAS REJECTED" in c["text"]]
+    check("a voice the prompt leaves out is asked for, then not sent", len(asked) == 1 and "It never used <Audio 1>" in asked[0]
+          and [(v["name"], v["n"]) for v in e["voices"]] == [("Ben", 1)] and "<Audio 1> (Ben)" in e["prompt"]
+          and "doesn't use the saved voice of Ana" in n, (n, e["voices"]))
+
     # ---- dialogue fitting ----
     q = [{"speaker": "A", "text": "One two three four."},
          {"speaker": "B", "text": "Five six, seven eight nine ten."}]
@@ -157,7 +277,7 @@ def main():
     e1, note = eng.write_clip(llm, data, 1, job)
     first_writer = [c for c in llm.calls if "USER'S REQUEST: " in c["text"]][-1]["text"]
     check("clip 1: required dialogue first, plan, refs, duration",
-          first_writer.startswith("REQUIRED DIALOGUE") and "Ana: Okay so, this is it. The strip, finally." in first_writer
+          first_writer.startswith("REQUIRED DIALOGUE") and "Ana (S1): Okay so, this is it. The strip, finally." in first_writer
           and "<Picture 1> image: a woman in a red coat" in first_writer
           and "<Picture 2> image: the diner" in first_writer
           and "Video duration: 5.17 seconds." in first_writer, first_writer)
@@ -166,15 +286,19 @@ def main():
     check("the rest of the exchange waits", e1["queue_after"][0]["speaker"] == "Ben", e1)
     check("clip 2 needs an ending", raises(lambda: eng.write_clip(llm, data, 2, dict(job, ending=None)), "ending"))
     ending = {"jpgs": [b"\xff\xd8a"] * 5, "notes": ["Frame %d of 5" % i for i in range(1, 6)]}
-    e2, _ = eng.write_clip(llm, data, 2, dict(job, ending=ending, steer="she stands up"))
+    at1 = json.dumps(data)
+    e2, _ = eng.write_clip(llm, json.loads(at1), 2, dict(job, ending=ending, steer="she stands up"))
     cont = [c for c in llm.calls if c["system"].startswith("You write the prompt for the next")][-1]["text"]
-    check("clip 2: required dialogue (cut line), plan, history, motion, steer",
-          cont.startswith("REQUIRED DIALOGUE") and "Ben (off-screen): that an hour ago, honestly," in cont
-          and "(BEAT 2): beat 2 happens" in cont and "=== CLIP 1 PROMPT (already made) ===" in cont
-          and "MOTION from 5 frames" in cont and "DIRECTION\nshe stands up" in cont, cont)
+    check("clip 2 gets the steer", "DIRECTION\nshe stands up" in cont and e2["lines"] == [], cont)
     plans = [c["text"] for c in llm.calls if c["system"].startswith("You plan short films")]
     check("the planner gets the steer, for its own clip only", "DIRECTION" not in plans[0]
           and plans[-1].endswith("DIRECTION\nFor clip 2: she stands up"), plans[-1])
+    e2, _ = eng.write_clip(llm, data, 2, dict(job, ending=ending))
+    cont = [c for c in llm.calls if c["system"].startswith("You write the prompt for the next")][-1]["text"]
+    check("clip 2: required dialogue (cut line), plan, history, motion",
+          cont.startswith("REQUIRED DIALOGUE") and "Ben (off-screen) (S2): that an hour ago, honestly," in cont
+          and "(BEAT 2): beat 2 happens" in cont and "=== CLIP 1 PROMPT (already made) ===" in cont
+          and "MOTION from 5 frames" in cont and "she stands up" not in cont, cont)
     talk = FakeLLM()
     eng.write_dialogue(talk, data, 2, [], data["clips"][:1], "", 4, 1, None, "she stands up")
     eng.write_dialogue(talk, data, 2, [], data["clips"][:1], "", 4, 1, None)
@@ -187,9 +311,70 @@ def main():
     check("clip 3 finishes the cut line", e3["lines"] and e3["lines"][0]["text"].startswith("and we're still"), e3["lines"])
     e2b, _ = eng.write_clip(llm, data, 2, dict(job, ending=ending, seed=9))
     check("rewriting clip 2 drops clip 3", len(data["clips"]) == 2)
+    check("each clip keeps the seed it was written with", (e1["seed"], e2b["seed"]) == (3, 9), (e1["seed"], e2b["seed"]))
+
+    # ---- talk written anew: Rewrite, a beat of your own, a steer ----
+    class Anew(FakeLLM):
+        says = "Ben: that yesterday too, and I believed you."
+
+        def ask(self, system, text, pictures=(), labels=(), seed=1, think=None):
+            out = super().ask(system, text, pictures, labels, seed, think)
+            return self.says if system.startswith("You write the spoken words") else out
+
+    def anew(says="", **more):
+        d, m = json.loads(at1), Anew()
+        m.says = says or Anew.says
+        for f in more.pop("first", ()):
+            f(d, m)
+        e, _ = eng.write_clip(m, d, 2, dict(job, ending=ending, **more))
+        return d, e, "\n".join(c["text"] for c in m.calls if c["system"].startswith("You write the spoken")), m
+
+    old = json.loads(at1)["clips"][0]
+    half, rest = old["lines"][-1]["text"], old["queue_after"][0]["text"]
+    write2 = lambda d, m: eng.write_clip(m, d, 2, dict(job, ending=ending))
+    own = lambda d, m: eng.set_beat(d, 2, "Ana storms off")
+    said = lambda e: " ".join(l["text"] for l in e["lines"])
+    d, e, talk, _ = anew()
+    check("a normal next clip finishes what was waiting", said(e).startswith(rest[:10]) and "CUT OFF" not in talk, e["lines"])
+    for name, more in (("Rewrite", {"rewrite": True, "first": [write2]}), ("your own beat", {"first": [own]}),
+                       ("a steer", {"steer": "she stands up"})):
+        d, e, talk, m = anew(**more)
+        last = talk.split("USER'S REQUEST")[-1]
+        check(name + ": the waiting lines are gone, the cut line gets a new ending",
+              said(e).startswith("that yesterday too") and rest[:15] not in said(e) and e["lines"][0]["cont"]
+              and '"%s"' % half in last and "Ben was in the middle" in last and rest[:15] not in last, (e["lines"], last))
+        check(name + ": clip 1 no longer lists them as waiting", d["clips"][0]["queue_after"] == [] and d["clips"][0]["cut"])
+        plan = [c["text"] for c in m.calls if c["system"].startswith("You plan short films")][-1]
+        check(name + ": nor does the plan", "STILL TO BE SPOKEN\nnone" in plan, plan)
+        e, _ = eng.write_clip(m, d, 2, dict(job, ending=ending, rewrite=True, steer=""))
+        check(name + ": and again, still from the cut", m.calls and e["lines"][0]["cont"]
+              and "CUT OFF" in [c["text"] for c in m.calls if c["system"].startswith("You write the spoken")][-1])
+    d, e, _, _ = anew("SILENCE", first=[own])
+    check("a beat of your own can be silent", e["lines"] == [] and e["queue_after"] == [], e)
+    d, e, _, _ = anew("Ana: Stop it.", first=[own])
+    check("someone else can cut in", e["lines"] == [{"speaker": "Ana", "text": "Stop it."}], e["lines"])
+    d, e, _, _ = anew("Ben: %s that yesterday." % half, first=[own])
+    check("words already heard aren't said twice", said(e).startswith("that yesterday"), e["lines"])
+    for name, f in (("a locked beat", lambda d, m: eng.set_beat(d, 2, lock=True)),
+                    ("Lock all", lambda d, m: eng.lock_beats(d, True)),
+                    ("a beat saved unchanged", lambda d, m: eng.set_beat(d, 2, d["beats"]["2"])),
+                    ("a beat handed back", lambda d, m: (own(d, m), eng.set_beat(d, 2, lock=False))),
+                    ("Unlock all", lambda d, m: (own(d, m), eng.lock_beats(d, False))),
+                    ("another clip's beat", lambda d, m: eng.set_beat(d, 4, "The end"))):
+        d, e, _, _ = anew(first=[f])
+        check(name + " keeps the conversation going", said(e).startswith(rest[:10]), e["lines"])
+    d, m = eng.new_story(), Anew()
+    MINE = "Ana: One two three four five six seven, eight nine ten eleven twelve thirteen.\nBen: Fine."
+    a, _ = eng.write_clip(m, d, 1, dict(job, dialogue=MINE))
+    eng.write_clip(m, d, 2, dict(job, dialogue=MINE, ending=ending))
+    left = [l["text"] for l in d["clips"][1]["lines"]]
+    own(d, m)
+    b, _ = eng.write_clip(m, d, 2, dict(job, dialogue=MINE, ending=ending, rewrite=True, steer="louder"))
+    check("your own lines are always said", left and [l["text"] for l in b["lines"]] == left
+          and not any(c["system"].startswith("You write the spoken") for c in m.calls), (a["queue_after"], b["lines"]))
 
     # your own lines only
-    data2 = eng.new_story()
+    llm, data2 = FakeLLM(), eng.new_story()
     UD = "Ana: Okay. This is the place.\nBen: Finally. I thought we were lost forever and ever, honestly.\nAna: We were."
     u1, _ = eng.write_clip(llm, data2, 1, dict(job, dialogue=UD))
     asked = [c for c in llm.calls[-6:] if c["system"].startswith("You write the spoken words")]
@@ -644,7 +829,7 @@ def main():
     e1, _ = eng.write_clip(llm, d, 1, job)
     eng.write_clip(llm, d, 2, dict(job, ending=end))
     pm = plans(llm)[-1]
-    check("planner told the waiting lines and their clips", "STILL TO BE SPOKEN\nThey run from clip 2 into clip 3.\nBen: that an hour" in pm, pm[-700:])
+    check("planner told the waiting lines and their clips", "STILL TO BE SPOKEN\nClip 2: Ben: that an hour" in pm and "\nClip 3: Ben: " in pm, pm[-700:])
     check("nothing waiting", eng.waiting_note([], 2, 5.0) == "none")
 
     # ---- your edit of a prompt is what was said ----
@@ -764,7 +949,7 @@ def main():
     check("no dialogue is written for a song", not [c for c in llm.calls if c["system"].startswith("You write the spoken words")])
     check("planner told what's sung in each clip", "SONG\nThe film is a music video for a finished song.\nClip 1: Started" in plans(llm)[-1]
           and "Clip 2: no singing" in plans(llm)[-1] and "USER DIALOGUE" not in plans(llm)[-1], plans(llm)[-1])
-    check("videos and sounds are in the inventory", "<Video 1> video clip: a dancer spins on a rooftop Its own sound is used with it." in w
+    check("videos and sounds are in the inventory", "<Video 1> video clip: a dancer spins on a rooftop Its own sound is used with it, as <Audio 1>." in w
           and "<Audio 1> audio: the song this music video is performed to, used in full." in w, w[-500:])
     e2, _ = eng.write_clip(llm, d, 2, dict(sjob, ending=end))
     w = [c for c in llm.calls if c["system"].startswith("You write the prompt for the next")][-1]["text"]

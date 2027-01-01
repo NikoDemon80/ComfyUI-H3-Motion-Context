@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import types
+from unittest.mock import patch
 
 _PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_PKG_DIR, "tests"))
@@ -133,6 +134,9 @@ def main():
           and "<Picture 2> image: " in msg and "Used as a scene reference" in msg and "<Picture 3>" not in msg, msg[-900:])
     check("video and sound references", "<Video 1> video clip: a dancer spins on a rooftop" in msg
           and "Its own sound" not in msg and "<Audio 1> audio: Ana's voice" in msg, msg[-900:])
+    with patch.object(nx.refs, "has_sound", lambda name: True):
+        m = [(x["kind"], x["n"], x["sound"]) for x in nx.NexusWhere(state(ref_videos=[{"name": "walk.mp4"}]), "io").media_files()]
+    check("a heard video's sound is <Audio 1>, your sound <Audio 2>", m == [("Video", 1, 1), ("Audio", 2, 0)], m)
     check("RefMods are told to the LLM", "style: neon light" in msg, msg[-400:])
     check("progress steps reach the strip", SAID[0]["stage"] == "story" and SAID[-1]["state"] == "done"
           and any(s["note"] for s in SAID[1:-1]) if len(SAID) > 2 else SAID[-1]["state"] == "done", SAID)
@@ -238,6 +242,25 @@ def main():
     check("Clear latents keeps a story that is written", len(eng.load(w.path)["clips"]) == 1)
     w.wipe()
     check("Start over with no clips left leaves no file", not os.path.exists(w.path))
+
+    # ---- saved voices, all the way to the render ----
+    d = nx.voices.folder("talk")
+    os.makedirs(d)
+    open(os.path.join(d, "a.wav"), "wb").close()
+    nx.voices._write("talk", [{"id": "a", "name": "Ana", "file": "a.wav"}, {"id": "z", "name": "Zoe", "file": "a.wav"}])
+    s = state(chain_folder="talk", ref_audios=[], ref_videos=[])
+    was, LLM.ask = LLM.ask, lambda system, text, *a, **k: was(system, text, *a, **k) + (
+        "\nAna's voice is the one in <Audio 1>." if "<Audio 1> a recording of Ana's voice" in text else "")
+    p, out = run(s)
+    LLM.ask = was
+    check("the render gets the voices of who speaks", [(v["name"], v["n"]) for v in nx.voices.sent(out)] == [("Ana", 1)]
+          and "<Audio 1>" in p, (p, out["story_voices"]))
+    w = nx.NexusWhere(s, "io")
+    v = story.view(w, eng.load(w.path))
+    check("the card and the names to pick from", v["clips"][0]["voices"][0]["name"] == "Ana" and v["cast"][0] == "Ana", v["cast"])
+    p2, out = run(dict(s, ref_audios=[{"name": "voice.wav"}]))
+    check("run again with a sound added: the voice moves up", "<Audio 2>" in p2 and "<Audio 1>" not in p2
+          and [v["n"] for v in nx.voices.sent(out)] == [2] and eng.load(w.path)["clips"][0]["prompt"] == p2, p2)
 
     # ---- the LLM is shared ----
     order = []

@@ -42,7 +42,7 @@ Dialogue
 - Speak each line at a normal conversational pace, its words running on from one to the next. REQUIRED DIALOGUE says how long the lines take and where the rest of the clip's time goes: fill that time with action there. A pause between two lines lasts only as long as the reaction in it.
 - When the clip is part of a music video, REQUIRED DIALOGUE holds the words sung in it and says how they are written. The song is the clip's whole sound: the performance follows it, and nothing is added to it.
 - A speaker marked off-screen, in REQUIRED DIALOGUE or in the STORY PLAN, such as the person holding the camera, is heard but never seen. Write their lines as off-screen speech in the format's notation for a voice with no visible speaker: their own speaker ID, a short description of their voice in place of a subject tag, and right after each line a statement that the on-screen character's lips stay closed. Never tag their lines with an on-screen subject's tag, and never show their face.
-- Each subject tag speaks only that subject's own lines. Keep each speaker's ID and voice description the same as in earlier clips.
+- Each subject tag speaks only that subject's own lines. Write every line of a person on screen under the tag defined as the person REQUIRED DIALOGUE names for it, with the speaker ID given after the name. A subject's speaker ID has the subject's number, whatever order people speak in. Keep each speaker's ID and voice description the same as in earlier clips.
 - Write dialogue in the same notation the previous prompt uses.
 
 Output

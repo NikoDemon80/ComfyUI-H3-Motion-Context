@@ -74,7 +74,7 @@ STEPS = {
     "dialogue-insert": "Repairing the spoken lines",
 }
 
-DEFAULT_UI = {"idea": "", "dialogue": "", "clips": 0, "ahead": 6, "steer": "", "steer_clip": 0, "mode": "auto",
+DEFAULT_UI = {"idea": "", "dialogue": "", "clips": 0, "ahead": 6, "steers": {}, "steer": "", "steer_clip": 0, "mode": "auto",
               "chain": "my story", "next_run": "auto", "think": False, "seed": 1,
               "frames": 124, "fps": 24.0, "held": 0, "trim": 0,
               "ref_notes": {}, "extra_refs": [], "song": False, "song_start": 0.0,
@@ -100,6 +100,10 @@ def parse_ui(text):
             if k in out and v is not None:
                 out[k] = v
     out["ref_notes"] = out["ref_notes"] if isinstance(out["ref_notes"], dict) else {}
+    # {clip: what should happen in it}
+    out["steers"] = {int(k): str(v).strip()[:4000] for k, v in out["steers"].items()
+                     if re.fullmatch(r"[1-9]\d{0,3}", str(k)) and str(v or "").strip()} \
+        if isinstance(out["steers"], dict) else {}
     out["extra_refs"] = [str(x) for x in out["extra_refs"]
                          if isinstance(x, str)][:9] if isinstance(out["extra_refs"], list) else []
     for k, lo, hi in (("clips", 0, 500), ("ahead", 1, 20), ("seed", 1, 2 ** 32 - 1), ("frames", 9, 4000),
@@ -284,7 +288,7 @@ class StoryLLM:
                 temperature=cfg["temperature"], model=model, sampling=cfg["sampling"],
                 thinking=thinking, seed=seed, timeout=CHAT_SECONDS, timings=told)
         try:
-            return chat(thinking)
+            return self.llm.with_room(cfg, lambda: chat(thinking), lambda: _make_room(cfg))
         except self.llm.CutOff:
             if not thinking:
                 raise
@@ -542,39 +546,30 @@ class Where:
     # the clip the panel's Rewrite is writing, 0 for anything else
     asked = 0
 
-    def steer_text(self):
-        return str(self.ui["steer"] or "").strip()
-
     def steer_next(self, data):
-        """The clip a steer is for when the user hasn't picked one: the
-        first that isn't rendered yet."""
+        """The clip the panel's steer box starts on: the first that isn't
+        rendered yet."""
         return next((c["clip"] for c in data["clips"] if not self.rendered(data, c["clip"])),
                     self.next_to_write(data))
 
-    def steer_target(self, data):
-        """The one clip the steer is for, or 0 without one. Once used it
-        stays that clip's, until the text or the clip number is changed."""
-        text, picked = self.steer_text(), self.ui["steer_clip"]
-        if not text:
-            return 0
-        used = data.get("steer_used") or {}
-        if used.get("text") == text and picked in (0, used.get("clip")):
-            return used.get("clip", 0)
-        return picked or self.steer_next(data)
-
-    def steer_waits(self, data, k):
-        """Whether the steer is for clip k and its prompt was written
-        without it."""
-        used = data.get("steer_used") or {}
-        return self.steer_target(data) == k and (used.get("text"), used.get("clip")) != (
-            self.steer_text(), k)
+    def steers(self, data):
+        """{clip: its steer}. A workflow from 1.3 and before has one steer
+        and the clip it was for."""
+        text, picked = str(self.ui["steer"] or "").strip(), self.ui["steer_clip"]
+        if self.ui["steers"] or not text:
+            return self.ui["steers"]
+        was = next((k for k, t in used_steers(data).items() if t == text and picked in (0, k)), 0)
+        return {was or picked or self.steer_next(data): text}
 
     def steer(self, data, k):
-        """The steer clip k is written with. Rewrite on a clip's card uses it
-        for that clip, unless the user picked another."""
-        used = (data.get("steer_used") or {}).get("text") == self.steer_text()
-        mine = self.asked == k and not self.ui["steer_clip"] and not used
-        return self.steer_text() if mine or self.steer_target(data) == k else ""
+        """The steer clip k is written with, or ""."""
+        return self.steers(data).get(k, "")
+
+    def steer_waits(self, data, k):
+        """Whether clip k has a steer and its prompt was written without
+        it."""
+        steer = self.steer(data, k)
+        return bool(steer) and used_steers(data).get(k) != steer
 
     def run_clip(self, data):
         """The clip this run renders."""
@@ -708,7 +703,7 @@ class Where:
             return {}
         out = {"<Picture %d>" % r["n"]: src.file_stamp(r["name"]) for r in self.wired_refs()}
         for m in self.media_files():
-            if not (self.ui["song"] and m["kind"] == "Audio" and m["n"] == 1):
+            if not (self.ui["song"] and m["slot"] == 1):
                 out["<%s %d>" % (m["kind"], m["n"])] = src.file_stamp(m["name"])
         return out
 
@@ -730,7 +725,7 @@ class Where:
                 if m["kind"] == "Video" and not note.strip() else ([], [])
             out.append({"kind": m["kind"], "n": m["n"], "note": note, "sound": m["sound"],
                         "jpgs": jpgs, "labels": labels,
-                        "song": bool(self.ui["song"]) and m["kind"] == "Audio" and m["n"] == 1})
+                        "song": bool(self.ui["song"]) and m["slot"] == 1})
         return out
 
     def keyframes(self):
@@ -759,12 +754,21 @@ class Where:
                 "audio": next((m["n"] for m in media if m["song"]), 0)} if self.ui["song"] else None
         return {"song": song, "media": media, "ref_ids": self.ref_ids(k), "idea": self.ui["idea"], "dialogue": self.ui["dialogue"],
                 "clips": self.ui["clips"], "ahead": self.ui["ahead"],
-                "steer": self.steer(data, k), "mode": mode,
+                "steer": self.steer(data, k), "steers": self.steers(data), "rewrite": self.asked == k, "mode": mode,
                 "refs": self.refs() if mode == "ref" else [],
                 "refmods": self.refmods() if mode == "ref" else [], "frames": t["frames"],
                 "keyframes": self.keyframes() if mode == "fl" else {},
                 "fps": t["fps"], "held": t["held"], "trim": t["trim"],
-                "think": bool(self.ui["think"]), "seed": self.ui["seed"]}
+                "think": bool(self.ui["think"]), "seed": self.ui["seed"],
+                "voices": self.voices() if mode == "ref" else None}
+
+    def voices(self):
+        """The chain's saved voices, for the clips their people speak in:
+        see story_engine.pick_voices(). Only Nexus has them."""
+        return None
+
+    def settle_voices(self, data, entry):
+        """Right before a clip with a finished prompt runs."""
 
     def wipe(self):
         """Start over. The new story keeps when that was: the clips already
@@ -774,6 +778,15 @@ class Where:
         eng.save(self.path, data)
         shutil.rmtree(self.ends, ignore_errors=True)
         return data
+
+
+def used_steers(data):
+    """{clip: the steer its prompt was written with}. Before 1.4 there was
+    one, kept as {"text", "clip"}."""
+    used = data.get("steer_used") or {}
+    if "text" in used:
+        return {used.get("clip", 0): used["text"]} if used["text"] else {}
+    return {int(k): t for k, t in used.items()}
 
 
 def _media_key(m):
@@ -917,8 +930,9 @@ def write(where, data, k, on_step=None, check=None, warm=False):
         else:
             llm.done()
     log.info("[Story] Clip %d written in %.1f s", k, time.time() - began)
+    data["steer_used"] = {str(n): t for n, t in used_steers(data).items() if n < k}
     if job["steer"]:
-        data["steer_used"] = {"text": job["steer"], "clip": k}
+        data["steer_used"][str(k)] = job["steer"]
     eng.save(where.path, data)
     return entry, note
 
@@ -929,7 +943,8 @@ def view(where, data, note=""):
     for c in data["clips"]:
         clips.append({"clip": c["clip"], "prompt": c["prompt"], "beat": c.get("beat", ""),
                       "lines": c.get("lines") or [], "waiting": c.get("queue_after") or [],
-                      "note": c.get("note", ""), "edited": bool(c.get("edited")),
+                      "note": c.get("note", ""), "seed": c.get("seed") or 0, "edited": bool(c.get("edited")),
+                      "voices": c.get("voices") or [],
                       "old_take": where.old_take(data, c["clip"]),
                       "joined": bool(c.get("joined")), "song": bool(c.get("song")),
                       "rendered": where.rendered(data, c["clip"])})
@@ -944,8 +959,8 @@ def view(where, data, note=""):
     timing["words"] = [int(eng.speech_seconds(timing["frames"], timing["fps"], held,
                                               timing["trim"]) * eng.WORDS_PER_SECOND)
                        for held in (0, timing["held"])]      # clip 1, later clips
-    used = data.get("steer_used") or {}
     return {"chain": where.label, "kind": where.kind, "plan": data.get("plan_header", ""),
+            "cast": eng.cast(data.get("plan_header", "")),
             "beats": [{"n": int(n), "text": beats[n],
                        "locked": int(n) in (data.get("locked") or [])}
                       for n in sorted(beats, key=int)],
@@ -953,13 +968,13 @@ def view(where, data, note=""):
             "run_clip": run,
             "next_write": where.next_to_write(data), "note": note,
             "refs": where.wired_refs(), "ref_node": where.has_ref_node(),
-            "media": [{"kind": m["kind"], "n": m["n"], "name": m["name"] or "",
+            "media": [{"kind": m["kind"], "n": m["n"], "slot": m["slot"], "name": m["name"] or "",
                        "key": _media_key(m)} for m in where.media_files()],
             "join": _safe(lambda: _joining(where, data)),
             "mode": where.mode(),
             "auto_mode": where.auto_mode(), "keyframes": where.keyframe_files(),
             "timing": timing,
-            "steer_used": {"text": used.get("text", ""), "clip": used.get("clip", 0)},
+            "steer_used": used_steers(data),
             "steer_next": _safe(lambda: where.steer_next(data)) or 1,
             "busy": busy, "writing_clip": JOB["clip"] if busy else 0,
             "step": JOB["step"] if mine else "", "error": JOB["error"] if mine else "",
@@ -1067,6 +1082,7 @@ def clip_for_run(where, node, on_step=None):
             if changed:
                 note += (" It was written with other references (%s). Press Rewrite to write "
                          "it with the ones used now." % ", ".join(changed))
+            where.settle_voices(data, entry)
         if where.kind == "plain":
             # this run renders clip k: its ending is read from what the
             # workflow writes from now on

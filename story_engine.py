@@ -184,6 +184,123 @@ def summary(c):
                               (" Said: " + said) if said else " No one spoke.")
 
 
+def voice_of(name, saved, names):
+    """The saved voice that belongs to a speaker, or None: the one under
+    their name, or under a longer or shorter form of it ("Ana" for "Ana
+    Ruiz") when nobody else in `names` could be meant."""
+    who = _norm(name)
+    exact = next((v for v in saved if who and _norm(v["name"]) == who), None)
+    if exact or not who:
+        return exact
+    near = lambda a, b: bool(a and b) and (set(a) <= set(b) or set(b) <= set(a))
+    fits = [v for v in saved if near(_norm(v["name"]), who)]
+    if len(fits) != 1:
+        return None
+    others = [n for n in names if _norm(n) != who and near(_norm(n), _norm(fits[0]["name"]))]
+    return None if others else fits[0]
+
+
+def pick_voices(lines, saved, names, people=None):
+    """(the saved voices of the people who speak in these lines, in the order
+    of their <Subject N>, people being {name: N}, then the order they speak
+    in, each with "n", its <Audio N>; the names there was no room for).
+    Nobody else's: H3 hears every sound it is given, named in the prompt or
+    not. With too many, those who say the most come first.
+    saved: {"list": [{"id", "name"}], "room": how many more sounds H3 takes,
+    "first": the number of the first one}."""
+    if not saved or not saved["list"]:
+        return [], []
+    talk, place = {}, {}
+    nth = {tuple(_norm(name)): n for name, n in (people or {}).items()}
+    everyone = list(names) + [l["speaker"] for l in lines]
+    for l in lines:
+        v = voice_of(l["speaker"], saved["list"], everyone)
+        if v:
+            talk.setdefault(v["id"], [v, 0])[1] += words(l["text"])
+            place.setdefault(v["id"], nth.get(tuple(_norm(l["speaker"])), 1000 + len(place)))
+    most = sorted(talk.values(), key=lambda t: -t[1])[:max(0, saved["room"])]
+    kept = sorted((m[0] for m in most), key=lambda v: place[v["id"]])
+    return ([{"id": v["id"], "name": v["name"], "n": saved["first"] + i} for i, v in enumerate(kept)],
+            [v["name"] for v, _ in talk.values() if v not in kept])
+
+
+def voice_line(v):
+    """How the LLM is told about a voice."""
+    return ("<Audio %(n)d> a recording of %(name)s's voice. It is an [audio reference], never "
+            "[audio reuse]: its marker in retention_analysis is reference, and only the voice is "
+            "followed (its pitch, tone, accent and pace), not the words, the background sound or "
+            "any music in it. Wherever %(name)s speaks, the voice is the one in <Audio %(n)d>. "
+            "Nobody else gets this voice." % v)
+
+
+_COPY = re.compile(r"\b(fully_copy|partially_copy)\b")
+_TYPES = re.compile(r"\[([^\[\]\n]*\baudio reuse\b[^\[\]\n]*)\]")
+
+
+def follow_only(text, numbers):
+    """A finished prompt with any copy marker on a voice put right. A copied
+    voice would bring its room, its music and its words along."""
+    numbers = set(numbers)
+    if not numbers:
+        return text
+
+    def line(ln):
+        # the sound's own line, or the voice named in its person's line: only
+        # sounds have these markers
+        own = re.match(r"[\s*_-]*<Audio (\d+)>", ln, re.I)
+        about = {int(own.group(1))} if own else {int(n) for n in re.findall(r"<Audio (\d+)>", ln, re.I)}
+        return _COPY.sub("reference", ln) if about and about <= numbers else ln
+    text = "\n".join(line(ln) for ln in text.split("\n"))
+    if _COPY.search(text):
+        return text         # one of your own sounds is still used as it is
+
+    def types(m):
+        kinds = [k.strip() for k in m.group(1).split("+")]
+        kinds = ["audio reference" if k == "audio reuse" else k for k in kinds]
+        return "[%s]" % " + ".join(dict.fromkeys(kinds))
+    return _TYPES.sub(types, text)
+
+
+def voices_note(used):
+    """The saved voices, as the prompt writer's references list them."""
+    if not used:
+        return ""
+    return "\n".join([voice_line(v) for v in used] + [
+        "Every voice recording above is used in this clip: each has its own line in "
+        "subject_definitions and in retention_analysis, and is named where that person speaks. "
+        "Their numbers are this clip's own. An earlier prompt may have another person's voice "
+        "under the same number."])
+
+
+_AUDIO = re.compile(r"<Audio (\d+)>", re.I)
+
+
+def renumber(prompt, numbers):
+    """The prompt with its <Audio N> labels changed: {old: new}."""
+    return _AUDIO.sub(lambda m: "<Audio %d>" % numbers.get(int(m.group(1)), int(m.group(1))), prompt)
+
+
+def named_sounds(prompt):
+    """The numbers of the <Audio N> labels in a prompt."""
+    return {int(n) for n in _AUDIO.findall(prompt or "")}
+
+
+def voices_now(prompt, used, now):
+    """The last clip's prompt as the next clip's writer should see it: a
+    saved voice has another number in each clip, so its labels get the one
+    it has now, and a voice that isn't in the next clip is put in words.
+    Otherwise <Audio 1>, copied from it, would be someone else's voice."""
+    have = {v["id"]: v["n"] for v in now or []}
+    gone = {v["n"]: v["name"] for v in used or [] if v["id"] not in have}
+    if gone:
+        prompt = "\n".join(
+            ln for ln in prompt.split("\n")
+            if not (m := re.match(r"[\s*_-]*<Audio (\d+)>", ln, re.I)) or int(m.group(1)) not in gone)
+        prompt = _AUDIO.sub(lambda m: "%s's own voice" % gone[int(m.group(1))]
+                            if int(m.group(1)) in gone else m.group(0), prompt)
+    return renumber(prompt, {v["n"]: have[v["id"]] for v in used or [] if v["id"] in have})
+
+
 def story_so_far(clips):
     """Earlier clips as summaries, so there's nothing to copy from, then the
     clip that just ended in full, for its format."""
@@ -333,6 +450,7 @@ def repair_speech(cfg, prompt, missing, extra, lines, off, seed):
         "PROMPT\n" + prompt,
         ("LINES TO ADD (word for word, in this order)\n" + lines_text(missing, False, off))
         if missing else "",
+        ids_note(missing, "" if "<Subject" in prompt else None),
         ("SPEECH TO REMOVE (nobody says this)\n" + "\n".join(extra)) if extra else "",
         ("ALL LINES OF THIS CLIP, IN ORDER\n" + lines_text(lines, False, off))
         if lines and (extra or len(lines) > len(missing)) else "",
@@ -495,12 +613,13 @@ def _log_draft(text):
 
 
 def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=(), labels=(),
-                  fields=()):
+                  fields=(), sounds=()):
     """Ask for a prompt. If it leaves out a field or two of its format, ask
     for just those. If it copies an earlier clip, or is still missing fields,
     ask once more for all of it, saying so; the same when it uses a reference there isn't.
     If it leaves out a given line or
     makes up speech, repair it with a focused edit rather than a rewrite.
+    sounds: the numbers of the saved voices it has to name.
     Returns (prompt, removed, warnings)."""
     prev = [c["prompt"] for c in earlier]
     off = offscreen(header)
@@ -514,7 +633,8 @@ def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=()
         prompt = fill_fields(cfg, system, msg, prompt, gone, fields, seed, pictures, labels)
         rep, gone = repeats(prompt, earlier, header), missing_fields(prompt, fields)
     odd = made_up_refs(prompt, msg)
-    if rep or gone or odd:
+    mute = [n for n in sounds if n not in named_sounds(prompt)]
+    if rep or gone or odd or mute:
         _log_draft(text)
         why = []
         if rep:
@@ -527,6 +647,10 @@ def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=()
                        % (", ".join(gone), ", ".join(fields)))
         if odd:
             why.append(refs_rejected(odd))
+        if mute:
+            why.append("It never used %s. Each voice recording needs its own line in "
+                       "subject_definitions and retention_analysis, and is named where that "
+                       "person speaks." % ", ".join("<Audio %d>" % n for n in mute))
         why = " ".join(why)
         log.info("[Story] Asking the LLM again: %s", why)
         try:
@@ -541,7 +665,9 @@ def write_checked(cfg, system, msg, lines, earlier, seed, header="", pictures=()
         again, more = clean_answer(text, prev)
         again = tidy_fields(again, fields)
         lost, still = missing_fields(again, fields), made_up_refs(again, msg)
-        if rep or len(lost) + len(still) < len(gone) + len(odd):   # else the first draft was no worse
+        quiet = [n for n in sounds if n not in named_sounds(again)]
+        # else the first draft was no worse
+        if rep or len(lost) + len(still) + len(quiet) < len(gone) + len(odd) + len(mute):
             prompt, gone, odd = again, lost, still
             removed += more
             rep = repeats(prompt, earlier, header)
@@ -683,15 +809,24 @@ def direction(steer, k):
     return "DIRECTION\nFor clip %d: %s" % (k, steer) if steer else ""
 
 
+def later_directions(steers, k, clips):
+    """The steers already given for clips after k, for the planner, so the
+    film leads up to them. steers: {clip: text}."""
+    rows = ["For clip %d: %s" % (n, t) for n, t in sorted((steers or {}).items())
+            if n > k and (not clips or n <= clips)]
+    return "LATER DIRECTIONS\n" + "\n".join(rows) if rows else ""
+
+
 def plan_new(cfg, data, idea, dialogue, clips, inventory, frames, fps, held, trim, seed,
-             ahead=EXTEND_BY, song="", steer=""):
+             ahead=EXTEND_BY, song="", steer="", steers=None):
     want = clips if clips > 0 else _ahead(ahead)
     locked = locked_beats(data)      # survive a new plan: the new one is built around them
     ahead_locked = {n: t for n, t in locked.items() if not clips or n <= clips}
     msg = "\n\n".join(p for p in [
         "MODE\nNEW",
         "STORY IDEA\n" + idea,
-        ("SONG\n" + song) if song else "USER DIALOGUE\n" + dialogue_plan(dialogue),
+        ("SONG\n" + song) if song else "USER DIALOGUE\n" + dialogue_plan(
+            dialogue, clips, lambda n: speech_seconds(frames, fps, held if n > 1 else 0, trim)),
         "REFERENCES\n" + (inventory or "none"),
         "CLIPS\n" + (str(clips) if clips > 0 else "open-ended"),
         "EACH CLIP\n" + timing_line(frames, fps, held, trim),
@@ -699,6 +834,7 @@ def plan_new(cfg, data, idea, dialogue, clips, inventory, frames, fps, held, tri
         "LOCKED BEATS\n" + ("\n".join("BEAT %d: %s" % (n, t) for n, t in sorted(ahead_locked.items()))
                             or "none"),
         direction(steer, 1),
+        later_directions(steers, 1, clips),
     ] if p)
     text = cfg.ask(cfg.prompt("story-plan"), msg, seed=seed)
     header, beats = split_plan(text)
@@ -716,7 +852,7 @@ JOIN_CHARS = 36000         # how much of the earlier prompts a joining plan read
 
 
 def plan_join(cfg, data, k, idea, dialogue, clips, motion, inventory, frames, fps, held, trim,
-              seed, ahead=EXTEND_BY, waiting=(), song="", steer=""):
+              seed, ahead=EXTEND_BY, waiting=(), song="", steer="", steers=None):
     """A plan for a film whose first clips were made without Story: the
     characters, places and arc read from their prompts and the last clip's
     ending, a line on what happened in each, and the beats from clip k on."""
@@ -740,6 +876,7 @@ def plan_join(cfg, data, k, idea, dialogue, clips, motion, inventory, frames, fp
         % (stop, k - 1),
         "LOCKED BEATS\nnone",
         direction(steer, k),
+        later_directions(steers, k, clips),
     ] if p)
     text = cfg.ask(cfg.prompt("story-plan"), msg, seed=seed)
     header, beats = split_plan(text)
@@ -751,7 +888,7 @@ def plan_join(cfg, data, k, idea, dialogue, clips, motion, inventory, frames, fp
         c["beat"] = c.get("beat") or beats.get(c["clip"], "")
     data.update({"idea": idea, "dialogue": dialogue, "clips_planned": clips,
                  "plan_header": header, "beats": {str(n): t for n, t in beats.items()},
-                 "locked": []})
+                 "locked": [], "rewritten": []})
 
 
 def join_clip(data, prompt, written):
@@ -765,20 +902,30 @@ def join_clip(data, prompt, written):
         "written": written, "edited": True, "joined": True})
 
 
-def waiting_note(waiting, k, seconds):
-    """The lines written but not heard yet, and which clips they'll take, so
-    the beats don't leave a conversation that's still going."""
-    if not waiting:
-        return "none"
-    n, rest = 0, list(waiting)
-    while rest and n < 500:
-        taken, rest = fit_lines(rest, seconds)
+def by_clip(lines, k, room):
+    """[(clip, its lines)]: lines handed out from clip k on, the way
+    write_clip does it. room(clip): its seconds of speech."""
+    out, rest = [], list(lines)
+    while rest and len(out) < 500:
+        taken, rest = fit_lines(rest, room(k))
         if not taken:
             break
-        n += 1
-    clips = "" if not n else ("They fill clip %d.\n" % k if n == 1 else
-                              "They run from clip %d into clip %d.\n" % (k, k + n - 1))
-    return clips + lines_text(waiting, False)
+        out.append((k, taken))
+        k += 1
+    return out
+
+
+def _clip_rows(rows):
+    return ["Clip %d: %s" % (n, " / ".join((l["speaker"] + ": " if l["speaker"] else "") + l["text"]
+                                           for l in ls) or "no one speaks") for n, ls in rows]
+
+
+def waiting_note(waiting, k, seconds):
+    """The lines written but not heard yet, and which clip each is heard in,
+    so the beats don't leave a conversation that's still going."""
+    if not waiting:
+        return "none"
+    return "\n".join(_clip_rows(by_clip(waiting, k, lambda _: seconds))) or lines_text(waiting, False)
 
 
 def locked_beats(data):
@@ -797,25 +944,32 @@ def user_beat(data, k):
 def lock_beats(data, lock):
     """The panel's Lock all and Unlock all."""
     data["locked"] = sorted(int(n) for n in data.get("beats") or {}) if lock else []
+    if not lock:
+        data["rewritten"] = []
 
 
 def set_beat(data, n, text=None, lock=None):
     """The panel's beat edits. New text locks the beat; lock=False hands it
-    back to the LLM."""
+    back to the LLM. data["rewritten"]: the beats whose text is the user's,
+    not only locked (see starts_fresh)."""
     n = int(n)
     beats = data.setdefault("beats", {})
     if str(n) not in beats:
         raise ValueError("There is no beat %d." % n)
     locked = {int(x) for x in data.get("locked") or []}
+    own = {int(x) for x in data.get("rewritten") or []}
     if text is not None:
         text = str(text).strip()
         if not text:
             raise ValueError("A beat can't be empty.")
+        if text != beats[str(n)]:
+            own.add(n)
         beats[str(n)] = text
         locked.add(n)
     if lock is not None:
         (locked.add if lock else locked.discard)(n)
     data["locked"] = sorted(locked)
+    data["rewritten"] = sorted(own & locked)
 
 
 _LABEL = re.compile(r"^[ \t#>*_]*(TITLE|CHARACTERS|SETTING|STYLE|SPEECH|ARC)[ \t*_]*:", re.M)
@@ -846,7 +1000,7 @@ def recast(header, answer):
 
 
 def plan_update(cfg, data, k, motion, inventory, frames, fps, held, trim, seed,
-                ahead=EXTEND_BY, waiting=(), song="", steer="", swapped=()):
+                ahead=EXTEND_BY, waiting=(), song="", steer="", swapped=(), steers=None):
     """Rewrite the beats from clip k on, from what has actually been made, so
     guesses made before anything rendered don't pile up. Keeps the arc and,
     on a film with a set length, its ending. Also how an open-ended film gets
@@ -880,6 +1034,7 @@ def plan_update(cfg, data, k, motion, inventory, frames, fps, held, trim, seed,
         "LOCKED BEATS\n" + ("\n".join("BEAT %d: %s" % (n, t) for n, t in sorted(ahead.items()))
                             or "none"),
         direction(steer, k),
+        later_directions(steers, k, planned),
     ] if p)
     text = cfg.ask(cfg.prompt("story-plan"), msg, seed=seed)
     opening, beats = split_plan(text)
@@ -937,7 +1092,8 @@ def inventory_for(cfg, data, refs, seed, media=(), refmods=()):
     """REFERENCE INVENTORY lines, numbered as H3 numbers them. refs is a list
     of {"n": H3's number, "jpg": bytes or None, "note": text, "use": what the
     picture is for}; media holds the reference videos and sounds, {"kind":
-    "Video" or "Audio", "n", "note", "jpgs", "labels", "sound", "song"};
+    "Video" or "Audio", "n", "note", "jpgs", "labels", "sound" (the number of a
+    video's own sound, 0 without one), "song"};
     refmods, lines on what each RefMod adds. A picture or video without a
     note is described by the LLM once and remembered by its content. One
     that can't be read, or heard, keeps its number."""
@@ -955,7 +1111,8 @@ def inventory_for(cfg, data, refs, seed, media=(), refmods=()):
             if not note:
                 note = _caption(cfg, data, m["jpgs"], "a reference video", m["labels"], seed,
                                 _BLIND, "video-read") if m.get("jpgs") else "no description given"
-            sound = " Its own sound is used with it." if m.get("sound") else ""
+            sound = " Its own sound is used with it, as <Audio %d>." % m["sound"] \
+                if m.get("sound") else ""
             lines.append("<Video %d> video clip: %s%s" % (m["n"], note, sound))
         else:
             song = "the song this music video is performed to, used in full. " if m.get("song") else ""
@@ -1157,10 +1314,9 @@ def fit_lines(queue, seconds):
 _OFF_NAME = re.compile(r"^([^,(:;\u2013\u2014]+?)\s*[(,:;\u2013\u2014-]\s*\(?\s*off[- ]?screen", re.I)
 
 
-def offscreen(plan_header):
-    """{name: their CHARACTERS line} for characters the plan marks off-screen
-    (heard, never seen: the camera holder, a voice on a phone...)."""
-    out, in_chars = {}, False
+def _characters(plan_header):
+    """The plan's CHARACTERS lines, without their bullets."""
+    out, in_chars = [], False
     for ln in plan_header.splitlines():
         bare = ln.strip()
         if re.match(r"^\**\s*CHARACTERS\s*\**\s*:", bare, re.I):
@@ -1169,12 +1325,31 @@ def offscreen(plan_header):
         if in_chars and re.match(r"^\**\s*[A-Z][A-Z ]+\**\s*:", bare):
             break
         if in_chars and bare.startswith(("-", "*", "\u2022")):
-            line = bare.lstrip("-*\u2022 ").strip()
-            # "off-screen" right after the name, so a visible character who
-            # talks *to* someone off-screen isn't caught
-            m = _OFF_NAME.match(line.replace("**", ""))
-            if m:
-                out[m.group(1).strip()] = line
+            out.append(bare.lstrip("-*\u2022 ").strip())
+    return out
+
+
+def _name_in(line):
+    """The name a CHARACTERS line starts with, or ""."""
+    name = re.split(r"[:,(;\u2013\u2014]| - ", line.replace("**", ""), maxsplit=1)[0].strip()
+    return name if len(name) <= 40 else ""
+
+
+def cast(plan_header):
+    """The names of the plan's characters."""
+    return list(dict.fromkeys(filter(None, map(_name_in, _characters(plan_header or "")))))
+
+
+def offscreen(plan_header):
+    """{name: their CHARACTERS line} for characters the plan marks off-screen
+    (heard, never seen: the camera holder, a voice on a phone...)."""
+    out = {}
+    for line in _characters(plan_header):
+        # "off-screen" right after the name, so a visible character who
+        # talks *to* someone off-screen isn't caught
+        m = _OFF_NAME.match(line.replace("**", ""))
+        if m:
+            out[m.group(1).strip()] = line
     return out
 
 
@@ -1194,8 +1369,170 @@ def lines_text(lines, cut_note=True, off=None):
         who = l["speaker"]
         if who and off and _is_off(who, off):
             who += " (off-screen)"
+        if who and l.get("sid"):
+            who += " (%s)" % l["sid"]
         out.append(("%s: %s%s" % (who, l["text"], tail)) if who else l["text"] + tail)
     return "\n".join(out)
+
+
+def plan_people(plan_header):
+    """{name: N} for clip 1: which <Subject N> each person becomes. In the
+    order of their pictures, so Picture 1, Subject 1 and S1 are one person;
+    the plan's own order when it names no pictures. Nobody off-screen."""
+    off = offscreen(plan_header)
+    rows = []
+    for line in _characters(plan_header or ""):
+        name, pic = _name_in(line), re.search(r"\bPicture ?(\d+)", line, re.I)
+        if name and not _is_off(name, off) and name not in dict(rows):
+            rows.append((name, int(pic.group(1)) if pic else 0))
+    if any(n for _, n in rows):
+        rows = sorted((r for r in rows if r[1]), key=lambda r: r[1])
+    return {name: i for i, (name, _) in enumerate(rows, start=1)}
+
+
+_DEFINED = re.compile(r"^[\s*_-]*<Subject (\d+)>([^\n]*)", re.M | re.I)
+
+
+def prompt_people(prompt, names):
+    """{name: N} from a finished prompt's subject_definitions: each
+    <Subject N> is the person named first in its first line."""
+    out, seen = {}, set()
+    for m in _DEFINED.finditer(prompt or ""):
+        n, said = int(m.group(1)), _norm(m.group(2))
+        if n in seen:
+            continue
+        seen.add(n)
+        at = {}
+        for name in names:
+            w = _norm(name)
+            i = next((i for i in range(len(said) - len(w) + 1) if w and said[i:i + len(w)] == w), None)
+            if i is not None:
+                at[name] = (i, -len(w))
+        who = min(at, key=at.get, default=None)
+        if who is not None and who not in out:
+            out[who] = n
+    return out
+
+
+def with_ids(lines, earlier, people=None, taken=0):
+    """The clip's lines for the prompt writer, each with "sid", its speaker's
+    ID in H3's notation. A person who is a <Subject N> is SN, whoever speaks
+    first: with two numbers that could differ, the writer took one for the
+    other and gave people each other's lines. Everyone else is numbered in
+    the order they're first heard, past those. people: {name: N}. taken: the
+    highest <Subject N> there is. earlier: the clips before, whose prompts'
+    own IDs are kept where there are no subjects."""
+    ids = {tuple(_norm(name)): "S%d" % n for name, n in (people or {}).items()}
+    strangers = False
+
+    def number(line):
+        who = tuple(_norm(line["speaker"]))
+        if who and who not in ids and not strangers:
+            ids[who] = "S%d" % (1 + max([taken] + [int(s[1:]) for s in ids.values()]))
+        return ids.get(who)
+    for c in earlier:
+        tags = _tagged(c.get("prompt"))
+        for line, i, _ in _match_tags(tags, c.get("lines") or []):
+            if not line or not tags[i][0]:
+                continue
+            who = tuple(_norm(line["speaker"]))
+            if not who or re.fullmatch(r"s\d+", who[0]) and len(who) == 1:
+                strangers = not people        # an ID nobody's name is known for
+            elif not people and who not in ids and tags[i][0] not in ids.values():
+                ids[who] = tags[i][0]
+        for line in c.get("lines") or []:
+            number(line)        # heard in the film, though the prompt gives no ID
+    return [dict(l, sid=number(l)) if number(l) else l for l in lines]
+
+
+_PAIR = re.compile(r"(<Subject (\d+)>(?:\s*\([^()\n]*\))??\s*\(\s*S)(\d+)(\s*\))", re.I)
+
+
+# where a sentence starts: after another one, a line break, or what was said
+_STARTS = re.compile(r"(?:[.!?][\"')\u201d]*\s+|\n\s*|\]\s+)")
+
+
+def name_speakers(prompt, lines, names):
+    """A finished prompt with every line's speaker named. The writer may open
+    a line with "She answers", and the last speaker named before it is then
+    somebody else. Only for people who are a <Subject N> in it, and only
+    where the line is the one it was given. lines: the clip's."""
+    people = {tuple(_norm(name)): n for name, n in prompt_people(prompt, names).items()}
+    spots = [m for m in _SPEECH.finditer(prompt) if _norm(_MARKS.sub(" ", m.group(1)))]
+    tags = _tagged(prompt)
+    if not people or len(spots) != len(tags):
+        return prompt
+    out, last, edits = "", "", []
+    first = {i: line for line, i, _ in _match_tags(tags, lines) if line}
+    for i, (sid, _) in enumerate(tags):
+        n = people.get(tuple(_norm(first[i]["speaker"]))) if i in first else None
+        if sid or not n or last == "S%d" % n:
+            last = sid or last
+            continue
+        last = "S%d" % n
+        start, end = spots[i - 1].end() if i else 0, spots[i].start()
+        for s in _STARTS.finditer(prompt, start, end):
+            start = s.end()
+        edits.append((start, end, n, first[i]["speaker"]))
+    at = 0
+    for start, end, n, name in edits:
+        who, said = "<Subject %d> (S%d)" % (n, n), prompt[start:end]
+        opens = re.match(r"\s*(?:She|He|They|%s|<Subject %d>)(?=[\s,])" % (re.escape(name), n), said, re.I)
+        own = list(re.finditer(r"<Subject %d>(?!\s*\()" % n, said))
+        if opens:
+            said = re.match(r"\s*", said).group(0) + who + said[opens.end():]
+        elif own:
+            said = said[:own[-1].start()] + who + said[own[-1].end():]
+        else:
+            said = re.sub(r"[\s:,.]*$", "", said)
+            said += (", " if said.strip() else " ") + who + " says: "
+        out += prompt[at:start] + said
+        at = end
+    return out + prompt[at:]
+
+
+def match_ids(prompt):
+    """A prompt with every person's speaker ID the same number as their
+    <Subject N>. Who speaks a line is its subject tag's to say; the ID only
+    follows it. A speaker who is no subject keeps theirs, unless it is now
+    somebody else's."""
+    pairs = [(int(m.group(2)), int(m.group(3))) for m in _PAIR.finditer(prompt or "")]
+    if not pairs:
+        return prompt
+    to, used = {}, {n for n, _ in pairs}
+    for n, sid in pairs:
+        to.setdefault(sid, set()).add(n)
+    to = {sid: min(ns) if len(ns) == 1 else sid for sid, ns in to.items()}
+    free = max([int(n) for n in re.findall(r"<Subject (\d+)>", prompt, re.I)]
+               + [int(x[1:]) for x in _SPEAKER_ID.findall(prompt)]) + 1
+    bare = re.sub(_PAIR, "", prompt)
+    for x in dict.fromkeys(int(x[1:]) for x in _SPEAKER_ID.findall(bare)):
+        if x not in to and x in used:
+            to[x], free = free, free + 1
+    prompt = _SPEAKER_ID.sub(lambda m: "(S%d)" % to.get(int(m.group(1)[1:]), int(m.group(1)[1:])), prompt)
+    return _PAIR.sub(lambda m: m.group(1) + m.group(2) + m.group(4), prompt)
+
+
+def people_note(people, first):
+    """Which <Subject N> each person is, for ids_note(). first: clip 1, whose
+    prompt defines them."""
+    if not people:
+        return ""
+    who = ", ".join("<Subject %d> %s" % (n, name) for name, n in sorted(people.items(), key=lambda p: p[1]))
+    return ("In subject_definitions the people come first, in this order: %s. Leave out anyone who "
+            "isn't taken from a reference, with no gap in the numbers." % who) if first else \
+        "The people are: %s." % who
+
+
+def ids_note(lines, subjects=None):
+    """What the speaker IDs in with_ids()'s lines are. subjects: None when
+    the format has no <Subject N> tags, else people_note()."""
+    if not any(l.get("sid") for l in lines):
+        return ""
+    return "The (S#) after a name is that person's speaker ID: use it as given. " + (
+        "It counts the order in which people first speak in the film." if subjects is None else
+        "It is the same number as their <Subject N>, whoever speaks first. Write each line of "
+        "someone on screen under their own <Subject N>." + (" " + subjects if subjects else ""))
 
 
 def offscreen_note(lines, off):
@@ -1205,8 +1542,8 @@ def offscreen_note(lines, off):
         return ""
     who = "\n".join("- %s" % off[n] for n in names)
     return ("Off-screen speakers in these lines (heard, never seen):\n" + who + "\n"
-            "Each is not a referenced subject: give them their own speaker ID, write a short "
-            "description of their voice in place of <Subject N>, and never tag their line "
+            "Each is not a referenced subject: give them their own speaker ID (the one after "
+            "their name, when there is one), write a short description of their voice in place of <Subject N>, and never tag their line "
             "with an on-screen subject's <Subject N>. Right after each of their lines, state "
             "that the on-screen character's lips stay closed.")
 
@@ -1235,9 +1572,10 @@ def pace_note(lines, seconds, cut):
     return out
 
 
-def required_dialogue(lines, off=None, seconds=0, cut=False):
+def required_dialogue(lines, off=None, seconds=0, cut=False, subjects=None):
     """The opening section of a clip request: the lines spoken in this clip,
-    stated as a requirement that outranks the beat and every speech rule."""
+    stated as a requirement that outranks the beat and every speech rule.
+    lines: with_ids(). subjects: see ids_note()."""
     if not lines:
         return ("REQUIRED DIALOGUE\nNo one speaks in this clip. This overrides the beat, the "
                 "plan and every other rule about speech.")
@@ -1246,7 +1584,7 @@ def required_dialogue(lines, off=None, seconds=0, cut=False):
         "order, and nothing else is said. This overrides the beat, the plan and every "
         "other rule about speech, including any rule to invent dialogue or keep to a word "
         "count.\n" + lines_text(lines, True, off),
-        pace_note(lines, seconds, cut), offscreen_note(lines, off or {})] if p)
+        ids_note(lines, subjects), pace_note(lines, seconds, cut), offscreen_note(lines, off or {})] if p)
 
 
 # ---------------------------------------------------------------------------
@@ -1409,9 +1747,10 @@ def song_plan(text, song, entries, first, last, frames, fps, held, trim):
     return "\n".join(out)
 
 
-def required_song(lines, audio):
+def required_song(lines, audio, subjects=None):
     """REQUIRED DIALOGUE for a music video's clip. audio: the number H3 knows
-    the song by as a reference sound, or 0 when it isn't one."""
+    the song by as a reference sound, or 0 when it isn't one. lines,
+    subjects: as in required_dialogue()."""
     song = ("The song is <Audio %d>. It is used in full: <Audio %d> has its line in "
             "subject_definitions as the song performed in the clip, its retention_analysis "
             "marker is fully_copy, and the task types include audio reuse." % (audio, audio)
@@ -1420,8 +1759,8 @@ def required_song(lines, audio):
         return ("REQUIRED DIALOGUE\nNo one sings or speaks in this clip: the song plays on "
                 "without words and mouths stay closed. This overrides the beat, the plan and "
                 "every other rule about speech.\n" + song)
-    text = "\n".join("%s%s%s" % (l["speaker"] + ": " if l["speaker"] else "", l["text"],
-                                 "  (sung from %.1f s)" % l["at"] if "at" in l else "")
+    text = "\n".join("%s%s" % (lines_text([l], False),
+                               "  (sung from %.1f s)" % l["at"] if "at" in l else "")
                      for l in lines)
     return ("REQUIRED DIALOGUE\nThis clip is part of a music video. These words are sung or "
             "rapped in it, word for word, in this order, and nothing else is said or sung. "
@@ -1429,7 +1768,8 @@ def required_song(lines, audio):
             "<Subject N> (S#) sings: <d>[en]the words</d>. The performer's mouth, breath, body "
             "and timing follow the song. This overrides the beat, the plan and every other rule "
             "about speech. Words from earlier clips may come back, as they do in a song.\n"
-            + text + "\n" + song + " Add no other music, voices or sounds.")
+            + text + "\n" + "".join(n + "\n" for n in [ids_note(lines, subjects)] if n)
+            + song + " Add no other music, voices or sounds.")
 
 
 def spoken_so_far(entries):
@@ -1452,9 +1792,39 @@ def new_lines(script, entries, waiting):
     return out
 
 
-def write_dialogue(cfg, data, k, waiting, entries, motion, seconds, seed, think, steer=""):
+def starts_fresh(data, k, job):
+    """Whether clip k's talk is written anew, without the lines the LLM left
+    waiting: they were written for the plan as it was, and the user has asked
+    for something else with Rewrite, a beat of their own or a steer."""
+    return bool((job.get("rewrite") and k <= len(data["clips"])) or (job.get("steer") or "").strip()
+                or k in (data.get("rewritten") or []))
+
+
+def cut_line(prev):
+    """The line the clip stopped in the middle of, or None."""
+    queue, lines = prev.get("queue_after") or [], prev.get("lines") or []
+    return lines[-1] if lines and (queue[0].get("cont") if queue else prev.get("cut")) else None
+
+
+def finish_cut(cut, script):
+    """The new lines, the first one marked as the rest of the cut line when
+    its speaker goes on, without the words already said."""
+    if not cut or not script or _norm(script[0]["speaker"]) != _norm(cut["speaker"]):
+        return script
+    first = dict(script[0], cont=True)
+    said, new = _norm(cut["text"]), first["text"]
+    if said and _norm(new)[:len(said)] == said:
+        ps = pieces(new)
+        n = next((n for n in range(1, len(ps)) if _norm(_cut(ps, n)[0]) == said), 0)
+        if n:
+            first["text"] = _cut(ps, n)[1]
+    return [first] + script[1:]
+
+
+def write_dialogue(cfg, data, k, waiting, entries, motion, seconds, seed, think, steer="", cut=None):
     """New lines for this clip's beat, after what's already waiting. Skipped
-    when what's waiting already fills the clip."""
+    when what's waiting already fills the clip. cut: the line the last clip
+    stopped in the middle of, whose ending is written anew."""
     if sum(words(l["text"]) for l in waiting) >= int(seconds * WORDS_PER_SECOND):
         return []
     beats = data["beats"]
@@ -1468,6 +1838,10 @@ def write_dialogue(cfg, data, k, waiting, entries, motion, seconds, seed, think,
         data["plan_header"],
         "CONVERSATION SO FAR\n" + (spoken_so_far(entries) or "nothing yet"),
         "STILL TO BE SPOKEN\n" + (lines_text(waiting, False) or "nothing"),
+        ("CUT OFF\n%s was in the middle of a sentence when the last clip ended. The last words "
+         "heard: \"%s\"\nIf anyone speaks now, the first line is %s going on from exactly there: "
+         "only the words that come next, ending the sentence in a way that serves WHAT HAPPENS NOW."
+         % (cut["speaker"] or "The speaker", cut["text"], cut["speaker"] or "the same speaker")) if cut else "",
         "WHAT HAPPENS NOW\n" + now,
         direction(steer, k),
         ("ON SCREEN NOW\n" + motion) if motion else "",
@@ -1482,7 +1856,7 @@ def write_dialogue(cfg, data, k, waiting, entries, motion, seconds, seed, think,
                        "Write lines that move the conversation forward from where it is.")
         script = parse_script(cfg.ask(system, again, seed=seed + 1, think=think))
         fresh = new_lines(script, entries, waiting)
-    return fresh
+    return finish_cut(cut, fresh)
 
 
 # ---------------------------------------------------------------------------
@@ -1525,16 +1899,17 @@ def dialogue_blocks(text):
     return blocks if len(blocks) > 1 else []
 
 
-def dialogue_plan(text):
-    """What the planner is told of your dialogue: as typed, or, when it's in
-    blocks, which clip each line is spoken in."""
-    blocks = dialogue_blocks(text)
-    if not blocks:
+def dialogue_plan(text, clips=0, room=None):
+    """What the planner is told of your dialogue: which clip each line is
+    spoken in, in blocks by yours, else by what fits (room(clip): seconds of
+    speech). As typed without room: once the film is under way, waiting_note()
+    has what's left."""
+    rows = list(enumerate(dialogue_blocks(text), 1))
+    if not rows and room:
+        rows = [r for r in by_clip(parse_user_dialogue(text), 1, room) if not clips or r[0] <= clips]
+    if not rows:
         return text or "none"
-    return "\n".join(["Laid out by clip."] + [
-        "Clip %d: %s" % (n, " / ".join((l["speaker"] + ": " if l["speaker"] else "") + l["text"]
-                                       for l in b) or "no one speaks")
-        for n, b in enumerate(blocks, 1)] + ["Any clip after that: no one speaks"])
+    return "\n".join(["Laid out by clip."] + _clip_rows(rows) + ["Any clip after that: no one speaks"])
 
 
 def too_long(lines, seconds):
@@ -1654,6 +2029,8 @@ def edit_prompt(data, k, text):
         sid, said = after[i]
         lines.append(dict(line) if line else
                      {"speaker": who.get(sid, "") if sid else "", "text": said})
+    if not lines or not old or _norm(lines[-1]["text"]) != _norm(old[-1]["text"]):
+        entry.pop("cut", None)
     entry["lines"] = lines
     entry["queue_after"] = [w for w in waiting if not _now_said(w, lines)]
     return entry
@@ -1723,7 +2100,8 @@ def motion_read(cfg, prev, ending, seed):
 
 
 def continuation_message(data, k, motion, steer, frames, fps, held, trim, spoken, required,
-                         last_frame="", inventory="", layout=""):
+                         last_frame="", inventory="", layout="", recent=None):
+    """recent: the last clip as the writer should see it, see voices_now()."""
     beats = data["beats"]
     mine = user_beat(data, k)
     plan = [data["plan_header"], "",
@@ -1734,7 +2112,7 @@ def continuation_message(data, k, motion, steer, frames, fps, held, trim, spoken
     if str(k + 1) in beats:
         plan.append("NEXT BEAT (BEAT %d, a rough direction that may change): %s"
                     % (k + 1, beats[str(k + 1)]))
-    story = story_so_far(data["clips"][:k - 1])
+    story = story_so_far(data["clips"][:k - 2] + [recent or data["clips"][k - 2]])
     return "\n\n".join([
         required,
     ] + (["YOUR BEAT\n" + mine] if mine else []) + [
@@ -1758,14 +2136,16 @@ def write_clip(llm, data, k, job, log=print):
     longer follow from it). Returns (entry, note).
 
     job: idea, dialogue (the user's own lines, or ""), clips (planned
-    count, 0 = open-ended), steer, mode ("ref" or "t2v"), refs
+    count, 0 = open-ended), steer, steers (every clip's: {clip: text}), mode ("ref" or "t2v"), refs
     ([{"n", "jpg", "note"}]), frames, fps, held, trim (this clip's timing),
     ending (the last clip's ending, {"jpgs", "notes"}; k > 1), think
     (the dialogue step may think), seed, media (reference videos and sounds,
     see inventory_for), song (a music video, dialogue being its lyrics:
     {"start": where in the song clip 1 starts, "audio": the song's number as
     a reference sound, or 0}), ref_ids (each reference's label and its
-    file's stamp, to tell when one was swapped)."""
+    file's stamp, to tell when one was swapped), rewrite (the user pressed
+    Rewrite on this clip), voices (the chain's saved voices, see
+    pick_voices())."""
     entries = data["clips"]
     if k < 1 or k > len(entries) + 1:
         raise RuntimeError("Clip %d can't be written yet: the story has %s."
@@ -1783,6 +2163,7 @@ def write_clip(llm, data, k, job, log=print):
     mine = blocks[k - 1] if k <= len(blocks) else []
     clips = int(job.get("clips") or 0)
     steer = (job.get("steer") or "").strip()
+    steers = job.get("steers") or {}
     seed = int(job.get("seed") or 1)
     think = True if job.get("think") else None      # None: as the LLM is set up
     frames, fps = int(job["frames"]), float(job["fps"])
@@ -1828,15 +2209,25 @@ def write_clip(llm, data, k, job, log=print):
         if more:
             note = ((note + "\n") if note else "") + more
 
-    def required(spoken, waiting, seconds):
-        return required_song(spoken, int(song.get("audio") or 0)) if song else \
-            required_dialogue(spoken, offscreen(data["plan_header"]), seconds, bool(waiting))
+    def required(spoken, waiting, seconds, people):
+        tags = people_note(people, k == 1) if data["mode"] == "ref" else None
+        return required_song(spoken, int(song.get("audio") or 0), tags) if song else \
+            required_dialogue(spoken, offscreen(data["plan_header"]), seconds, bool(waiting), tags)
+
+    def names_so_far(spoken):
+        return list(dict.fromkeys(cast(data["plan_header"]) + [
+            l["speaker"] for ls in [c.get("lines") or [] for c in entries[:k - 1]] + [spoken]
+            for l in ls if l["speaker"]]))
+
+    def voiced(spoken, people):
+        return pick_voices(spoken, job.get("voices") if data["mode"] == "ref" and not song
+                           else None, names_so_far(spoken), people)
     refs_now = job.get("ref_ids") or {}
     if k > 1 and inventory and data["mode"] == "ref":
         inventory += reference_changes(entries[k - 2].get("refs"), refs_now)
     if k == 1:
         plan_new(llm, data, idea, src, clips, inventory, frames, fps, later_held, trim, seed,
-                 ahead, lyrics, steer)
+                 ahead, lyrics, steer, steers)
         data["plan_refs"] = refs_now       # what the plan's characters were taken from
         seconds = speech_seconds(frames, fps, 0, trim)
         if song:
@@ -1848,8 +2239,12 @@ def write_clip(llm, data, k, job, log=print):
         else:
             spoken, waiting = fit_lines(
                 write_dialogue(llm, data, 1, [], [], "", seconds, seed, think, steer), seconds)
-        msg = first_clip_message(data, inventory, data["mode"], frames, fps, trim, spoken,
-                                 required(spoken, waiting, seconds))
+        people = plan_people(data["plan_header"]) if data["mode"] == "ref" else {}
+        given = with_ids(spoken, [], people)
+        used, left = voiced(spoken, people)
+        msg = first_clip_message(data, "\n".join(p for p in (inventory, voices_note(used)) if p),
+                                 data["mode"], frames, fps, trim, spoken,
+                                 required(given, waiting, seconds, people))
         kind = first_last_kind(keyframes) if data["mode"] == "fl" else data["mode"]
         pics, labels = [], []
         if kind in ("i2v", "l2v", "fl2v"):
@@ -1860,8 +2255,8 @@ def write_clip(llm, data, k, job, log=print):
         name = FIRST_PROMPT.get(kind, "first-ref")
         system = llm.prompt(name) + ("" if name == "first-ref" else SPEECH_RULE)
         prompt, removed, warnings = write_checked(
-            llm, system, msg, spoken, [],
-            seed, data["plan_header"], pics, labels, field_names(system))
+            llm, system, msg, given, [],
+            seed, data["plan_header"], pics, labels, field_names(system), [v["n"] for v in used])
         data["fields"] = field_names(system)       # the film's format, for every later clip
     else:
         if clips and k > clips:
@@ -1871,16 +2266,21 @@ def write_clip(llm, data, k, job, log=print):
         prev = entries[k - 2]
         motion = motion_read(llm, prev, job.get("ending"), seed)
         before = [] if song or blocks else waiting_lines(entries, k, user_script, src)
+        llm_talks = not (song or blocks or user_script)
+        fresh = llm_talks and starts_fresh(data, k, job)
+        if fresh:
+            before = []
+        cut = cut_line(prev) if llm_talks and not before and not prev.get("dialogue_src") else None
         layout = ""
         if joining:
             plan_join(llm, data, k, idea, src, clips, motion, inventory, frames, fps, held, trim,
-                      seed, ahead, before, lyrics, steer)
+                      seed, ahead, before, lyrics, steer, steers)
             data["plan_refs"] = refs_now
             data["fields"] = field_names(prev["prompt"])
         else:
             swapped = swapped_references(data.get("plan_refs"), refs_now) if data["mode"] == "ref" else []
             if plan_update(llm, data, k, motion, inventory, frames, fps, held, trim, seed, ahead,
-                           before, lyrics, steer, swapped):
+                           before, lyrics, steer, swapped, steers):
                 data["plan_refs"] = refs_now
         if not prev["prompt"].strip():       # no earlier prompt to take the format from
             kind = first_last_kind(keyframes) if data["mode"] == "fl" else data["mode"]
@@ -1893,7 +2293,7 @@ def write_clip(llm, data, k, job, log=print):
             spoken, waiting = mine, []
         else:
             new = [] if user_script else write_dialogue(
-                llm, data, k, before, entries[:k - 1], motion, seconds, seed, think, steer)
+                llm, data, k, before, entries[:k - 1], motion, seconds, seed, think, steer, cut)
             spoken, waiting = fit_lines(before + new, seconds)
         last, pics, labels = "", [], []
         if keyframes.get("last"):
@@ -1902,13 +2302,39 @@ def write_clip(llm, data, k, job, log=print):
                     "frame): " + describe_frame(llm, data, f, "last", seed))
             if writer_sees(llm):
                 pics, labels = [f["jpg"]], ["<Picture 1> (the last frame)"]
+        people, last_one = {}, next((c["prompt"] for c in reversed(entries[:k - 1]) if c["prompt"].strip()), "")
+        if data["mode"] == "ref":
+            people = prompt_people(last_one, names_so_far(spoken))
+        given = with_ids(spoken, entries[:k - 1], people,
+                         max([int(n) for n, _ in _DEFINED.findall(last_one)], default=0) if people else 0)
+        used, left = voiced(spoken, people)
+        recent = dict(prev, prompt=match_ids(voices_now(prev["prompt"], prev.get("voices"), used)))
         msg = continuation_message(data, k, motion, steer, frames, fps, held, trim, spoken,
-                                   required(spoken, waiting, seconds), last,
-                                   inventory if data["mode"] == "ref" else "", layout)
+                                   required(given, waiting, seconds, people), last,
+                                   "\n".join(p for p in (inventory, voices_note(used)) if p)
+                                   if data["mode"] == "ref" else "", layout, recent)
         prompt, removed, warnings = write_checked(
-            llm, llm.prompt("continuation"), msg, spoken, entries[:k - 1], seed,
+            llm, llm.prompt("continuation"), msg, given, entries[:k - 2] + [recent], seed,
             data["plan_header"], pics, labels,
-            data.get("fields") or field_names(entries[0]["prompt"]))
+            data.get("fields") or field_names(entries[0]["prompt"]), [v["n"] for v in used])
+    prompt = match_ids(prompt)
+    if data["mode"] == "ref" and not song:
+        prompt = name_speakers(prompt, spoken, names_so_far(spoken))
+    if used:
+        # a voice the prompt doesn't name isn't sent: H3 would still hear it
+        named = named_sounds(prompt)
+        dropped = [v["name"] for v in used if v["n"] not in named]
+        keep = [v for v in used if v["n"] in named]
+        now = {v["n"]: used[0]["n"] + i for i, v in enumerate(keep)}
+        prompt = follow_only(renumber(prompt, now), now.values())
+        used = [dict(v, n=now[v["n"]]) for v in keep]
+        if dropped:
+            warnings.append("doesn't use the saved voice of %s, so it isn't sent"
+                            % " and ".join(dropped))
+    if left:
+        note = ((note + "\n") if note else "") + (
+            "H3 takes 3 sounds at a time, so the saved voice of %s isn't used in this clip."
+            % " and ".join(left))
     if removed:
         note = ((note + "\n") if note else "") + "Cleaned the LLM's answer: removed " + \
             ", ".join(dict.fromkeys(removed)) + "."
@@ -1919,9 +2345,12 @@ def write_clip(llm, data, k, job, log=print):
         log("[Story] " + note.splitlines()[-1])
     entry = {"clip": k, "prompt": prompt, "beat": data["beats"].get(str(k), ""),
              "lines": spoken, "queue_after": waiting, "dialogue_src": src,
-             "steer": steer, "note": note, "written": time.time(), "edited": False,
-             "refs": refs_now, "song": bool(song), "delivered": round(delivered(frames, fps, held, trim), 4)}
+             "steer": steer, "seed": seed, "note": note, "written": time.time(), "edited": False,
+             "refs": refs_now, "voices": used, "song": bool(song), "delivered": round(delivered(frames, fps, held, trim), 4)}
     if k > 1:
         entry["after"] = (job.get("ending") or {}).get("from")   # the take it follows
+        if fresh and prev.get("queue_after"):       # those lines are never spoken now
+            prev["cut"] = bool(cut)
+            prev["queue_after"] = []
     data["clips"] = entries[:k - 1] + [entry]
     return entry, note

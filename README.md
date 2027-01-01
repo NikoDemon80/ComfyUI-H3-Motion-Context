@@ -241,6 +241,12 @@ Ctrl K searches settings and help together.
 - **Time lyrics:** finds when each line and word of your song is sung, so
   every clip of a music video gets its own words. See
   [Timing the lyrics](#timing-the-lyrics).
+- **Saved prompts:** every prompt you render is saved with the workflow. Your
+  prompt and Enhanced prompt each keep their last 50, and a number box under
+  each steps through them. **Save** adds one without a render.
+- **Sync to chain** (under each prompt): every new clip of the chain uses the
+  next saved prompt, so you can write them all first and press **Chain**.
+  After the last one the chain stops, loops or repeats the last prompt.
 - **Enhancer:** rewrites your prompt and describes your pictures with an
   LLM on your own machine (llama.cpp, or any server that speaks the OpenAI
   chat API) or at an [online service](#online-services). **Extra flags** under the enhancer's settings adds your own
@@ -287,6 +293,41 @@ switch stays as you set it, for every workflow and preset.
 - The first steps are mostly noise. That is what the clip looks like then.
 - It never changes the clip: the same seed gives the same result with it on
   or off, and an error in the preview never stops a run.
+
+### Saved voices
+
+H3 makes up a voice for whoever speaks, and it can drift from clip to clip.
+Save the voice once and later clips follow it:
+
+1. Play a clip where they speak and press **Voice** under the low-res player.
+2. Drag over a part where only they talk (1 to 15 seconds, 3 to 10 is plenty)
+   and press **Play** to hear it.
+3. Type their name, the one your prompt uses, and press **Save voice**.
+
+The References tab lists the chain's voices, each with the number H3 knows it
+by, a switch, and buttons to play, rename and delete it. They're sound files in
+`output/Nexus/<chain>/voices`, so each chain has its own, and Clear latents
+leaves them alone. Saving under a name that's already there replaces that voice.
+
+- Reference mode only, and H3 takes 3 sounds at most. Your own sound files go
+  first, and voices fill what's left.
+- They aren't used with an audio track, which is the whole sound already.
+- H3 hears every sound it's given, even one the prompt never names, so in Single
+  clip switch off the voice of anyone who doesn't speak in the clip. The same
+  goes for your own sound files.
+- **Story** picks them itself: save each voice under the person's name in the
+  plan, and every clip written after that gets the voices of the people who
+  speak in it, and no others. Each clip's card lists them. When there are too
+  many, the people who say the most get theirs.
+- Enhance and Story write them into the prompt as voice references. If you write the
+  whole prompt yourself, use `[audio reference]` as the task type, give the
+  voice `reference` in retention_analysis, and say whose voice `<Audio 1>` is
+  where they speak. `fully_copy` or `partially_copy` would put the recording
+  itself in your clip, room and words included.
+
+H3 numbers sounds in a fixed order: the reference videos' own sound, then your
+sound files, then voices. With one video whose sound is on, your first sound
+file is `<Audio 2>`. The panel shows the right numbers.
 
 ### Plugins
 
@@ -1400,9 +1441,23 @@ Running **Basalt** instead of llama.cpp? In Nexus's Enhancer section, or the
 Story node's LLM section, pick My own server and type its address, such as `http://127.0.0.1:8080`. Start it
 with `--vision dynamic` and a context of 24576 or more. Nexus tells it to
 unload its model before every render, and it loads again when it's next
-needed. Switch that off under the address if Basalt runs on another card or
-computer. Any other server of your own works too, but keeps its memory
-during renders.
+needed. When it has too little memory left to read a picture, Nexus and Story
+unload it, clear ComfyUI's models off the card and try once more. Switch **Unload
+the server before renders** off, under the address, if it runs on another card
+or computer. Any other server of your own works too, but keeps its memory
+during renders, unless it says it can unload.
+
+**Making a server, or a proxy for one?** To be unloaded before renders, as Basalt
+is, it needs two things:
+
+- `GET /health` answers with `{"unload": true, "loaded": true}`. `loaded` is
+  whether the model is in memory now.
+- `POST /unload` drops the model and answers `{"status": "unloaded"}`, or
+  `{"status": "not loaded"}` when there was nothing to drop. While it's busy
+  with a request it answers with error 409, and Nexus asks again for a few
+  seconds.
+
+The model has to load again by itself with the next request.
 
 **Ollama** works the same way: type its address, such as
 `http://127.0.0.1:11434`, and the model's name as `ollama list` shows it.
@@ -1507,21 +1562,25 @@ the panel warns when it's too small.
   word. With an empty line between blocks, block 1 is spoken in clip 1,
   block 2 in clip 2 and so on, and a lone `-` is a clip where no one speaks;
   the panel says when a block is too long for its clip. With no empty lines
-  they're handed out across the clips by time), the number of clips (0 =
+  they're handed out across the clips by time, as much as fits in each, and the
+  plan knows which clip each line lands in), the number of clips (0 =
   open-ended), **Beats ahead** (open-ended films only: how many beats each
   re-plan writes, 1 to 20, 6 to start; fewer is faster and follows what was
   made more closely, more keeps a steadier direction; with a set number of
   clips the whole film is planned and this is greyed out), the seed, a steer
-  for one clip (below), and whether the model may think before writing dialogue. The number of
+  for each clip (below), and whether the model may think before writing dialogue. The number of
   clips can be changed partway through: the beats ahead are planned to fit.
-- **Steer clip** says what should happen in one clip. The number starts on
-  the next clip that isn't rendered; change it to steer another. The planner
-  rewrites that clip's beat to fit, and so do the lines Story writes; locked
-  beats and lines you typed stay as they are. A clip that already has a
-  prompt is written again with the steer the next time it runs, once: later
-  re-rolls keep the new prompt. A prompt you edited is kept, and the panel
-  says to press Rewrite. **Rewrite** on any clip's card uses a steer that
-  hasn't been used yet, unless you picked another clip.
+- **Steer clip** says what should happen in a clip. Every clip has its own
+  steer: pick a number, type, pick the next, and press Chain when you're done.
+  The clips that have one are listed under it; click one to go to it. The
+  number starts on the next clip that isn't rendered. The planner knows the
+  steers ahead, so the story leads up to them. It writes that clip's beat to
+  fit, and so do the lines Story writes; locked beats and lines you typed stay
+  as they are. With your own dialogue in blocks as well, you can set both what
+  happens and what's said in every clip before the chain starts. A clip that
+  already has a prompt is written again with a new steer the next time it runs,
+  once: later re-rolls keep the new prompt. **Rewrite** uses the clip's own
+  steer. A prompt you edited is kept, and the panel says to press Rewrite.
 - **Write next** writes the next clip's prompt right away, without a
   render, so you can read and edit it first. The run then uses it. The
   writing runs in the background and the status line shows each step;
@@ -1532,8 +1591,9 @@ the panel warns when it's too small.
 - **Clips:** every clip's beat, its lines, the lines still waiting, and its
   prompt, which you can edit; an edit saves when you click out of the box,
   or when the clip being written is done. Change what's spoken in a prompt
-  and the later clips carry on from your version. **Rewrite** gives a clip a new prompt (change
-  the seed for a different take); the clips after it are dropped.
+  and the later clips carry on from your version. **Rewrite** gives a clip a new prompt and adds 1
+  to the LLM seed, unless you changed the seed yourself; the clips after it
+  are dropped. Each card shows the seed its prompt was written with.
 - **Plan:** the characters, setting, style, way of speaking and arc, and
   the beats. Before each clip the LLM rewrites the beats still ahead from
   what was actually made. A beat you edit is saved and locked when you click out of it: the LLM keeps
@@ -1578,7 +1638,10 @@ the panel warns when it's too small.
    where the story calls for talk (or comes from your own lines). The code
    hands it out by time: each clip gets what fits at a conversational pace,
    split at a comma, a full stop or before a joining word, and the rest
-   opens the next clip. Your own lines typed in blocks skip this: each block
+   opens the next clip. Press **Rewrite**, edit a clip's beat or steer it, and
+   that clip's talk is written anew instead: lines still waiting are dropped,
+   and a sentence the last clip stopped in the middle of gets a new ending.
+   Your own lines typed in blocks skip this: each block
    stays whole in its own clip. The prompt writer is told how long the lines take
    and where the spare time goes, so talk isn't stretched to fill the clip.
    Off-screen speakers get their own voice and ID.
@@ -1803,6 +1866,7 @@ python tests/_nexus_models_test.py   # Nexus: loading, LoRAs, speed patches
 python tests/_nexus_pipeline_test.py # Nexus: a clip from prompt to saved take, plugins, upscale
 python tests/_live_preview_test.py   # Nexus: which frames the live preview shows and when, and that it never stops a clip
 python tests/_nexus_song_test.py     # Nexus: which part of the audio track each clip gets
+python tests/_nexus_voices_test.py   # Nexus: saved voices, their numbers and how the prompt names them
 python tests/_nexus_lyrics_test.py   # Nexus: timing lyrics, .lrc files, and Story's use of word times
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
 python tests/_nexus_view_test.py     # Nexus: takes, players, movies
@@ -1968,6 +2032,8 @@ Open an issue.
 | `nexus_registry.py`, `nexus_models.py`, `nexus_refs.py` | What Nexus knows about H3, its model loading and speed patches, and its references. |
 | `nexus_preview.py` | The live preview: each step's frames, rough or with taeh3, for the panel to loop. |
 | `nexus_song.py` | The audio track: each clip's part, and the original sound put back. |
+| `nexus_lyrics.py`, `web/h3_nexus_lyrics.js` | When each word of a song is sung, and the lyrics under the audio track. |
+| `nexus_voices.py`, `web/h3_voice_saver.js` | Saved voices: cutting one out of a clip, the chain's list, and the Save voice window. |
 | `nexus_online.py` | Online services as the LLM: OpenRouter, ChatGPT, Gemini, Claude and others. |
 | `nexus_enhance.py`, `nexus_llm.py`, `prompts/` | The enhancer, the llama.cpp server it runs, and its built in system prompts. |
 | `nexus_story.py` | Story inside Nexus: what Story reads from Nexus's panel instead of a workflow, and following takes. |

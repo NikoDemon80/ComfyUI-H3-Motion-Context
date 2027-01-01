@@ -104,7 +104,7 @@ Add amplitude/speed only when relevant. Each camera moment uses one term from th
 
 Dialogue Rule: Every line spoken in this clip is in REQUIRED DIALOGUE. Speak those lines word for word, in the order given, by the speaker given, and nothing else. When it says no one speaks, the prompt holds no speech. Show each line's delivery and the others' reactions to it physically, and speak each line at a normal conversational pace, its words running on from one to the next. REQUIRED DIALOGUE says how long the lines take and where the rest of the clip's time goes: fill that time with action there. For a music video, it holds the words sung and says how they are written.
 
-Assign speaker IDs (S1), (S2) in order of first vocalization. Keep IDs consistent. 
+Speaker IDs (S1), (S2) come with the lines in REQUIRED DIALOGUE. Use them as given. A person who is a <Subject N> has the same number as speaker ID, (SN), whatever order people speak in. A speaker who is no subject gets the next number no subject has. Number people before places and objects. 
 
 Format each line as: 
 
@@ -147,7 +147,8 @@ Each camera moment uses one standard term, and every added detail is physically 
 Near-blacks are in words, not hex codes.
 Characters from references take scene lighting; retention_analysis states this.
 Dominant colors use consistent hex codes (or if requested).
-Dialogue uses <Subject N> (S#) speech_verb: <d>[en]dialogue here</d> format with a real speaking verb in place of speech_verb; IDs assigned in vocal order.
+Dialogue uses <Subject N> (S#) speech_verb: <d>[en]dialogue here</d> format with a real speaking verb in place of speech_verb; the speaker IDs are the ones REQUIRED DIALOGUE gives.
+Every line of a referenced person is under the <Subject N> whose definition is the person REQUIRED DIALOGUE names for it.
 Every line of REQUIRED DIALOGUE is spoken word for word, and nothing else is.
 Voiceover lines use says in an off-screen voiceover and state that the on-screen character's lips stay closed.
 Off-screen speakers have their own speaker ID and a voice description, never another subject's <Subject N> tag.

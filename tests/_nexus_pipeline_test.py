@@ -387,6 +387,16 @@ def settings_checks(P):
           P.settings(dict(e, use_enhanced=True))["prompt"].endswith("full prompt"))
     check("an empty enhanced prompt falls back to yours",
           P.settings(dict(e, use_enhanced=True, enhanced=" "))["prompt"].endswith("idea"))
+    check("a synced prompt is the one rendered",
+          P.settings(dict(e, use_enhanced=True, sync_prompt="clip 2"))["prompt"].endswith("clip 2")
+          and P.settings(dict(e, sync_prompt=None))["prompt"].endswith("idea"))
+    for text, says in (("full prompt", "Set Render with to Enhanced"), ("", "Write what happens")):
+        why = ""
+        try:
+            P.make_clip(base(user_prompt=" ", enhanced=text, **({} if text else {"loras": []})))
+        except ValueError as err:
+            why = str(err)
+        check("an empty prompt says what to do", "Your prompt is empty" in why and says in why, why)
 
 
 def key_checks(P, M):
@@ -694,6 +704,18 @@ def run_checks(P, R):
     enc = nodes_named("MiniMaxH3ReferenceToVideo")
     check("Reference: pictures numbered for the node",
           enc and enc[0]["ref_images"] == {"ref_image_1": "IMG:k.png"})
+    voice = [{"n": 1, "name": "Ana", "file": "ana.wav", "path": "ana.wav"}]
+    with patch.object(P.voices, "sent", lambda st: voice), \
+            patch.object(P.voices, "load", lambda v: "SOUND:" + v["file"]):
+        for _ in range(2):
+            P.make_clip(base(mode="ref", ref_images=[{"name": "k.png"}]), graph={})
+        heard = nodes_named("MiniMaxH3ReferenceToVideo")[1:]
+        voice = [dict(voice[0], file="new.wav")]
+        P.make_clip(base(mode="ref", ref_images=[{"name": "k.png"}]), graph={})
+    check("Reference: a saved voice goes to H3 as a sound",
+          len(heard) == 1 and heard[0]["ref_audios"] == {"ref_audio_1": "SOUND:ana.wav"})
+    check("Reference: a new recording is encoded again",
+          nodes_named("MiniMaxH3ReferenceToVideo")[-1]["ref_audios"] == {"ref_audio_1": "SOUND:new.wav"})
     save = of("save")
     check("Reference: RefMods applied, and kept in the record",
           save and save[0][6][-1] == "refmods:1")

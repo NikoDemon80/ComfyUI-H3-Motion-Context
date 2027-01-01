@@ -115,7 +115,7 @@ class MiniMaxH3MotionContextNexus:
         report(stage="started")
         # The enhancer's LLM gives its memory back before the video model
         # loads. A server you run yourself is yours to manage, apart from
-        # Basalt, which is told to unload.
+        # one that can unload, which is told to.
         # One being used by a story written from a panel finishes first.
         from . import nexus_story, story_node
         story_node.let_writing_finish()

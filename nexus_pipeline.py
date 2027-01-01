@@ -38,6 +38,7 @@ from . import nexus_refs as refs
 from . import nexus_registry as reg
 from . import nexus_song as tracks
 from . import nexus_view as view
+from . import nexus_voices as voices
 from . import vram
 from . import work_dirs
 from .nexus_bridge import call_node, first
@@ -91,6 +92,8 @@ def settings(st):
     enhanced = (st.get("enhanced") or "").strip()
     if st.get("use_enhanced") and enhanced:
         text = enhanced
+    # Sync to chain: the panel sends the saved prompt that goes with this clip
+    text = str(st.get("sync_prompt") or "").strip() or text
     prompt = ", ".join([t for t in triggers if t] + ([text] if text else []))
     clip = _int(st.get("clip_index"), 1, 1, 9999)
     sampler = st.get("sampler_name") or reg.SAMPLING["sampler"]
@@ -139,6 +142,7 @@ def settings(st):
         "first_frame": (st.get("start_image") or "").strip(),
         "last_frame": (st.get("end_image") or "").strip(),
         "refs": refs.clean_refs(st),
+        "voices": voices.sent(st),
         "refmods": refs.clean_refmods(st.get("refmods")),
         "lr_refine": st.get("lr_refine", reg.LR_DEFAULTS["lr_refine"]) is not False,
         "lr_start_noise": _num(st.get("lr_start_noise"),
@@ -331,6 +335,7 @@ def cond_key(s, cfg, chaining, weights=None):
         for k in ("ref_images", "ref_videos", "ref_audios"):
             files.append([[i["name"], i.get("use_audio"), refs.stamp(i["name"])]
                           for i in r[k]])
+        files.append(voices.key(s["voices"]))
         files.append(r["ref_image_px"] if r["ref_image_size"] == "size"
                      else r["ref_image_size"])
     if weights is None:
@@ -365,6 +370,10 @@ def encode(s, ready, chaining):
         loaded = refs.load_reference_set(s["refs"], s["frames"])
         videos = loaded["ref_videos"]
         tracks = loaded["ref_video_audios"]
+        sounds = loaded["ref_audios"] + [voices.load(v) for v in s["voices"]]
+        if s["voices"]:
+            log.info("[Nexus] Voices: %s", ", ".join(
+                "%s is <Audio %d>" % (v["name"], v["n"]) for v in s["voices"]))
 
         def grow(prefix, items):
             return {"%s%d" % (prefix, i): v
@@ -376,7 +385,7 @@ def encode(s, ready, chaining):
             ref_images=grow("ref_image_", loaded["ref_images"]),
             ref_videos=grow("ref_video_", videos),
             ref_video_audios=grow("ref_video_audio_", tracks),
-            ref_audios=grow("ref_audio_", loaded["ref_audios"]), **base)
+            ref_audios=grow("ref_audio_", sounds), **base)
     else:
         if s["mode"] == reg.MODE_I2V:
             # A held clip already decides how this one opens, so the first
@@ -628,8 +637,14 @@ def make_clip(st, graph=None, send=lambda **kw: None):
     s = settings(st)
     check_sampling(s)
     cfg = models.adapt(st)
+    # checked by itself: LoRA trigger words alone would still make a prompt
+    if not any(str(st.get(k) or "").strip() for k in ("user_prompt", "sync_prompt")) \
+            and not st.get("use_enhanced") and str(st.get("enhanced") or "").strip():
+        raise ValueError("[Nexus] Your prompt is empty, but Enhanced prompt "
+                         "has text. Set Render with to Enhanced to use it.")
     if not s["prompt"]:
-        raise ValueError("[Nexus] The prompt is empty.")
+        raise ValueError("[Nexus] Your prompt is empty. Write what happens in "
+                         "the clip, then run again.")
     # Save Latent records the LoRAs even on a full stage hit.
     models.check_loras(cfg)
     timings = {}

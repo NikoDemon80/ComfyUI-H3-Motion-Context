@@ -354,6 +354,24 @@ async function test() {
   await tick();
   root.querySelector('[data-rewrite="1"]').click();
   check(root.querySelector('[data-rewrite="1"]').textContent === "Drops the clip after it. Click again", "one clip in words");
+  // Rewrite takes the next LLM seed, unless the user changed it or the last try failed
+  const seedBox = root.querySelector('[data-k="seed"]'), sent = () => calls.filter((c) => c.path.endsWith("/story/write")).at(-1);
+  const setSeed = (n) => { seedBox.value = n; seedBox.dispatchEvent(new Event("change", { bubbles: true })); };
+  const rewrite = async (seed) => {
+    emit({ view: { ...VIEW, clips: [{ ...CLIP, clip: 1, seed }] } }); await tick();
+    root.querySelector('[data-rewrite="1"]').click(); await tick(100);
+    return [Number(seedBox.value), JSON.stringify(sent()).match(/\\?"seed\\?":(\d+)/)?.[1]].join();
+  };
+  setSeed(7);
+  let took = await rewrite(7);
+  check(took === "8,8", "Rewrite adds 1 to the seed and sends it: " + took);
+  took = await rewrite(7); check(took === "8,8", "a rewrite that failed keeps its seed: " + took);
+  took = await rewrite(8); check(took === "9,9", "and the next one goes on: " + took);
+  setSeed(42); took = await rewrite(9); check(took === "42,42", "a seed of your own is used: " + took);
+  took = await rewrite(0); check(took === "43,43", "a clip from before seeds were kept: " + took);
+  setSeed(4294967295); took = await rewrite(4294967295); check(took === "1,1", "past the last seed: " + took);
+  emit({ view: { ...VIEW, clips: [{ ...CLIP, clip: 1, seed: 5 }] } }); await tick();
+  check(root.querySelector("[data-pd] summary").textContent === "Prompt (LLM seed 5)", "the card shows its seed");
   const LOCKS = (a, b) => ({ ...VIEW, beats: [{ ...VIEW.beats[0], locked: a }, { ...VIEW.beats[1], locked: b }] });
   emit({ view: LOCKS(true, true) });
   await tick();
@@ -455,7 +473,7 @@ async function test() {
   check(JSON.parse(node.w.getValue()).story.song === true && root.querySelector("[data-dlabel]").textContent === "Lyrics" && dhint.hidden
         && !root.querySelector("[data-songstart]").hidden && !root.querySelector("[data-timing]").textContent.includes("words"), "music video switches the box to lyrics");
   emit({ view: { ...VIEW, note: "", join: { first: 1, last: 3, without: [2] }, clips: [], media: [
-    { kind: "Video", n: 1, name: "dance.mp4", key: "video: dance.mp4" }, { kind: "Audio", n: 1, name: "song.mp3", key: "audio: song.mp3" }] } });
+    { kind: "Video", n: 1, name: "dance.mp4", key: "video: dance.mp4" }, { kind: "Audio", n: 2, slot: 1, name: "song.mp3", key: "audio: song.mp3" }] } });
   await tick();
   check(root.querySelector("[data-clips]").textContent.includes("Clips 1 to 3 were made without Story")
         && root.querySelector("[data-clips]").textContent.includes("recorded for clip 2"), "joined clips said");
@@ -539,31 +557,61 @@ async function test() {
   await tick();
   check(root.querySelector(".st-clip .st-chip.warn")?.textContent === "old take", "old take marked");
   check(root.querySelector("[data-timing]").textContent.includes("can't read it"), "unreadable length said");
-  // the steer: which clip it's for, and what will happen with it
-  const sBox = root.querySelector("[data-steerclip]"), sText = root.querySelector('[data-k="steer"]');
+  // the steers: one for each clip, written ahead
+  const sBox = root.querySelector("[data-steerclip]"), sText = root.querySelector("[data-steertext]");
   const sSaid = () => root.querySelector("[data-steer]").textContent;
   const put = (el, v) => { el.value = v; el.dispatchEvent(new Event("input")); };
   const saved = () => JSON.parse(node.w.getValue()).story;
   const steerView = (more) => emit({ view: { ...TWO, note: "", steer_next: 2, ...more } });
+  const chips = () => [...root.querySelectorAll("[data-steergo]")].map((b) => b.textContent).join();
   steerView();
   await tick();
-  check(sBox.value === "2" && root.querySelector("[data-steer]").hidden, "starts on the next clip, nothing said without a steer");
+  check(sBox.value === "2" && root.querySelector("[data-steer]").hidden && root.querySelector("[data-steers]").hidden, "starts on the next clip, nothing said without a steer");
   put(sText, "she stands");
-  check(sSaid() === "Clip 2 already has a prompt. It's written again with this when it runs." && saved().steer_clip === 0, sSaid());
+  check(sSaid() === "Clip 2 already has a prompt. It's written again with this when it runs." && saved().steers[2] === "she stands", sSaid());
   put(sBox, "1");
-  check(sSaid().includes("the clips after it are dropped") && saved().steer_clip === 1, sSaid());
-  put(sBox, "5");
-  check(sSaid() === "Used when clip 5 is written.", sSaid());
-  steerView({ steer_used: { text: "she stands", clip: 5 }, steer_next: 6 });
+  check(sText.value === "" && root.querySelector("[data-steer]").hidden, "another clip, another steer");
+  put(sText, "rain");
+  check(sSaid().includes("the clips after it are dropped"), sSaid());
+  put(sBox, "5"); put(sText, "they kiss");
+  check(sSaid() === "Used when clip 5 is written." && chips() === "1,2,5", sSaid() + chips());
+  root.querySelector('[data-steergo="2"]').click();
+  check(sText.value === "she stands" && sBox.value === "2", "a click goes to that clip's steer");
+  root.querySelector('[data-steergo="5"]').click();
+  steerView({ steer_used: { 5: "they kiss" }, steer_next: 6 });
   await tick();
-  check(sSaid().startsWith("Used for clip 5.") && sBox.value === "5", "used steer said");
-  put(sText, "she sits");
-  check(sBox.value === "6" && saved().steer_clip === 0, "new words are for the next clip");
+  check(sBox.value === "6" && sText.value === "" && chips() === "1,2,5", "once used, the box goes on to the next clip");
+  root.querySelector('[data-steergo="5"]').click();
+  check(sSaid().startsWith("Used for clip 5."), "a used steer is said");
+  put(sBox, "6");
+  sText.focus(); put(sText, "the e");
+  steerView({ steer_used: { 5: "they kiss" }, steer_next: 7 });
+  await tick();
+  put(sText, "the end");
+  check(saved().steers[6] === "the end" && !saved().steers[7], "typing stays with its clip while the chain moves on");
+  sText.blur();
+  put(root.querySelector('[data-k="clips"]'), "3");
+  check(sSaid() === "Clips is set to 3, so this isn't used.", sSaid());
+  put(root.querySelector('[data-k="clips"]'), "0");
+  put(sBox, "2");
   steerView({ clips: [TWO.clips[0], { ...TWO.clips[1], edited: true }] });
   await tick();
   check(sSaid().includes("your own edit") && root.querySelector("[data-steer]").className === "st-warn", "an edited clip is said to be kept");
   put(sText, "");
-  check(root.querySelector("[data-steer]").hidden, "nothing said once it's empty");
+  check(root.querySelector("[data-steer]").hidden && chips() === "1,5,6", "emptied: gone");
+  root.querySelector("[data-steerclear]").click();
+  check(chips() === "1,5,6", "Clear all asks once");
+  root.querySelector("[data-steerclear]").click();
+  check(chips() === "" && !Object.keys(saved().steers).length, "cleared");
+  // one from 1.3 moves into its clip, unless it was used
+  for (const [u, want] of [[{}, "4:old words"], [{ 4: "old words" }, ""]]) {
+    node.w.setValue(JSON.stringify({ version: 1, story: { ...saved(), steers: {}, steer: "old words", steer_clip: 4 } }));
+    steerView({ steer_used: u });
+    await tick();
+    check(Object.entries(saved().steers).map((x) => x.join(":")).join() === want && saved().steer === "", "a 1.3 steer: " + JSON.stringify(saved().steers));
+  }
+  node.w.setValue(JSON.stringify({ version: 1, story: { ...saved(), steers: {}, steer: "", steer_clip: 0 } }));
+  await new Promise((r) => setTimeout(r, 400));      // it asks for the story again
   // a finished run updates the panel
   api.dispatchEvent(new CustomEvent("h3mc-story/update", { detail: { node: "12", view: { ...VIEW, note: "Clip 2 already has a prompt, so it runs with it." } } }));
   await tick();

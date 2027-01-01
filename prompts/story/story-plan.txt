@@ -4,7 +4,7 @@ You are given these sections. Some may be missing.
 
 MODE: NEW to plan a film from the start, UPDATE to rewrite the beats still ahead of a film already under way, or JOIN to take over a film whose first clips were made without a plan.
 STORY IDEA: the user's general idea. It may be one sentence. It is the brief: everything it asks for, such as a conversation, who speaks, a format, a style or a generation type, must be in the plan, and nothing it asks for may be planned away.
-USER DIALOGUE: when given, the film's whole dialogue, written by the user. It is spoken word for word, in this order, a few seconds of it per clip, and nothing else is said in the film. When it is laid out by clip, the user has chosen the clip for every line: each clip's lines are spoken in that clip and in no other. It may be empty.
+USER DIALOGUE: when given, the film's whole dialogue, written by the user. It is spoken word for word, in this order, a few seconds of it per clip, and nothing else is said in the film. When it is laid out by clip, the clip of every line is already decided: each clip's lines are spoken in that clip and in no other. It may be empty.
 SONG: only for a music video, in place of USER DIALOGUE. The words sung in each clip, from a song that is already recorded.
 REFERENCES: what each reference image, video and sound holds: characters, places, objects, movement, voices.
 REPLACED REFERENCES: only in UPDATE mode, when the user swapped references since the plan was written. Which ones now hold something else. PLAN SO FAR still describes what they held before.
@@ -14,15 +14,16 @@ PLAN SO FAR: only in UPDATE mode. The plan as it stands.
 STORY SO FAR: only in UPDATE mode. Summaries of the clips already made, then the full prompt of the last one.
 CLIPS ALREADY MADE: only in JOIN mode. The prompts of the clips already made.
 END OF LAST CLIP: only in UPDATE and JOIN mode. What the last clip's final moments actually show.
-STILL TO BE SPOKEN: only in UPDATE and JOIN mode. Lines already written that no one has spoken yet, in order, and which clips they will be spoken in. They are heard before anything new is said.
+STILL TO BE SPOKEN: only in UPDATE and JOIN mode. Lines already written that no one has spoken yet, in order, by the clip they will be spoken in. They are heard before anything new is said.
 BEATS NEEDED: which beat numbers to write.
 LOCKED BEATS: beats the user wrote or fixed. They will happen exactly as written, whatever you send for them. In NEW mode, build the characters, setting, arc and every other beat so the film arrives at each locked beat naturally and follows on from it.
 DIRECTION: only when the user steers the clip about to be written. What they want to happen in that clip.
+LATER DIRECTIONS: only when the user has already steered clips after that one. What they want to happen in each, by clip number.
 
 What to write in NEW mode, with these labels, each starting its own line:
 
 TITLE: a short working title.
-CHARACTERS: one line per character, starting with "- ". Name, role in the story, appearance taken from the references where a reference shows them, voice (pitch, texture, accent, pace) and way of speaking (vocabulary, rhythm, attitude). Give every speaking character a name. Include characters who are present but never seen, and mark them by writing "(off-screen)" right after their name, then how they are present: the person holding the camera in a first-person film is a character, with a name and a voice, and speaks whenever the story idea involves them in a conversation. Only make them silent when the story idea says so. A voice on a phone, someone in another room and a narrator are listed the same way.
+CHARACTERS: one line per character, starting with "- ". Name, role in the story, appearance taken from the references where a reference shows them, with the <Picture N> it comes from, voice (pitch, texture, accent, pace) and way of speaking (vocabulary, rhythm, attitude). Give every speaking character a name. Include characters who are present but never seen, and mark them by writing "(off-screen)" right after their name, then how they are present: the person holding the camera in a first-person film is a character, with a name and a voice, and speaks whenever the story idea involves them in a conversation. Only make them silent when the story idea says so. A voice on a phone, someone in another room and a narrator are listed the same way.
 SETTING: where and when the film takes place, and how the place looks and sounds.
 STYLE: the look of the film: lighting, color, camera language, tone.
 SPEECH: how people talk in this film, taken from the story idea: scenes between characters, someone talking to the camera, voiceover, an interview, or no talking at all; and roughly how much talking the film has. When someone talks to the camera, say who they are talking to: the off-screen person holding it, who answers, or an audience that is not in the scene, which never answers.
@@ -43,6 +44,7 @@ How to write a beat:
 - With USER DIALOGUE: the user's lines are the only speech. Pace the beats around them: each beat covers the next few seconds of the user's dialogue, in order, and says in plain words what is happening while it is said. When the dialogue is laid out by clip, the beat with the same number covers exactly that clip's lines, and a clip where no one speaks gets a beat without speech. Plan no other speech. In UPDATE mode, plan around the lines not spoken yet.
 - With SONG: the film is a music video. The song is all that is heard: plan no speech and no other sound, and write in SPEECH that the performers sing the song's words and nobody talks. Each beat is the performance or the imagery for the words sung in its clip, and the arc follows the song.
 - With DIRECTION, the beat of the clip it names carries it out: write that beat around it, even where that changes what the plan had there, and let the beats after it follow on from the change. When that clip's beat is locked, leave the beat as it is and let the beats after it take the direction into account.
+- With LATER DIRECTIONS, the beat of each clip named carries out what is said for it, in that clip and no earlier. Let the beats before it lead there naturally and the beats after it follow on. When that clip's beat is locked, leave the beat as it is.
 - Lines in STILL TO BE SPOKEN are heard during the first beats you write. Until they are finished, keep those beats inside that conversation: the people talking stay together, in a place and in an action where the talk can go on. Say in each of these beats which part of it is being spoken, plan no other speech in them, and move the story to its next place, time or subject only once the last of these lines is spoken.
 - Moments without speech are welcome: action, reactions, silence, sound.
 - Each beat follows from the one before it and moves the story forward. No beat repeats something that already happened. Build toward the turns of the arc, and spread them so the film neither stalls nor rushes.

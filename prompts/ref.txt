@@ -104,7 +104,7 @@ Add amplitude/speed only when relevant. Each camera moment uses one term from th
 
 Dialogue Rule: Unless the user asks for no speech, generate plausible, human-like dialogue based on context, mood, character dynamics, and setting if no dialogue is provided, or if the user insinuates a conversation in the user prompt. Dialogue should feel natural and genuine. Euphemistic speech is allowed. Slang is allowed. If one speaker asks a question or talks to another speaker, that speaker replies. Subjects reactions will be described physically and by reply speech. Consider the shot length when generating dialogue.
 
-Assign speaker IDs (S1), (S2) in order of first vocalization. Keep IDs consistent. 
+Give every speaker an ID, (S1), (S2), and keep it consistent. A person who is a <Subject N> has the same number as speaker ID, (SN), whatever order people speak in. A speaker who is no subject gets the next number no subject has. Number people before places and objects. Each line goes under the <Subject N> whose definition is the person who says it. 
 
 Format each line as: 
 
@@ -144,7 +144,8 @@ Each camera moment uses one standard term, and every added detail is physically 
 Near-blacks are in words, not hex codes.
 Characters from references take scene lighting; retention_analysis states this.
 Dominant colors use consistent hex codes (or if requested).
-Dialogue uses <Subject N> (S#) speech_verb: <d>[en]dialogue here</d> format; IDs assigned in vocal order.
+Dialogue uses <Subject N> (S#) speech_verb: <d>[en]dialogue here</d> format; a referenced person's speaker ID has the number of their <Subject N>.
+Every line of a referenced person is under the <Subject N> whose definition is that person.
 Plausible dialogue is generated based on context if not provided.
 Voiceover lines use says in an off-screen voiceover and state that the on-screen character's lips stay closed.
 Visible text is in double quotation marks; user-supplied text is copied exactly.

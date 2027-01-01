@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-h3-motion-context"
 description = "Clip chaining for MiniMax H3 in ComfyUI: picture and sound continue across every join, with no VAE round trip. Includes a tiled upscale pass for finished chains that keeps the joins closed and decodes straight to disk."
-version = "1.3.0"
+version = "1.4.0"
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,3 +30,4 @@ Issues = "https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context/issues"
 [tool.comfy]
 PublisherId = "nikodemon80"
 DisplayName = "H3 Motion Context"
+Icon = "https://raw.githubusercontent.com/NikoDemon80/ComfyUI-H3-Motion-Context/main/assets/icon.png"

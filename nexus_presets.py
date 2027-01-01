@@ -74,7 +74,10 @@ CTX_MIN, CTX_MAX = 2048, 131072
 # never overwrites them: it must not swap your prompt, re-point a chain or
 # bring back a picture from some other session.
 SESSION_KEYS = frozenset({
-    "user_prompt", "prompt_mode", "story", "refmod_info", "seed", "start_image", "end_image",
+    "user_prompt", "user_versions", "user_index", "user_draft", "user_undo",
+    "user_undo_at", "enhanced_draft", "enhanced_undo", "enhanced_undo_at", "prompt_sync",
+    "prompt_sync_at", "prompt_sync_clip", "prompt_sync_end", "sync_prompt",
+    "prompt_mode", "story", "refmod_info", "seed", "start_image", "end_image",
     "start_note", "end_note", "enhanced", "enhanced_versions",
     "enhanced_index", "use_enhanced",
     "ref_images", "ref_videos", "ref_audios", "refmods",

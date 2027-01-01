@@ -81,13 +81,18 @@ def clean(st):
 
 def decode(name):
     """The whole track as (float32 (2, samples), sample rate)."""
-    import av
-    import numpy as np
     from .nexus_refs import input_path
     path = input_path(name)
     if not path:
         raise FileNotFoundError("[Nexus] The audio track is not in the input "
                                 "folder any more: %s" % name)
+    return decode_file(path)
+
+
+def decode_file(path):
+    """decode(), for any file."""
+    import av
+    import numpy as np
     chunks = []
     with open_media(path) as container:
         a = next((s for s in container.streams if s.type == "audio"), None)
@@ -130,39 +135,53 @@ def info(name):
     "play"}. peaks are 0 to 1, one a column. play is the /view address of a
     WAV copy in ComfyUI's temp folder: a browser jumps to the exact sample in
     a WAV, but only roughly in some MP3s, and Start has to be what you hear."""
+    from .nexus_refs import input_path
+    path = input_path(name)
+    if not path:
+        decode(name)        # says it's gone
+    return look(path, name)
+
+
+def look(path, name):
+    """info(), for any file."""
     import numpy as np
-    from .nexus_refs import input_path, stamp
-    wave, rate = decode(name)
+    wave, rate = decode_file(path)
+    st = os.stat(path)
     n = wave.shape[1]
     mono = np.abs(wave).max(axis=0)
     cols = min(n, PEAKS_MOST, max(PEAKS, int(n / float(rate) * PEAKS_A_SECOND)))
     edges = (np.arange(cols) * n // cols).astype(np.int64)
     peaks = np.maximum.reduceat(mono, edges)
     top = float(peaks.max()) or 1.0
-    key = hashlib.sha1(("%s|%s" % (input_path(name), stamp(name)))
+    key = hashlib.sha1(("%s|%s" % (path, [st.st_size, st.st_mtime_ns]))
                        .encode("utf-8")).hexdigest()[:16]
     return {"name": name, "duration": n / float(rate), "rate": rate,
             "peaks": [round(float(p) / top, 3) for p in peaks],
             "play": _play_copy(wave, rate, key)}
 
 
-def _play_copy(wave, rate, key):
+def write_wav(path, wave, rate):
+    """(2, samples) as a 16-bit WAV."""
     import wave as wavfile
     import numpy as np
+    part = "%s.%d.part" % (path, os.getpid())
+    pcm = (np.clip(wave.T, -1.0, 1.0) * 32767.0).round().astype("<i2")
+    with wavfile.open(part, "wb") as f:
+        f.setnchannels(2)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes(pcm.tobytes())
+    os.replace(part, path)
+
+
+def _play_copy(wave, rate, key):
     import folder_paths
     folder = os.path.join(folder_paths.get_temp_directory(), PLAY_SUB)
     os.makedirs(folder, exist_ok=True)
     name = "song_%s.wav" % key
     path = os.path.join(folder, name)
     if not os.path.isfile(path):
-        part = "%s.%d.part" % (path, os.getpid())
-        pcm = (np.clip(wave.T, -1.0, 1.0) * 32767.0).round().astype("<i2")
-        with wavfile.open(part, "wb") as f:
-            f.setnchannels(2)
-            f.setsampwidth(2)
-            f.setframerate(rate)
-            f.writeframes(pcm.tobytes())
-        os.replace(part, path)
+        write_wav(path, wave, rate)
     return {"filename": name, "subfolder": PLAY_SUB, "type": "temp"}
 
 

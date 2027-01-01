@@ -23,6 +23,7 @@ const panel = web("").replace('import { app } from "../../scripts/app.js";', "")
     .replace('import { api } from "../../scripts/api.js";', "const api = window.nexusApi;")))
   .replace("./h3_nexus_help.js", moduleURL(web("_help")))
   .replace("./h3_nexus_lyrics.js", moduleURL(web("_lyrics")))
+  .replace("./h3_voice_saver.js", moduleURL(readFileSync(new URL("../web/h3_voice_saver.js", import.meta.url), "utf8")))
   .replace("./h3_nexus_viewer.js", moduleURL(web("_viewer").replace(
     'import { api } from "../../scripts/api.js";', "const api = window.nexusApi;").replace("./h3_run_watch.js",
     moduleURL(readFileSync(new URL("../web/h3_run_watch.js", import.meta.url), "utf8")

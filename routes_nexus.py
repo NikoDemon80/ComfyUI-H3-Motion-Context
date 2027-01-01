@@ -18,7 +18,14 @@
                        while a render runs)
   GET  lora_hash       SHA256 of one LoRA file, for the CivitAI button
   GET  chain           which clips a chain folder holds, their lengths and
-                       where each sits on its audio track
+                       where each sits on its audio track, and its saved
+                       voices
+  GET  voices/wave     the waveform of a video in the output folder, for the
+                       Save voice window
+  POST voices/save     keep a piece of it as one of the chain's voices
+  POST voices/edit     rename a voice, or switch it on or off
+  POST voices/delete
+  GET  has_sound       whether a reference video has sound of its own
   GET  song            an audio track's length, waveform and a copy the
                        browser can jump around in exactly
   GET  thumb           a small copy of a picture in the input or output
@@ -560,11 +567,55 @@ def register_nexus_routes():
     @routes.get(PREFIX + "/chain")
     async def _chain(request):
         from .nexus_pipeline import clean_chain
+        from . import nexus_voices
         name = clean_chain(request.rel_url.query.get("name"))
         clips = chain_clips(name)
         return web.json_response({"chain": name, "clips": clips,
                                   "next": (clips[-1] + 1) if clips else 1,
+                                  "voices": await _off(nexus_voices.shown, name),
                                   "rows": await _off(chain_rows, name)})
+
+    @routes.get(PREFIX + "/has_sound")
+    async def _has_sound(request):
+        name = str(request.rel_url.query.get("name") or "")
+        return web.json_response({"name": name, "sound": await _off(refs.has_sound, name)})
+
+    @routes.get(PREFIX + "/voices/wave")
+    async def _voice_wave(request):
+        from . import nexus_voices
+        q = request.rel_url.query
+        return await _guard(nexus_voices.wave, str(q.get("subfolder") or ""),
+                            str(q.get("filename") or ""))
+
+    @routes.post(PREFIX + "/voices/save")
+    @require_same_origin
+    async def _voice_save(request):
+        from . import nexus_voices
+        d = await _body(request)
+        if d is None:
+            return _bad("Bad request.")
+        return await _guard(nexus_voices.save, d.get("chain"), d.get("name"),
+                            str(d.get("subfolder") or ""), str(d.get("filename") or ""),
+                            d.get("at"), d.get("end"), d.get("from"))
+
+    @routes.post(PREFIX + "/voices/edit")
+    @require_same_origin
+    async def _voice_edit(request):
+        from . import nexus_voices
+        d = await _body(request)
+        if d is None:
+            return _bad("Bad request.")
+        return await _guard(nexus_voices.edit, d.get("chain"), d.get("id"),
+                            d.get("name"), d.get("on"))
+
+    @routes.post(PREFIX + "/voices/delete")
+    @require_same_origin
+    async def _voice_delete(request):
+        from . import nexus_voices
+        d = await _body(request)
+        if d is None:
+            return _bad("Bad request.")
+        return await _guard(nexus_voices.delete, d.get("chain"), d.get("id"))
 
     @routes.get(PREFIX + "/song")
     async def _song(request):

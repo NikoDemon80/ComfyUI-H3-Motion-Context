@@ -22,6 +22,7 @@ import { openFileMenu } from "./h3_file_menu.js";
 import { VIEWER_CSS, createLive, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
 import { HELP, HELP_CSS, helpHTML, helpText } from "./h3_nexus_help.js";
 import { LYRICS_CSS, createLyrics } from "./h3_nexus_lyrics.js";
+import { VOICE_CSS, openVoiceSaver } from "./h3_voice_saver.js";
 import { DEFAULTS as STORY, LOOKS, THEME_VARS, LLM_SOURCES, LLM_TIPS, OWN_NOTE, SENT_NOTE, SERVICES, createStoryPanel, dragTaller, findModels, flagProblem, mixNote, onLlm, onLook, pickNote, post as storyPost, serviceKey, serviceOf, shareLlm, shareLook, sourceOf, sourcePatch, themeVars } from "./h3_story_panel.js";
 
 const NODE_ID = "MiniMaxH3MotionContextNexus";
@@ -389,7 +390,20 @@ const CSS = `
 .h3nx .nx-enh-bar .nx-sel{min-width:calc(var(--fs) * 9);}
 .h3nx .nx-enh-bar > .nx-seg{flex-shrink:0;}
 .h3nx .nx-enh-bar .nx-sel{flex:1;min-width:0;}
-.h3nx .nx-ver{display:flex;align-items:center;gap:4px;font-family:var(--mono);font-size:.8em;color:var(--dim);white-space:nowrap;flex-shrink:0;}
+.h3nx .nx-ver{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%;color:var(--dim);white-space:nowrap;}
+.h3nx .nx-usebar{display:flex;align-items:center;gap:10px;}
+.h3nx .nx-usebar .nx-note{white-space:nowrap;}
+.h3nx .nx-usebar .nx-seg{flex:1;}
+.h3nx .nx-usebar .nx-seg button{flex:1;}
+.h3nx .nx-usebar.locked .nx-seg{opacity:.45;}
+.h3nx .nx-usebar.locked button{cursor:default;}
+.h3nx .nx-panel.used .nx-panel-h > span{color:var(--accent);font-weight:600;}
+.h3nx .nx-panel.used{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
+.h3nx .nx-pvsync{display:flex;flex-direction:column;gap:8px;}
+.h3nx .nx-ver [data-pvnote]{font-size:.82em;}
+.h3nx .nx-pvb{display:flex;gap:5px;flex-shrink:0;}
+.h3nx .nx-pvb .nx-btn{height:calc(var(--fs) * 2.4615);min-height:0;padding:0 .7em;}
+.h3nx .nx-pvb .nx-btn.icon{padding:0;width:calc(var(--fs) * 2.4615);}
 .h3nx .nx-msg{font-size:.82em;line-height:1.45;color:var(--dim);overflow-wrap:anywhere;}
 .h3nx .nx-now{display:flex;gap:8px;align-items:center;color:var(--accent);}
 .h3nx .nx-now>span{flex:1;min-width:0;}
@@ -468,7 +482,7 @@ function injectCSS() {
   if (document.getElementById("h3nx-styles")) return;
   const s = document.createElement("style");
   s.id = "h3nx-styles";
-  s.textContent = FONTS + CSS + VIEWER_CSS + LYRICS_CSS + HELP_CSS;
+  s.textContent = FONTS + CSS + VIEWER_CSS + LYRICS_CSS + VOICE_CSS + HELP_CSS;
   document.head.appendChild(s);
 }
 
@@ -805,11 +819,11 @@ app.registerExtension({
         return out;
       };
       // the Story settings Nexus doesn't have its own of
-      const STORY_KEYS = ["idea", "dialogue", "clips", "ahead", "steer", "steer_clip", "think", "seed", "word_times"];
+      const STORY_KEYS = ["idea", "dialogue", "clips", "ahead", "steers", "steer", "steer_clip", "think", "seed", "word_times"];
       const cleanStory = (x) => Object.fromEntries(STORY_KEYS.map((k) => {
         const v = x && x[k], d = STORY[k];
         if (typeof d === "number") return [k, Number.isFinite(Number(v)) && v !== null && v !== "" && v !== undefined ? Math.max(0, Math.round(Number(v))) : d];
-        return [k, typeof v === typeof d ? v : d];
+        return [k, typeof v === typeof d && v !== null && !Array.isArray(v) ? v : d];
       }));
       const makeState = () => ({
         mode: "t2v",
@@ -818,7 +832,10 @@ app.registerExtension({
         loras: [],
         patches: {},
         plugins: {},
-        user_prompt: "",
+        user_prompt: "", user_versions: [], user_index: 0, user_draft: "", user_undo: "", user_undo_at: -1,
+        // the list whose prompts go with the clips of a chain: prompt_sync_at
+        // (from 0) goes with clip prompt_sync_clip, the next with the next
+        prompt_sync: "", prompt_sync_at: 0, prompt_sync_clip: 1, prompt_sync_end: "stop",
         // who writes the prompts: you, a clip at a time, or Story
         prompt_mode: "single", story: cleanStory({}),
         width: 864, height: 480, aspect_lock: "", frames: 124,
@@ -833,7 +850,7 @@ app.registerExtension({
         ref_images: [], ref_videos: [], ref_audios: [], ref_image_size: "match", ref_image_px: 1024,
         refmods: [],
         start_note: "", end_note: "",
-        enhanced: "", enhanced_versions: [], enhanced_index: 0, use_enhanced: false,
+        enhanced: "", enhanced_versions: [], enhanced_index: 0, enhanced_draft: "", enhanced_undo: "", enhanced_undo_at: -1, use_enhanced: false,
         sys_prompts: {},
         llm_auto_describe: true,
         lr_refine: true, lr_start_noise: 63, lr_refine_steps: 4, lr_crf: 16, live_preview: false,
@@ -847,7 +864,7 @@ app.registerExtension({
       let st = makeState();
       let open = { presets: false, model: false, loras: false, clip: true, chain: true, look: false, upscale: true };
       // filled in by the enhancer code further down; called from earlier code
-      const hooks = { renderEnh: () => {}, bindLLM: () => {}, notesBlock: () => "", bindNotes: () => {}, rmDesc: () => "", enhBody: () => "", timerDone: () => {}, timerElapsed: () => 0, timerSet: () => {} };
+      const hooks = { renderEnh: () => {}, voices: () => {}, syncFollow: () => {}, syncReset: () => {}, promptsLeft: () => Infinity, syncText: () => null, bindLLM: () => {}, notesBlock: () => "", bindNotes: () => {}, rmDesc: () => "", enhBody: () => "", timerDone: () => {}, timerElapsed: () => 0, timerSet: () => {} };
       let lastClip = null;          // the newest clip this panel made
       let lastUp = null;            // the newest upscale or movie run
       let jobs = [];                // runs waiting behind the one in flight
@@ -925,9 +942,12 @@ app.registerExtension({
           <button data-pm="single" title="You write this clip's prompt, and the enhancer can help.">Single clip</button>
           <button data-pm="story" title="An LLM writes the whole chain from one idea: the plan, the dialogue and every clip's prompt, each picking up where the last clip ended.">Story</button></div>
         <div class="nx-pmode" data-single>
-        <div class="nx-card nx-panel"><div class="nx-panel-h"><b>Your prompt</b><span data-yours-sub></span></div>
+        <div class="nx-usebar"><span class="nx-note">Render with</span><div class="nx-seg" role="group" aria-label="Which prompt gets rendered">
+          <button data-usee="0">Yours</button><button data-usee="1">Enhanced</button></div></div>
+        <div class="nx-card nx-panel" data-yourscard><div class="nx-panel-h"><b>Your prompt</b><span data-yours-sub></span></div>
           <div class="nx-tawrap"><textarea class="nx-ta" data-prompt placeholder="Describe the clip: what happens, the camera, and the sound." spellcheck="true"></textarea>
-          <div class="nx-tagrip" data-tagrip="prompt" role="separator" aria-orientation="horizontal" title="Drag to make the box taller or shorter. Double-click to put it back."></div></div></div>
+          <div class="nx-tagrip" data-tagrip="prompt" role="separator" aria-orientation="horizontal" title="Drag to make the box taller or shorter. Double-click to put it back."></div></div>
+          <div class="nx-enh-bar" data-yoursbar></div><div class="nx-pvsync" data-pvsyncbox="yours"></div></div>
         <div class="nx-card nx-panel" data-enh></div>
         </div>
         <div class="nx-pmode" data-story hidden></div>
@@ -939,10 +959,12 @@ app.registerExtension({
       const ctlBox = work.querySelector("[data-ctl]");
       // Story's own panel, on Nexus's settings (nexus_story.py)
       const storyOn = () => st.prompt_mode === "story";
-      const storyState = () => ({ ...st, enhanced_versions: [], refmod_info: refmodInfo() });
+      const storyState = () => ({ ...st, user_versions: [], enhanced_versions: [], refmod_info: refmodInfo() });
+      let cast = [];        // the names in the story's plan
       const story = createStoryPanel({
         embed: true,
         active: () => !removed && storyOn(),
+        seen: (v) => { cast = Array.isArray(v.cast) ? v.cast : []; hooks.voices(); },
         id: () => ioId,
         state: () => st.story,
         touch: () => {},
@@ -961,13 +983,14 @@ app.registerExtension({
         },
         watch: () => JSON.stringify([st.mode, st.chain_folder, st.clip_index, st.frames, st.context_length, st.geiru_drop,
           st.song, st.song_start, st.start_image, st.end_image,
-          ...["ref_images", "ref_videos", "ref_audios"].map((k) => (st[k] || []).filter((r) => r && r.enabled !== false).map((r) => r.name || r))]),
+          ...["ref_images", "ref_videos", "ref_audios"].map((k) => (st[k] || []).filter((r) => r && r.enabled !== false).map((r) => [r.name || r, r.use_audio]))]),
       });
       work.querySelector("[data-story]").append(story.root);
       setTimeout(() => stepperize(story.root), 0);     // Nexus's own number boxes
       let storyWait = null;
       // something Story shows of Nexus may have changed
       const storyPoke = () => {
+        hooks.syncFollow();
         if (!storyOn()) return;
         clearTimeout(storyWait);
         storyWait = setTimeout(() => { if (!removed && storyOn()) { story.sync(); story.changed(); } }, 250);
@@ -988,13 +1011,12 @@ app.registerExtension({
         resetStages(); renderStrip(); renderRail(); renderPromptMode();
         if (storyOn()) story.load();
       });
-      const toFirstClip = () => { stopChain(); st.clip_index = 1; unfit(); chain.msg = ""; renderRail(); renderHead(); renderStrip(); loadTakes(); };
+      const toFirstClip = () => { stopChain(); st.clip_index = 1; hooks.syncReset(); unfit(); chain.msg = ""; renderRail(); renderHead(); renderStrip(); loadTakes(); };
       // the clip the story ends with has been made
       const storyDone = (n) => storyOn() && Number(st.story.clips) > 0 && n >= Number(st.story.clips);
       const promptTa = work.querySelector("[data-prompt]");
       const refsBox = work.querySelector("[data-refs]");
       const enhBox = work.querySelector("[data-enh]");
-      promptTa.addEventListener("input", () => { st.user_prompt = promptTa.value; });
       // drag the handle under a prompt box to size it; remembered with the node
       const gripTa = (grip, ta, key) => {
         if (!grip || !ta) return;
@@ -1501,6 +1523,7 @@ app.registerExtension({
         pixPeer: () => (pixLinked() ? vsize(up.player.video) : null),
         onPlayPrefs: (p) => { if (link) up.player.applyPrefs(p); },
         onShow: () => paintLink(),
+        saveVoice: (e, range) => saveVoice(e, range),
       });
       const up = createUpViewer({
         chain: chainRel,
@@ -1597,6 +1620,7 @@ app.registerExtension({
         } catch { /* never mistake a read failure for an empty chain */ }
         if (seq !== chainRead || name !== chainName()) return false;
         chainInfo = info?.chain === name && Array.isArray(info.clips) ? info : null;
+        if (chainInfo) setVoices(chainInfo);
         renderControls();
         return !!chainInfo;
       };
@@ -2160,8 +2184,9 @@ app.registerExtension({
         const at = r ? songOffset(n, r.hold, r.drop) : null;
         return songOn() && at != null && st.song_start + (at + r.frames) / FPS() >= songStop() - END_SLACK;
       };
-      // whether the chain ends with clip n: the track's end, or the story's
-      const chainEnds = (n) => songCovered(n) || storyDone(n);
+      // whether the chain ends with clip n: the track's end, the
+      // story's, or no synced prompt left for the next one
+      const chainEnds = (n) => songCovered(n) || storyDone(n) || hooks.promptsLeft(n) <= 0;
       // the shortest length that reaches the end from `at` seconds. Not
       // under 73 frames, the shortest of the usual clip lengths, or under
       // what Motion Context can hold: the held sound runs on over the Geiru
@@ -2216,7 +2241,8 @@ app.registerExtension({
         const run = st.auto_upscale === "approve" || (st.auto_upscale === "all" && !upDone(n))
           ? queueJob({ kind: "upscale", clip: n }) : null;
         chain.msg = songCovered(n) ? `Clip ${n} reaches the end of the audio track, so the chain is finished.`
-          : `Clip ${n} is the story's last one, so the film is finished. Raise Clips in the story to keep going.`;
+          : storyDone(n) ? `Clip ${n} is the story's last one, so the film is finished. Raise Clips in the story to keep going.`
+          : `Clip ${n} used the last saved prompt, so the chain is finished. Save another prompt to keep going.`;
         renderRail(); renderHead();
         await run;
       };
@@ -3662,6 +3688,7 @@ app.registerExtension({
       };
       const renderRail = () => {
         paintLiveSw();
+        hooks.voices();
         const kept = keepFocus();
         const top = railScroll.scrollTop, top2 = railScroll2.scrollTop, top3 = work.scrollTop;
         const q = query.trim();
@@ -4072,7 +4099,141 @@ app.registerExtension({
       // Only references that are on are sent, numbered 1, 2, 3 in the order
       // shown, so a tile's label is its number among the ones that are on.
       const refOn = (it) => !!it && it.enabled !== false;
-      const refNo = (k, i) => (st[k] || []).slice(0, i + 1).filter(refOn).length;
+      const refNo = (k, i) => (st[k] || []).slice(0, i + 1).filter(refOn).length + (k === "ref_audios" ? soundtracks() : 0);
+      // H3 counts the videos' own sound before the sound files, so whether a
+      // video has any decides the numbers. Asked once a file; until the
+      // answer is here a video counts as having sound.
+      const heard = new Map();
+      const hasSound = (name) => {
+        if (!heard.has(name)) {
+          heard.set(name, true);
+          api.fetchApi(`${BASE}/has_sound?name=${encodeURIComponent(name)}`, { timeoutMs: null })
+            .then((r) => r.json()).then((d) => {
+              if (removed || d?.sound !== false) return;
+              heard.set(name, false);
+              renderRefs();
+            }).catch(() => { heard.delete(name); });
+        }
+        return heard.get(name);
+      };
+      const videoHeard = (it) => refOn(it) && it.use_audio !== false && hasSound(typeof it === "string" ? it : it.name);
+      const soundtracks = (upTo = Infinity) => (st.ref_videos || []).slice(0, upTo).filter(videoHeard).length;
+      // ---- the chain's saved voices (nexus_voices.py) ----
+      let voices = [], voicesOf = "", voiceMsg = "", voiceSure = "", voiceHTML = "";
+      const voiceSound = new Audio();
+      let voicePlaying = "";
+      const setVoices = (d) => {
+        const list = Array.isArray(d?.voices) ? d.voices : [];
+        if (d.chain === voicesOf && JSON.stringify(list) === JSON.stringify(voices)) return;
+        if (d.chain !== voicesOf || !list.some((v) => v.id === voicePlaying)) voiceSound.pause();
+        voices = list; voicesOf = d.chain;
+        paintVoices();
+      };
+      // each voice's number in H3, or why it has none
+      const voiceTags = () => {
+        const mine = (st.ref_audios || []).filter(refOn).length, room = Math.max(0, LIMIT("ref_audios") - mine);
+        let k = 0;
+        return new Map(voices.map((v) => {
+          if (!v.on) return [v.id, ["off", "Off: not sent. Switch it on to use it."]];
+          if (st.song) return [v.id, ["not used", "The audio track is the whole sound of these clips, so there is no voice to follow."]];
+          if (storyOn()) {
+            if (!room) return [v.id, ["no room", `H3 takes ${LIMIT("ref_audios")} sounds, and yours above use them all. Switch one off to make room.`]];
+            const words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean), mine = words(v.name);
+            const known = !cast.length || cast.some((n) => { const w = words(n); return w.every((x) => mine.includes(x)) || mine.every((x) => w.includes(x)); });
+            return [v.id, known ? ["ready", `Story uses it in the clips where ${v.name} speaks. Each clip's card says which voices it has.`]
+              : ["no match", `Nobody in the story's plan is called ${v.name}. Rename it to one of: ${cast.join(", ")}.`]];
+          }
+          if (k >= room) return [v.id, ["no room", `H3 takes ${LIMIT("ref_audios")} sounds, and yours above come first. Switch one off to make room.`]];
+          k++;
+          return [v.id, [`Audio ${soundtracks() + mine + k}`, "Its number in the prompt. Enhance uses it by itself. H3 hears it even when your prompt doesn't name it, so switch it off when they don't speak."]];
+        }));
+      };
+      const voicesBlock = () => {
+        const tags = voiceTags(), on = voices.filter((v) => v.on).length;
+        const rows = voices.map((v) => {
+          const [tag, why] = tags.get(v.id);
+          return `<div class="nx-voice${v.on ? "" : " off"}" title="${esc(`${v.from ? `From ${v.from}. ` : ""}${v.seconds} seconds.`)}">
+            <button class="nx-mini-sw${v.on ? " on" : ""}" data-von="${esc(v.id)}" aria-pressed="${v.on}" title="${v.on ? "On. Click to switch off." : "Off: not sent. Click to switch on."}"><span class="nx-track"><span class="nx-knob"></span></span></button>
+            <button class="nx-btn sm" data-vplay="${esc(v.id)}">${voicePlaying === v.id ? "Stop" : "Play"}</button>
+            <input class="nx-in" data-vname="${esc(v.id)}" value="${esc(v.name)}" maxlength="60" spellcheck="false" aria-label="Name" title="Whose voice it is. Use the name from your prompt."/>
+            <span class="nx-reftag" title="${esc(why)}">${esc(tag)}</span>
+            <button class="nx-x" data-vdel="${esc(v.id)}" aria-label="Delete voice" title="${voiceSure === v.id ? "Click again to delete this voice" : "Delete this voice"}"${voiceSure === v.id ? ` style="color:var(--warn)"` : ""}>${voiceSure === v.id ? "?" : ICON.x}</button>
+          </div>`;
+        }).join("");
+        const note = voices.length ? "" : "None yet. Play a clip where someone speaks and press <b>Voice</b> under the player. Later clips then keep that voice.";
+        return `<span class="nx-lbl">Voices of this chain <span style="margin-left:auto;font-family:var(--mono)">${on} on</span></span>
+          ${rows}${note ? `<span class="nx-note">${note}</span>` : ""}${voiceMsg ? `<span class="nx-msg err">${esc(voiceMsg)}</span>` : ""}`;
+      };
+      const paintVoices = () => {
+        const box = refsBox.querySelector("[data-voices]");
+        if (!box) return;
+        const html = st.mode === "ref" ? voicesBlock()
+          : voices.length ? `<span class="nx-note">This chain has ${voices.length} saved voice${voices.length > 1 ? "s" : ""}. H3 only takes voices in Reference mode.</span>` : "";
+        if (html === voiceHTML && box.childElementCount) return;    // never under your cursor for nothing
+        voiceHTML = html;
+        box.innerHTML = html;
+        box.hidden = !html;
+        const ask = async (path, payload) => {
+          const chain = voicesOf;
+          voiceMsg = "";
+          try { const d = await post(path, { chain, ...payload }); if (chain === voicesOf) setVoices(d); }
+          catch (e) { voiceMsg = e.message; voiceHTML = ""; }
+          paintVoices();
+        };
+        box.querySelectorAll("[data-von]").forEach((b) => b.onclick = (e) => {
+          e.stopPropagation(); ask("/voices/edit", { id: b.dataset.von, on: b.getAttribute("aria-pressed") !== "true" });
+        });
+        box.querySelectorAll("[data-vname]").forEach((el) => {
+          stop(el);
+          el.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") el.blur(); });
+          el.onchange = () => ask("/voices/edit", { id: el.dataset.vname, name: el.value });
+        });
+        box.querySelectorAll("[data-vplay]").forEach((b) => b.onclick = (e) => {
+          e.stopPropagation();
+          const v = voices.find((x) => x.id === b.dataset.vplay);
+          if (voicePlaying === v?.id) { voiceSound.pause(); return; }
+          if (!v) return;
+          voicePlaying = v.id;
+          voiceSound.src = api.apiURL(`/view?${new URLSearchParams(v.play)}`);
+          voiceSound.play().catch(() => { voicePlaying = ""; paintVoices(); });
+          paintVoices();
+        });
+        box.querySelectorAll("[data-vdel]").forEach((b) => b.onclick = (e) => {
+          e.stopPropagation();
+          const id = b.dataset.vdel;
+          if (voiceSure === id) { voiceSure = ""; ask("/voices/delete", { id }); return; }
+          voiceSure = id; paintVoices();
+          setTimeout(() => { if (!removed && voiceSure === id) { voiceSure = ""; paintVoices(); } }, 4000);
+        });
+      };
+      hooks.voices = paintVoices;
+      for (const ev of ["pause", "ended", "error"]) voiceSound.addEventListener(ev, () => { voicePlaying = ""; if (!removed) paintVoices(); });
+      let closeVoice = null;
+      const saveVoice = (e, range) => {
+        if (closeVoice) return;
+        const chain = chainName();
+        const from = e.kind === "take" ? `clip ${e.clip}, take ${e.take}` : e.filename;
+        low.player.video.pause();
+        const shut = openVoiceSaver({
+          root, host: overlayHost(), title: `From ${from}, for the chain ${chain}`, range,
+          voices: voicesOf === chain ? voices : [],
+          names: storyOn() ? cast : [],
+          url: (f) => api.apiURL(`/view?${new URLSearchParams(f)}`),
+          read: async () => {
+            const r = await api.fetchApi(`${BASE}/voices/wave?${new URLSearchParams({ filename: e.filename, subfolder: e.subfolder || "" })}`, { timeoutMs: null });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+            return d;
+          },
+          save: async (v) => {
+            const d = await post("/voices/save", { ...v, chain, filename: e.filename, subfolder: e.subfolder || "", from });
+            if (chain === chainName()) { voiceMsg = ""; setVoices(d); if (st.mode === "ref") { open.midtab = "refs"; renderTabs(); } }
+          },
+          closed: () => { closeVoice = null; overlays.delete(shut); },
+        });
+        closeVoice = shut;
+        overlays.add(shut);
+      };
       const refItems = (k, tag) => (st[k] || []).map((it, i) => {
         const name = typeof it === "string" ? it : it.name;
         const on = refOn(it);
@@ -4083,7 +4244,7 @@ app.registerExtension({
             ? `<div class="nx-thumb" data-peek="${esc(name)}" data-kind="video" style="${thumbBg(name)}" title="${esc(name)}\nClick to look closer"></div>`
             : `<div class="nx-thumb" data-peek="${esc(name)}" data-kind="audio" title="${esc(name)}\nClick to listen"><span class="nx-aud">${ICON.sound || "♪"}<span>${esc(leaf(name))}</span></span></div>`;
         const snd = k === "ref_videos"
-          ? `<button class="nx-sound${it.use_audio === false ? " off" : ""}" data-refsnd="${i}" title="Use this video's own sound">sound</button>` : "";
+          ? `<button class="nx-sound${videoHeard(it) || !on ? "" : " off"}" data-refsnd="${i}" title="${it.use_audio !== false && !hasSound(name) ? "This video has no sound" : "Use this video's own sound"}">${videoHeard(it) ? `Audio ${soundtracks(i + 1)}` : "sound"}</button>` : "";
         const only = k === "ref_audios" && isVid ? `<span class="nx-note" style="font-size:.7em">sound only</span>` : "";
         // what the picture is for: its subject's looks, the whole scene, or
         // left for Describe to judge. Click to cycle.
@@ -4138,6 +4299,7 @@ app.registerExtension({
             ${refGroup("ref_images", "Pictures", "Picture", "image/*")}
             ${refGroup("ref_videos", "Video", "Video", "video/*")}
             ${refGroup("ref_audios", "Sound (a video gives its sound)", "Audio", "audio/*,video/*")}
+            <div class="nx-field" data-voices></div>
             <div class="nx-field"><span class="nx-lbl">Reference size</span>
               <div class="nx-seg full">${[["match", "Match", "References are sized to match the clip"], ["size", "Size", "Pick how big reference pictures may be: larger is sharper, but slower"], ["max", "Max", "References at the largest size, up to 2048 on the short side: sharpest, and much slower"]].map(([v, l, t]) =>
                 `<button data-refsize="${v}" class="${st.ref_image_size === v ? "on" : ""}" title="${t}">${l}</button>`).join("")}</div></div>
@@ -4149,13 +4311,15 @@ app.registerExtension({
         } else if (st.mode === "i2v") {
           title.textContent = "First / last frame";
           sub.textContent = "One or both";
-          refsBox.innerHTML = frameSlot("start_image", "First frame") + frameSlot("end_image", "Last frame") + hooks.notesBlock();
+          refsBox.innerHTML = frameSlot("start_image", "First frame") + frameSlot("end_image", "Last frame") + hooks.notesBlock() + `<div class="nx-field" data-voices hidden></div>`;
         } else {
           title.textContent = "References";
           sub.textContent = "";
-          refsBox.innerHTML = `<div class="nx-ph">Text mode makes the clip from the prompt alone. Switch to First / Last or Reference to add pictures, video, sound or RefMods.</div>`;
+          refsBox.innerHTML = `<div class="nx-ph">Text mode makes the clip from the prompt alone. Switch to First / Last or Reference to add pictures, video, sound or RefMods.</div><div class="nx-field" data-voices hidden></div>`;
         }
         bindRefs();
+        voiceHTML = "";
+        paintVoices();
         hooks.bindNotes();
         hooks.renderEnh();
         renderTabs();
@@ -4411,7 +4575,7 @@ app.registerExtension({
       };
       let RMLIB = null;             // RefMod library: name -> {concept, description}
       let confirmSysDel = false;
-      const VERSIONS_MAX = 12;
+      const VERSIONS_MAX = 50;      // saved prompts kept for each box
       const BUILT_IN = "Built in";
       const KIND_LABEL = { t2v: "Text", i2v: "First frame", l2v: "Last frame", fl2v: "First and last frame", ref: "Reference", caption: "Describe a picture" };
       // The LLM setup belongs to this computer: shared by every Nexus node,
@@ -4467,7 +4631,7 @@ app.registerExtension({
           // the ones that are off are kept for when they are on again
           obj("ref_images").filter(refOn).forEach((it, i) => out.push({ label: `Picture ${i + 1}`, name: it.name, describe: true, role: it.role || "reference", get: () => it.note, set: (t) => { it.note = t; } }));
           obj("ref_videos").filter(refOn).forEach((it, i) => out.push({ label: `Video ${i + 1}`, name: it.name, describe: true, role: "video", get: () => it.note, set: (t) => { it.note = t; } }));
-          obj("ref_audios").filter(refOn).forEach((it, i) => out.push({ label: `Audio ${i + 1}`, name: it.name, describe: false, get: () => it.note, set: (t) => { it.note = t; } }));
+          obj("ref_audios").filter(refOn).forEach((it, i) => out.push({ label: `Audio ${soundtracks() + i + 1}`, name: it.name, describe: false, get: () => it.note, set: (t) => { it.note = t; } }));
         }
         return out;
       };
@@ -4507,7 +4671,7 @@ app.registerExtension({
           const text = rmText(rmInfo(r && r.name));
           if (!text) return;
           const cur = (st.user_prompt || "").trim();
-          st.user_prompt = cur ? `${cur}\n${text}` : text;
+          typed("yours", cur ? `${cur}\n${text}` : text);
           promptTa.value = st.user_prompt;
         });
       };
@@ -4548,32 +4712,252 @@ app.registerExtension({
         enhBusy = `Writing the prompt.${loadNote()}`; enhErr = false; enhAbout = ""; followLLM(); renderEnh();
         try {
           await flushPrefs();
-          const d = await post("/enhance", { state: st, refmods: refmodInfo() });
-          const v = [...(st.enhanced_versions || []), d.text].slice(-VERSIONS_MAX);
-          st.enhanced_versions = v; st.enhanced_index = v.length - 1; st.enhanced = d.text; st.use_enhanced = true;
+          const d = await post("/enhance", { state: { ...st, user_versions: [], enhanced_versions: [] }, refmods: refmodInfo() });
+          pvReplace("enh", d.text); st.use_enhanced = true;
           if (d.running && LLM) LLM.running = d.running;
-          enhMsg = `Written with the ${d.prompt_name === BUILT_IN ? "built-in" : `"${d.prompt_name}"`} ${KIND_LABEL[d.kind] || ""} system prompt. It is what gets rendered now.`;
+          enhMsg = `Written with the ${d.prompt_name === BUILT_IN ? "built-in" : `"${d.prompt_name}"`} ${KIND_LABEL[d.kind] || ""} system prompt. ${st.prompt_sync ? "Press Save to add it to the list." : "It is what gets rendered now."}`;
           enhErr = false;
           if (d.warning) { enhMsg = d.warning; enhErr = true; }
         } catch (e) { enhMsg = e.message; enhErr = e.message !== "Stopped."; }
         enhBusy = ""; renderEnh(); if (open.enhancer) renderRail();
       };
-      const setVersion = (i) => {
-        const v = st.enhanced_versions || [];
-        if (!v.length) { st.enhanced_index = 0; st.enhanced = ""; st.use_enhanced = false; renderEnh(); return; }
-        st.enhanced_index = Math.max(0, Math.min(v.length - 1, i));
-        st.enhanced = v[st.enhanced_index];
-        renderEnh();
+      // Saved prompts. Each box has its own list; queueing a run or pressing
+      // Save adds to it. Past the list sits the draft: what was typed or
+      // enhanced and not saved yet. A saved prompt never changes: typing over
+      // one starts a new draft. Undo holds the last draft something replaced.
+      //
+      // Synced to the chain, the list is the clips' prompts in order. So an
+      // edit then changes the prompt in its place (undoAt says which one Undo
+      // belongs to), there is always an empty place at the end for the next
+      // one, and nothing can be deleted. The run gets its clip's prompt from
+      // the list (syncText), whichever one the box shows: it can be used to
+      // edit a later prompt while the chain runs.
+      const PV = {
+        yours: { text: "user_prompt", list: "user_versions", at: "user_index", draft: "user_draft", undo: "user_undo", undoAt: "user_undo_at" },
+        enh: { text: "enhanced", list: "enhanced_versions", at: "enhanced_index", draft: "enhanced_draft", undo: "enhanced_undo", undoAt: "enhanced_undo_at" },
       };
+      const pvTa = (k) => k === "enh" ? enhBox.querySelector("[data-enhta]") : promptTa;
+      const onDraft = (p) => st[p.at] >= st[p.list].length;
+      const toDraft = (p, text) => { st[p.at] = st[p.list].length; st[p.text] = st[p.draft] = text; };
+      const synced = (k) => st.prompt_sync === k;
+      let editing = "";            // the saved prompt being edited in place
+      const addSaved = (k, text) => {
+        const p = PV[k], all = [...st[p.list], text], over = Math.max(0, all.length - VERSIONS_MAX);
+        st[p.list] = all.slice(over);
+        if (over && synced(k)) st.prompt_sync_at -= over;      // the clips keep their prompts
+        if (over) { st[p.undoAt] = Math.max(-1, st[p.undoAt] - over); editing = ""; }
+      };
+      // where clip n's prompt is in the synced list. Past the end: from the
+      // first synced one again, or the last one
+      const syncIndex = (n) => {
+        const len = st[PV[st.prompt_sync].list].length, first = Math.max(0, Math.min(len - 1, st.prompt_sync_at));
+        const i = Math.max(0, st.prompt_sync_at + n - st.prompt_sync_clip);
+        if (i < len) return i;
+        return st.prompt_sync_end === "loop" ? first + (i - len) % (len - first) : len - 1;
+      };
+      const syncing = () => !!st.prompt_sync && !storyOn() && st[PV[st.prompt_sync].list].length > 0;
+      hooks.syncText = () => syncing() ? st[PV[st.prompt_sync].list][syncIndex(Number(st.clip_index))] : null;
+      // saved prompts still to come after clip n
+      hooks.promptsLeft = (n) => syncing() && st.prompt_sync_end === "stop"
+        ? Math.max(0, st[PV[st.prompt_sync].list].length - 1 - (st.prompt_sync_at + n - st.prompt_sync_clip)) : Infinity;
+      // the box follows the clip being made, unless someone is typing in it
+      let followed = null;
+      hooks.syncFollow = () => {
+        const n = Number(st.clip_index);
+        if (followed === n || !syncing()) return;
+        followed = n;
+        const k = st.prompt_sync;
+        if (document.activeElement === pvTa(k)) paintPV(k); else pvGo(k, syncIndex(n));
+      };
+      // Reset: clip 1 gets the first synced prompt, wherever the sync began
+      hooks.syncReset = () => { if (st.prompt_sync_clip > 1) st.prompt_sync_clip = 1; followed = null; hooks.syncFollow(); };
+      const setSync = (k, on) => {
+        const p = PV[k];
+        if (on) {
+          if (onDraft(p) && st[p.text].trim()) savePrompt(k);
+          if (!st[p.list].length) return;
+          if (onDraft(p)) pvGo(k, st[p.list].length - 1);
+          st.prompt_sync = k; st.prompt_sync_at = st[p.at]; st.prompt_sync_clip = Number(st.clip_index);
+          followed = st.prompt_sync_clip;
+        } else if (synced(k)) {
+          st.prompt_sync = "";
+          if (onDraft(p) && !st[p.text].trim()) pvGo(k, st[p.list].length - 1);
+        }
+        editing = "";
+        pvShow("yours"); pvShow("enh");
+      };
+      const syncBox = (k) => {
+        const on = synced(k), p = PV[k], n = Number(st.clip_index);
+        const sub = !on ? "Each clip uses the next saved prompt"
+          : st.prompt_sync_end === "stop" && hooks.promptsLeft(n - 1) <= 0 ? `No prompt of its own for clip ${n}, so it uses the last one`
+          : `Clip ${n} uses prompt ${syncIndex(n) + 1}`;
+        return sw("data-pvsync", on, "Sync to chain", sub, !on && !st[p.list].length && !st[p.text].trim())
+          + (on ? `<div class="nx-field"><span class="nx-lbl">After the last prompt</span><div class="nx-seg full">${
+            [["stop", "Stop", "The chain ends"], ["loop", "Loop", "Start again from the first synced prompt"], ["last", "Repeat last", "Keep using the last prompt until you stop the chain"]]
+              .map(([v, l, t]) => `<button data-pvend="${v}" class="${st.prompt_sync_end === v ? "on" : ""}" title="${t}">${l}</button>`).join("")}</div></div>` : "");
+      };
+      const pvBar = (k) => `<div class="nx-ver" data-pvbar="${k}">
+        <input class="nx-in num nx-str" type="number" min="1" step="1" data-pv="${k}" aria-label="Saved prompt" title="Your saved prompts. Every prompt you render is saved here, and Save adds one without a render."/>
+        <span data-pvnote></span>
+        <div class="nx-pvb"><button class="nx-btn icon sm" data-pvdel aria-label="Delete this prompt" title="Delete this prompt">${ICON.x}</button>
+        <button class="nx-btn" data-pvundo>Undo</button>
+        <button class="nx-btn" data-pvsave title="Add this prompt to the end of the list">Save</button></div></div>`;
+      const paintPV = (k) => {
+        const bar = work.querySelector(`[data-pvbar="${k}"]`);
+        if (!bar) return;
+        const p = PV[k], n = st[p.list].length, draft = onDraft(p), sync = synced(k);
+        const total = n + (sync || draft || st[p.draft].trim() ? 1 : 0);
+        const num = bar.querySelector("[data-pv]");
+        num.max = total; num.value = st[p.at] + 1; num.disabled = total < 2;
+        bar.querySelectorAll(".nx-stepb").forEach((b) => { b.disabled = num.disabled; });
+        bar.querySelector("[data-pvnote]").textContent = draft && st[p.text].trim() ? `of ${total}, draft` : sync ? (draft ? "new" : `of ${n}`) : `of ${total}`;
+        const del = bar.querySelector("[data-pvdel]");
+        del.disabled = draft ? !st[p.text].trim() : sync;
+        del.title = sync && !draft ? "Turn off Sync to chain to delete a prompt" : "Delete this prompt";
+        bar.querySelector("[data-pvsave]").disabled = !st[p.text].trim();
+        const undo = bar.querySelector("[data-pvundo]");
+        undo.disabled = !st[p.undo].trim() || (sync && st[p.undoAt] !== (draft ? -1 : st[p.at]));
+        undo.title = undo.disabled ? "Nothing to bring back yet" : "Bring back the prompt that was replaced or deleted. Press again to switch back.";
+        const box = work.querySelector(`[data-pvsyncbox="${k}"]`), html = syncBox(k);
+        if (box && box.nxHtml !== html) box.innerHTML = box.nxHtml = html;
+      };
+      // which prompt a run would use, on the switch and next to Your prompt
+      const paintUse = () => {
+        const has = !!st.enhanced.trim();
+        if (st.prompt_sync) st.use_enhanced = synced("enh");
+        else if (!has) st.use_enhanced = false;
+        const ys = work.querySelector("[data-yours-sub]");
+        if (ys) ys.textContent = st.use_enhanced ? "Your idea" : "Gets rendered";
+        const es = enhBox.querySelector("[data-enh-sub]");
+        if (es) es.textContent = st.use_enhanced ? "Gets rendered" : es.dataset.enhSub;
+        work.querySelector("[data-yourscard]").classList.toggle("used", !st.use_enhanced);
+        enhBox.classList.toggle("used", st.use_enhanced);
+        // a sync has picked the box already: the switch stays where it is, greyed out
+        work.querySelector(".nx-usebar").classList.toggle("locked", !!st.prompt_sync);
+        work.querySelectorAll("[data-usee]").forEach((b) => {
+          const enh = b.dataset.usee === "1";
+          b.classList.toggle("on", enh === st.use_enhanced);
+          b.disabled = !!st.prompt_sync || (enh && !has);
+          b.title = st.prompt_sync ? "Sync to chain picks the prompt. Turn it off to choose here."
+            : b.disabled ? "Enhanced prompt is empty" : "";
+        });
+      };
+      const pvShow = (k) => {
+        const ta = pvTa(k), text = st[PV[k].text];
+        if (ta && ta.value !== text) ta.value = text;
+        paintUse(); paintPV(k);
+      };
+      const pvGo = (k, i) => {
+        const p = PV[k], n = st[p.list].length;
+        const last = synced(k) || onDraft(p) || st[p.draft].trim() ? n : n - 1;
+        editing = "";
+        st[p.at] = Math.max(0, Math.min(last, i));
+        st[p.text] = onDraft(p) ? st[p.draft] : st[p.list][st[p.at]];
+        pvShow(k);
+      };
+      const typed = (k, text) => {
+        const p = PV[k], at = st[p.at];
+        if (synced(k) && !onDraft(p)) {
+          if (editing !== `${k} ${at}`) { editing = `${k} ${at}`; st[p.undo] = st[p.list][at]; st[p.undoAt] = at; }
+          st[p.text] = text;
+          // cleared on the way to retyping it: the clip keeps the old one until then
+          if (text.trim()) st[p.list] = st[p.list].map((v, i) => i === at ? text : v);
+          paintUse(); paintPV(k);
+          return;
+        }
+        if (!onDraft(p) && st[p.draft].trim()) { st[p.undo] = st[p.draft]; st[p.undoAt] = -1; }
+        toDraft(p, text);
+        paintUse(); paintPV(k);
+      };
+      const pvReplace = (k, text) => {
+        const p = PV[k], old = st[p.draft].trim() ? st[p.draft] : st[p.text];
+        if (old.trim()) { st[p.undo] = old; st[p.undoAt] = -1; }
+        toDraft(p, text);
+      };
+      const pvUndo = (k) => {
+        const p = PV[k], back = st[p.undo], at = st[p.at];
+        if (!back.trim()) return;
+        if (synced(k) && !onDraft(p)) {
+          if (st[p.undoAt] !== at) return;
+          st[p.undo] = st[p.list][at];
+          st[p.list] = st[p.list].map((v, i) => i === at ? back : v);
+          st[p.text] = back;
+          editing = `${k} ${at}`;
+        } else pvReplace(k, back);
+        pvShow(k);
+      };
+      const pvDelete = (k) => {
+        const p = PV[k], at = st[p.at];
+        if (synced(k) && !onDraft(p)) return;
+        if (st[p.text].trim()) { st[p.undo] = st[p.text]; st[p.undoAt] = -1; }
+        if (onDraft(p)) st[p.draft] = "";
+        else st[p.list] = st[p.list].filter((_, i) => i !== at);
+        const n = st[p.list].length;
+        st[p.at] = n;                       // the draft's place, unless a saved one is left
+        pvGo(k, n ? Math.min(at, n - 1) : n);
+      };
+      // Save: always adds, the same prompt can go with two clips. The next
+      // paste makes the next prompt: the text is left selected, or, synced,
+      // the box moves on to the empty place at the end
+      const pvSave = (k) => {
+        const p = PV[k], text = st[p.text];
+        if (!text.trim()) return;
+        if (onDraft(p)) st[p.draft] = "";
+        addSaved(k, text);
+        pvGo(k, st[p.list].length - (synced(k) ? 0 : 1));
+        const ta = pvTa(k);
+        ta?.focus({ preventScroll: true }); ta?.select();
+      };
+      // a clip was queued: the prompt it renders is saved. Synced ones are.
+      const savePrompt = (k = st.use_enhanced && st.enhanced.trim() ? "enh" : "yours") => {
+        const p = PV[k], text = st[p.text];
+        if (!text.trim() || !onDraft(p)) return;
+        const same = st[p.list].findIndex((v) => v.trim() === text.trim());
+        if (same < 0) addSaved(k, text);
+        st[p.at] = same < 0 ? st[p.list].length - 1 : same;
+        st[p.draft] = "";
+        st[p.text] = st[p.list][st[p.at]];
+        pvShow(k);
+      };
+      const bindPV = (k) => {
+        const bar = work.querySelector(`[data-pvbar="${k}"]`), num = bar.querySelector("[data-pv]");
+        stepperize(bar);
+        stop(num);
+        num.addEventListener("keydown", (e) => e.stopPropagation());
+        num.addEventListener("change", (e) => {
+          e.stopPropagation();
+          const v = Math.round(Number(num.value));
+          pvGo(k, num.value !== "" && Number.isFinite(v) ? v - 1 : st[PV[k].at]);
+        });
+        bar.querySelector("[data-pvdel]").onclick = (e) => { e.stopPropagation(); pvDelete(k); };
+        bar.querySelector("[data-pvundo]").onclick = (e) => { e.stopPropagation(); pvUndo(k); };
+        bar.querySelector("[data-pvsave]").onclick = (e) => { e.stopPropagation(); pvSave(k); };
+        work.querySelector(`[data-pvsyncbox="${k}"]`).onclick = (e) => {
+          e.stopPropagation();
+          const b = e.target.closest("button");
+          if (!b || b.disabled) return;
+          if (b.dataset.pvend) { st.prompt_sync_end = b.dataset.pvend; paintPV(k); }
+          else setSync(k, !synced(k));
+        };
+        paintPV(k);
+      };
+      work.querySelectorAll("[data-usee]").forEach((b) => b.onclick = (e) => {
+        e.stopPropagation();
+        st.use_enhanced = b.dataset.usee === "1";
+        paintUse();
+      });
+      work.querySelector("[data-yoursbar]").innerHTML = pvBar("yours");
+      bindPV("yours");
+      promptTa.addEventListener("input", () => typed("yours", promptTa.value));
       let enhRedraw = false;       // the box is being replaced: its blur is not the user's
+      let enhStale = false;        // a redraw was put off while someone typed
       const renderEnh = () => {
         enhRedraw = false;
         if (!enhBox) return;
         const k = enhKind();
         const why = rendering() ? "Wait for the render to finish." : !llmReady() ? "Set up the LLM under Enhancer first." : "";
         const lock = !!enhBusy || !!why;
-        const ys = work.querySelector("[data-yours-sub]");
-        if (ys) ys.textContent = st.use_enhanced && (st.enhanced || "").trim() ? "Your idea. The enhanced prompt is rendered." : "This is what gets rendered.";
+        paintUse(); paintPV("yours");
         // Someone typing in the box keeps their cursor: while the box still
         // shows the stored text, only the button changes. When the text
         // changed from outside (Enhance finished, another version picked),
@@ -4583,14 +4967,14 @@ app.registerExtension({
         if (typing && ae.value === (st.enhanced || "")) {
           const g = enhBox.querySelector("[data-enhgo]");
           if (g) { g.disabled = lock; g.textContent = enhBusy ? "Working" : "Enhance"; }
+          paintPV("enh");
+          enhStale = true;
           return;
         }
-        enhRedraw = true;
-        const vers = st.enhanced_versions || [];
-        const vi = Math.min(Math.max(0, st.enhanced_index | 0), Math.max(0, vers.length - 1));
+        enhRedraw = true; enhStale = false;
         const has = !!(st.enhanced || "").trim();
         enhBox.innerHTML = `
-          <div class="nx-panel-h"><b>Enhanced prompt</b><span>${esc(KIND_LABEL[k])} system prompt</span></div>
+          <div class="nx-panel-h"><b>Enhanced prompt</b><span data-enh-sub="${esc(KIND_LABEL[k])} system prompt"></span></div>
           <div class="nx-enh-bar">
             <select class="nx-sel" data-sysname title="Which ${esc(KIND_LABEL[k])} system prompt the enhancer follows">${libFor(k).map((n) =>
               `<option value="${esc(n)}"${n === sysName(k) ? " selected" : ""}>${esc(n === BUILT_IN ? `${BUILT_IN} (${k}.txt)` : n)}</option>`).join("")}</select>
@@ -4600,18 +4984,14 @@ app.registerExtension({
           <div class="nx-tawrap"><textarea class="nx-ta" data-enhta spellcheck="true" placeholder="Press Enhance, or write the full prompt here yourself."${open.ta_enh ? ` style="height:${open.ta_enh | 0}px"` : ""}>${esc(st.enhanced || "")}</textarea>
           <div class="nx-tagrip" data-tagrip="enh" role="separator" aria-orientation="horizontal" title="Drag to make the box taller or shorter. Double-click to put it back."></div></div>
           <div class="nx-enh-bar">
-            <div class="nx-ver">${vers.length
-              ? `<button class="nx-btn icon sm" data-ver="-1"${vi <= 0 ? " disabled" : ""} aria-label="Older version" title="Older version">&lsaquo;</button><span>${vi + 1} / ${vers.length}</span><button class="nx-btn icon sm" data-ver="1"${vi >= vers.length - 1 ? " disabled" : ""} aria-label="Newer version" title="Newer version">&rsaquo;</button><button class="nx-btn icon sm" data-verdel aria-label="Delete this version" title="Delete this version">${ICON.x}</button>`
-              : "No versions yet"}</div>
-            <div class="nx-grow"></div>
-            <span class="nx-note" style="white-space:nowrap">Render with</span>
-            <div class="nx-seg">${[["0", "Yours"], ["1", "Enhanced"]].map(([v, l]) =>
-              `<button data-usee="${v}" class="${(st.use_enhanced && has ? "1" : "0") === v ? "on" : ""}"${v === "1" && !has ? " disabled" : ""}>${l}</button>`).join("")}</div>
+            ${pvBar("enh")}
           </div>
+          <div class="nx-pvsync" data-pvsyncbox="enh"></div>
           ${enhBusy ? nowLine() : enhMsg ? `<div class="nx-msg${enhErr ? " err" : ""}">${esc(enhMsg)}</div>` : ""}`;
         enhRedraw = false;
         bindNow(enhBox);
         bindEnh();
+        paintUse();
         if (typing) {
           const ta = enhBox.querySelector("[data-enhta]");
           if (ta) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); }
@@ -4622,33 +5002,15 @@ app.registerExtension({
         const ta = q("[data-enhta]");
         gripTa(q("[data-tagrip]"), ta, "ta_enh");
         ta.addEventListener("keydown", (e) => e.stopPropagation());
-        ta.addEventListener("input", () => {
-          st.enhanced = ta.value;
-          const v = st.enhanced_versions || [];
-          if (v.length) v[Math.min(st.enhanced_index | 0, v.length - 1)] = ta.value;
-          const has = !!ta.value.trim();
-          const b = q('[data-usee="1"]'); if (b) b.disabled = !has;
-          if (!has && st.use_enhanced) st.use_enhanced = false;
-        });
-        ta.addEventListener("blur", () => { if (!enhRedraw) renderEnh(); });
+        ta.addEventListener("input", () => typed("enh", ta.value));
+        // moving to a button in this box must not replace the button mid-click
+        enhBox.onfocusout = (e) => { if (enhStale && !enhRedraw && !enhBox.contains(e.relatedTarget)) renderEnh(); };
+        bindPV("enh");
         const sel = q("[data-sysname]");
         stop(sel);
         sel.onchange = () => { st.sys_prompts = { ...(st.sys_prompts || {}), [enhKind()]: sel.value }; };
         q("[data-sysedit]").onclick = (e) => { e.stopPropagation(); openPromptEditor(enhKind()); };
         q("[data-enhgo]").onclick = (e) => { e.stopPropagation(); enhanceNow(); };
-        enhBox.querySelectorAll("[data-ver]").forEach((b) => b.onclick = (e) => {
-          e.stopPropagation(); setVersion((st.enhanced_index | 0) + Number(b.dataset.ver));
-        });
-        q("[data-verdel]")?.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const v = [...(st.enhanced_versions || [])];
-          v.splice(st.enhanced_index | 0, 1);
-          st.enhanced_versions = v;
-          setVersion(Math.min(st.enhanced_index | 0, v.length - 1));
-        });
-        enhBox.querySelectorAll("[data-usee]").forEach((b) => b.onclick = (e) => {
-          e.stopPropagation(); st.use_enhanced = b.dataset.usee === "1"; renderEnh();
-        });
       };
       // read a system prompt; built-in ones are read only, "Save as new" makes your own copy
       let editorOpen = false;       // one system prompt editor at a time
@@ -4790,9 +5152,9 @@ app.registerExtension({
               <input class="nx-in" data-lf="own_model" value="${esc(C.own_model || "")}" placeholder="Only if your server has several" spellcheck="false"/></div>
             <div class="nx-field" title="${LLM_TIPS.longest}"><span class="nx-lbl">Longest answer (tokens)</span>
               <input class="nx-in num" type="number" data-ln="max_tokens" value="${esc(C.max_tokens ?? "")}" min="256" max="131072" step="256" placeholder="Auto"/></div>
-            ${sw('data-lpt="own_unload"', C.own_unload !== false, "Unload Basalt before renders", C.own_unload !== false
-              ? "Basalt drops its model before a render and loads it again when it's next needed"
-              : "Off: it stays loaded, for Basalt on another card or computer")}
+            ${sw('data-lpt="own_unload"', C.own_unload !== false, "Unload the server before renders", C.own_unload !== false
+              ? "Basalt, or another server that can, drops its model before a render and loads it again when it's next needed"
+              : "Off: it stays loaded, for a server on another card or computer")}
             <span class="nx-note">${OWN_NOTE}</span>`
           : `
             ${L.exe ? "" : exeField(L)}
@@ -5056,8 +5418,17 @@ app.registerExtension({
         out.refmods = arr(x.refmods).filter(isPlain).map((r) => ({
           name: str(r.name, ""), enabled: bool(r.enabled, true), strength: num(r.strength, 1, 0, 1),
           copies: num(r.copies, 1, 1, rf.refmod_copies_max || 10, true) })).slice(0, rf.refmod_slots || 8);
-        out.enhanced_versions = arr(x.enhanced_versions).filter((s) => typeof s === "string").slice(-VERSIONS_MAX);
-        out.enhanced_index = num(out.enhanced_index, 0, 0, Math.max(0, out.enhanced_versions.length - 1), true);
+        for (const p of Object.values(PV)) {
+          const list = out[p.list] = arr(x[p.list]).filter((s) => typeof s === "string" && s.trim()).slice(-VERSIONS_MAX);
+          out[p.at] = num(out[p.at], 0, 0, list.length, true);
+          // text that isn't the saved prompt it points at is a draft
+          if ((list[out[p.at]] ?? out[p.draft]) !== out[p.text]) { out[p.at] = list.length; out[p.draft] = out[p.text]; }
+          out[p.undoAt] = num(out[p.undoAt], -1, -1, list.length - 1, true);
+        }
+        out.prompt_sync = PV[out.prompt_sync] && out[PV[out.prompt_sync].list].length ? out.prompt_sync : "";
+        out.prompt_sync_at = num(out.prompt_sync_at, 0, -VERSIONS_MAX * 200, VERSIONS_MAX - 1, true);
+        out.prompt_sync_clip = num(out.prompt_sync_clip, 1, 1, 9999, true);
+        out.prompt_sync_end = oneOf(out.prompt_sync_end, ["stop", "loop", "last"], "stop");
         out.sys_prompts = Object.fromEntries(Object.entries(isPlain(x.sys_prompts) ? x.sys_prompts : {})
           .filter(([, v]) => typeof v === "string"));
         out.patches = mergePatches(x.patches);
@@ -5216,7 +5587,7 @@ app.registerExtension({
         const all = etaStore();
         const clipTotal = (all[keyFor({ kind: "clip" })] || {}).total;
         const upTotal = (all[keyFor({ kind: "upscale" })] || {}).total;
-        const toEnd = storyOn() && Number(st.story.clips) > 0 ? Math.max(0, Number(st.story.clips) - Number(st.clip_index)) : Infinity;
+        const toEnd = storyOn() && Number(st.story.clips) > 0 ? Math.max(0, Number(st.story.clips) - Number(st.clip_index)) : hooks.promptsLeft(Number(st.clip_index));
         const moreClips = !chain.on ? 0 : Math.min(toEnd, chain.left ? chain.left - 1 : toEnd < Infinity ? toEnd : 0);
         // on Every take each clip still to make brings its upscale, and so
         // does the clip being made now
@@ -5386,6 +5757,7 @@ app.registerExtension({
           if (QUEUING.owner !== ioId || QUEUING.request.kind !== "clip" || QUEUING.seedHandled) return;
           QUEUING.seedHandled = true;
         }
+        if (!storyOn() && !syncing()) savePrompt();
         const max = SPEC.seed_max || 1125899906842624;
         const a = st.seed_control;
         let v = Number(st.seed) || 0;
@@ -5518,7 +5890,7 @@ app.registerExtension({
       const panelWidget = this.addDOMWidget(WIDGET, "div", root, {
         hideOnZoom: false,
         getValue: () => JSON.stringify({ version: 1, io_id: ensureIoId(),
-          job: QUEUING?.owner === ioId ? QUEUING.request : null, queued_by: QUEUING?.owner ?? null, execState: storyOn() ? { ...st, refmod_info: refmodInfo() } : st,
+          job: QUEUING?.owner === ioId ? QUEUING.request : null, queued_by: QUEUING?.owner ?? null, execState: storyOn() ? { ...st, refmod_info: refmodInfo() } : { ...st, sync_prompt: hooks.syncText() },
           uiState: { open, lastClip, lastUp, link, low: low.getState(), up: up.getState(), timer: Math.round(running ? 0 : hooks.timerElapsed()) } }),
         setValue: (v) => {
           try {
@@ -5603,7 +5975,7 @@ app.registerExtension({
       node.onRemoved = function () {
         handOver();
         try { saveView(); songAudio.pause(); } catch { /* the strip was never set up */ }
-        removed = true; live.hide(); closeMenu?.();
+        removed = true; live.hide(); closeMenu?.(); voiceSound.pause();
         if (registered) { HANDLERS.delete(registered); registered = null; }
         clearInterval(tTick); tTick = null;
         clearInterval(vueTick);

@@ -8,6 +8,66 @@ rejected any keyframe anchor other than the first or last frame. That
 landed in ComfyUI 0.34.0. Every release through 0.33.4 has the older
 layout. Each entry below says which of the two it works with.
 
+## 1.4.0 - 2026-12-31
+
+Works with the same ComfyUI versions as 1.0.0.
+
+- **Every prompt you render is saved.** Your prompt and Enhanced prompt each
+  keep their own list of the last 50, with a number box to step through them.
+  Queueing a run saves the prompt **Render with** is set to. Enhancing no
+  longer saves one by itself, and editing a saved prompt leaves it as it was.
+  Thanks to pooshda on Reddit for the idea.
+- **Sync to chain:** write your prompts ahead of time, one for each clip.
+  **Save** adds a prompt to its list without a render, and with **Sync to
+  chain** on, every new clip of the chain uses the next one. After the last
+  prompt the chain can stop, loop back to the first, or repeat the last. You
+  can edit and add prompts while the chain runs.
+- **Undo** for both prompts brings back what Enhance replaced, or a prompt you
+  deleted.
+- **Render with** is above the two prompt boxes now, and the box that gets
+  rendered is highlighted.
+- **Fixed: Story kept old dialogue when you asked for something new.** Lines
+  waiting from the clip before were spoken first, even after Rewrite, an
+  edited beat or a steer, and a new seed couldn't change them. Now that clip's
+  dialogue is written again, including the end of a sentence the last clip
+  stopped in the middle of. Dialogue you typed yourself is always kept.
+- **Fixed: Story gave people each other's lines in Reference mode** when the
+  person in your second reference spoke first. The LLM mixed up their
+  reference's number with the order people speak in. Now everyone has one
+  number for both, in Enhance too, and every line names who says it. If a clip
+  came out swapped, rewrite it and the clips after it.
+- **Fixed: Story's plan could miss who is in a clip** when you typed dialogue
+  without empty lines. It now knows which clip each line is spoken in, so the
+  people talking are there.
+- **Describe and Story free the card when Basalt runs out of room for a
+  picture.** Basalt unloads, ComfyUI's models leave the card, and it tries once
+  more by itself. If that doesn't help, the message says the card is full. It
+  used to say the model can't see pictures.
+- **Any LLM server of your own can be unloaded before a render**, if it says it
+  can. Until now only Basalt could. The README has the two things a server
+  needs for it. Thanks to Patrick-81 for the idea (#83).
+- **A steer for every clip.** Steer clip held one steer at a time. Now each
+  clip has its own, so you can write them all before you press Chain. The clips
+  that have one are listed under the box, and the planner knows the later ones,
+  so the story leads up to them. Together with dialogue in blocks, you can
+  direct the whole film ahead. Thanks to default_user_here on Reddit for the
+  idea.
+- **Rewrite** adds 1 to the LLM seed, so it writes something new each time. A
+  seed you changed yourself is used as it is. Each clip's card shows the seed
+  its prompt was written with.
+- **Saved voices.** Press **Voice** under the low-res player, drag over a part
+  where someone speaks, and name them. Later clips in Reference mode then
+  follow that voice. The References tab lists the chain's voices, each with a
+  switch, and Enhance writes them into the prompt so only the voice is
+  followed, not the room or the words. Story picks them by itself: each clip
+  gets the voices of the people who speak in it, and no others.
+- **Fixed: sound references had the wrong number when a reference video's own
+  sound was on.** H3 counts that sound first, so your first sound file is
+  Audio 2, but Nexus, Enhance and Story called it Audio 1. If your prompt names
+  a sound by its number, check it against the References tab.
+- Running with Your prompt empty now says so, and points to **Render with**
+  when Enhanced prompt has text.
+
 ## 1.3.0 - 2026-12-29
 
 Works with the same ComfyUI versions as 1.0.0.

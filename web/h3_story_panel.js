@@ -23,7 +23,7 @@ const NEXUS = "/h3_motion_context/nexus";
 const EVENT = "h3mc-story/update";
 
 export const DEFAULTS = {
-  idea: "", dialogue: "", clips: 0, ahead: 6, steer: "", steer_clip: 0, mode: "auto", chain: "my story",
+  idea: "", dialogue: "", clips: 0, ahead: 6, steers: {}, steer: "", steer_clip: 0, mode: "auto", chain: "my story",
   next_run: "auto", think: false, seed: 1, frames: 124, fps: 24, held: 0, trim: 0,
   ref_notes: {}, extra_refs: [], song: false, song_start: 0, word_times: {},
 };
@@ -125,7 +125,7 @@ export const LLM_TIPS = {
   longest: "The most tokens the LLM may write in one answer, its thinking included. Empty: 3072 for Enhance, 400 for Describe and 4096 for Story, with 12288 more when thinking is on. Raise it if answers get cut off, for example with a model that always thinks. Keep it below your server's context size.",
 };
 export const SENT_NOTE = "<b>Your prompts and reference pictures are sent to this service.</b> It may charge for them, and it may decline some prompts. Nothing loads on your computer, so renders keep all of its memory. The LLM's sampling settings aren't sent.";
-export const OWN_NOTE = "Nexus can't unload any other server, so those keep their memory during renders. To describe pictures, load a vision model there with its mmproj. Start Basalt with --vision dynamic, and for Story with a context of 24576 or more.";
+export const OWN_NOTE = "Basalt unloads for renders, and so does any server that says it can. The others keep their memory. To describe pictures, load a vision model there with its mmproj. Start Basalt with --vision dynamic, and for Story with a context of 24576 or more.";
 export const pickNote = (m) => m?.note ? `${m.free ? "This model is free. " : "This model costs money. "}${m.sees ? "It can see pictures." : "It can't see pictures, so Describe won't work with it."}` : "";
 export const mixNote = (C) => {
   const name = String(C.model_openrouter || "").trim();
@@ -419,13 +419,14 @@ export function createStoryPanel(host) {
         <div class="st-row">
           <label title="How many clips the film has. 0 = open-ended.">Clips<input type="number"${embed ? ' class="nx-in num" step="1"' : ""} min="0" max="500" data-k="clips"></label>
           <label data-ahead title="Open-ended films: how many beats each re-plan writes, from the clip about to be written. Fewer = faster and follows what was made more closely; more = a steadier direction. With a set number of clips the whole film is planned, so this isn't used.">Beats ahead<input type="number"${embed ? ' class="nx-in num" step="1"' : ""} min="1" max="20" data-k="ahead"></label>
-          <label title="The LLM's seed. Change it before Rewrite for a different take.">${embed ? "LLM seed" : "Seed"}<input type="number"${embed ? ' class="nx-in num" step="1"' : ""} min="1" data-k="seed"></label>
+          <label title="The LLM's seed. Rewrite adds 1 by itself, unless you changed it since that clip was written.">${embed ? "LLM seed" : "Seed"}<input type="number"${embed ? ' class="nx-in num" step="1"' : ""} min="1" data-k="seed"></label>
         </div>
         <div class="st-dim" data-timing></div>
         <div class="st-row">
-          <label style="flex:0 0 ${embed ? "calc(var(--fs) * 9)" : "80px"};min-width:0" title="The one clip the steer is for. It starts on the next clip that isn't rendered; change it to steer another. A clip that already has a prompt is written again with the steer when it runs.">Steer clip<input type="number"${embed ? ' class="nx-in num"' : ""} step="1" min="1" max="9999" data-steerclip></label>
-          <label title="Used once, for that clip only. The beat and the lines Story writes for it change to fit. Locked beats and lines you typed yourself stay as they are.">What should happen in it (optional)<input data-k="steer" placeholder="She stands up and walks out."></label>
+          <label style="flex:0 0 ${embed ? "calc(var(--fs) * 9)" : "80px"};min-width:0" title="Which clip you're steering. Each clip has its own steer, so you can write them all before you press Chain. It starts on the next clip that isn't rendered.">Steer clip<input type="number"${embed ? ' class="nx-in num"' : ""} step="1" min="1" max="9999" data-steerclip></label>
+          <label title="For that clip only. The story is planned so it leads there. The beat and the lines Story writes for the clip change to fit. Locked beats and lines you typed yourself stay as they are.">What should happen in it (optional)<textarea rows="2" data-steertext placeholder="She stands up and walks out."></textarea></label>
         </div>
+        <div class="st-row" data-steers style="align-items:center;flex-wrap:wrap" hidden></div>
         <div class="st-dim" data-steer hidden></div>
         <label class="st-toggle" title="Let the model think before writing dialogue. Usually better lines, slower. Some models can only switch thinking off for the whole LLM, so they may think on every step of the clip."><input type="checkbox" data-k="think"> Think before writing dialogue</label>
       </div></details>
@@ -537,11 +538,8 @@ export function createStoryPanel(host) {
       if (el.type === "checkbox") el.checked = !!st[k]; else el.value = st[k] ?? "";
       el.oninput = el.onchange = () => {
         const v = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
-        // new words after a used steer are for the next clip, not that one
-        if (k === "steer" && v !== st.steer && (!String(v).trim() || (st.steer_clip && steerUsed() === st.steer_clip))) st.steer_clip = 0;
         st[k] = v;
-        if (k === "steer") syncSteer();
-        if (k === "clips") syncAhead();
+        if (k === "clips") { syncAhead(); syncSteer(); }
         if (k === "dialogue" || k === "clips") syncDialogue();
         if (k === "song") syncSong();
         if (k === "dialogue") host.typed?.();
@@ -556,6 +554,13 @@ export function createStoryPanel(host) {
       host.touch();
     };
     box.onblur = syncSteer;
+    const words = $("[data-steertext]");
+    words.oninput = words.onchange = () => {
+      setSteer(steerAt, words.value);
+      syncSteer();
+      host.touch();
+    };
+    words.onblur = syncSteer;         // it may have moved on to the next clip meanwhile
     syncAhead();
     syncSong();
     syncSteer();
@@ -565,7 +570,12 @@ export function createStoryPanel(host) {
   const typingIn = (...boxes) => boxes.some((box) => box.contains(document.activeElement)
     && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName));
   const render = (v) => {
+    const waited = st.steer_clip && steerOf(st.steer_clip) && steerUsed() !== st.steer_clip;
     view = v;
+    takeOldSteer();
+    // the steer you were on has just been used: on to the next clip
+    if (waited && steerUsed() === st.steer_clip) st.steer_clip = 0;
+    host.seen?.(v);
     if (v.busy && v.about && !stopping) nowText = v.step || "Describing";
     if (v.described) described = v.described;
     if (!v.busy && asked) heard(v);
@@ -604,26 +614,54 @@ export function createStoryPanel(host) {
       : `Each clip: ${t.frames} frames, ${(t.frames / t.fps).toFixed(2)} s.${said}`;
     syncSteer();
   };
-  // whether the steer as typed has been used for a clip already
-  const steerUsed = () => {
-    const used = view?.steer_used, text = String(st.steer || "").trim();
-    return !!text && used?.clip > 0 && used.text === text ? used.clip : 0;
+  // ---- the steers: one for each clip, {clip: text} ----
+  let steerAt = 1;                    // the clip whose steer the box holds
+  const steerOf = (n) => String(st.steers?.[n] || "").trim();
+  const setSteer = (n, text) => {
+    const all = { ...st.steers };     // never in place: the empty one is every panel's
+    if (String(text).trim()) all[n] = text; else delete all[n];
+    st.steers = all;
   };
-  // the clip the steer is for, and what will happen with it (story_node.py,
-  // Where.steer_target)
+  const used = (n) => !!steerOf(n) && view?.steer_used?.[n] === steerOf(n);
+  // the picked clip, when its steer has been used
+  const steerUsed = () => (used(st.steer_clip) ? st.steer_clip : 0);
+  // a workflow from 1.3 and before has one steer and the clip it was for
+  const takeOldSteer = () => {
+    const text = String(st.steer || "").trim();
+    if (!text) return;
+    const was = Object.entries(view.steer_used || {}).some(([n, t]) => t === text && (!st.steer_clip || Number(n) === st.steer_clip));
+    if (!was && !Object.keys(st.steers || {}).length) setSteer(st.steer_clip || view.steer_next || 1, text);
+    st.steer = ""; st.steer_clip = 0;
+    host.touch();
+  };
   const syncSteer = () => {
-    const used = steerUsed(), n = st.steer_clip || used || view?.steer_next || 1;
-    const box = $("[data-steerclip]"), said = $("[data-steer]");
+    const box = $("[data-steerclip]"), words = $("[data-steertext]"), said = $("[data-steer]");
+    // while you type, the box stays on its clip even when the chain moves on
+    if (document.activeElement !== words) {
+      steerAt = st.steer_clip || view?.steer_next || 1;
+      words.value = st.steers?.[steerAt] || "";
+    }
+    const n = steerAt, clips = Number(st.clips) || 0;
     if (document.activeElement !== box) box.value = String(n);
     const c = (view?.clips || []).find((x) => x.clip === n);
     const after = (view?.clips || []).some((x) => x.clip > n);
-    said.className = c?.edited && used !== n ? "st-warn" : "st-dim";
-    said.textContent = !String(st.steer || "").trim() ? ""
-      : used === n ? `Used for clip ${n}. Change the words or the clip number to steer again.`
-      : c?.edited ? `Clip ${n}'s prompt is ${c.joined ? "your own" : "your own edit"}, so a run keeps it. Press Rewrite on its card to use the steer.`
+    const kept = c?.edited && !used(n), past = clips && n > clips;
+    said.className = kept || past ? "st-warn" : "st-dim";
+    said.textContent = !steerOf(n) ? ""
+      : used(n) ? `Used for clip ${n}. Change the words to steer it again.`
+      : past ? `Clips is set to ${clips}, so this isn't used.`
+      : kept ? `Clip ${n}'s prompt is ${c.joined ? "your own" : "your own edit"}, so a run keeps it. Press Rewrite on its card to use the steer.`
       : c ? `Clip ${n} already has a prompt. It's written again with this when it runs${after ? ", and the clips after it are dropped" : ""}.`
       : `Used when clip ${n} is written.`;
     said.hidden = !said.textContent;
+    const row = $("[data-steers]"), all = Object.keys(st.steers || {}).map(Number).filter(steerOf).sort((a, b) => a - b);
+    const html = !all.length ? "" : `<span class="st-dim">Steers:</span>${all.map((k) => `<button data-steergo="${k}" title="${esc(`${used(k) ? "Used. " : ""}${steerOf(k)}`)}"${used(k) ? ` style="opacity:.55"` : ""}>${k}</button>`).join("")}<span style="flex:1"></span><button data-steerclear title="Empty every clip's steer">Clear all</button>`;
+    if (row.dataset.html === html) return;
+    row.dataset.html = html;
+    row.innerHTML = html;
+    row.hidden = !html;
+    row.querySelectorAll("[data-steergo]").forEach((b) => b.onclick = () => { st.steer_clip = Number(b.dataset.steergo); syncSteer(); host.touch(); });
+    if (html) twice(row.querySelector("[data-steerclear]"), "Click again", () => { st.steers = {}; st.steer_clip = 0; syncSteer(); host.touch(); });
   };
   // the clips, the plan and the references. A box being typed in is left
   // alone, and drawn once the typing is over
@@ -665,13 +703,14 @@ export function createStoryPanel(host) {
             ${c.refs_changed?.length ? `<span class="st-chip warn" title="${esc(`Different from when this prompt was written: ${c.refs_changed.join(", ")}. Press Rewrite to write it with the ones used now.`)}">references changed</span>` : ""}
             ${c.clip === v.run_clip ? `<span class="st-chip acc">next run</span>` : ""}
             <span style="flex:1"></span>
-            <button data-rewrite="${c.clip}" title="A new prompt for this clip. Clips after it are dropped, since they no longer follow from it.">Rewrite</button>
+            <button data-rewrite="${c.clip}" title="A new prompt for this clip, with the next LLM seed. Clips after it are dropped, since they no longer follow from it.">Rewrite</button>
           </div>
           ${c.beat ? `<div class="st-dim">${esc(c.beat)}</div>` : ""}
           ${c.lines.length ? c.lines.map((l) => `<div class="st-line"><b>${esc(l.speaker || (c.song ? "Sings" : "Voice"))}:</b> ${esc(l.text)}</div>`).join("") : `<div class="st-dim">${c.song ? "No one sings." : "No one speaks."}</div>`}
           ${c.waiting.length ? `<div class="st-dim">Waiting for later clips: ${c.waiting.map((l) => esc((l.speaker ? l.speaker + ": " : "") + l.text)).join(" / ")}</div>` : ""}
+          ${c.voices?.length ? `<div class="st-dim" title="The saved voices this clip is made with, and their numbers in its prompt.">Saved voices: ${esc(c.voices.map((x) => `${x.name} (Audio ${x.n})`).join(", "))}</div>` : ""}
           ${c.note ? `<div class="st-warn">${esc(c.note)}</div>` : ""}
-          <details data-pd="${c.clip}" ${openPrompts.has(String(c.clip)) ? "open" : ""}><summary class="st-dim" style="cursor:pointer">Prompt</summary>
+          <details data-pd="${c.clip}" ${openPrompts.has(String(c.clip)) ? "open" : ""}><summary class="st-dim" style="cursor:pointer">Prompt${c.seed ? ` (LLM seed ${c.seed})` : ""}</summary>
             <textarea class="mono" rows="8" data-prompt="${c.clip}" ${v.busy && c.clip >= (v.writing_clip || Infinity) ? "readonly" : ""} title="Saved when you click out of the box.">${esc(edits.get(`clip ${c.clip}`)?.body.text ?? c.prompt)}</textarea>
           </details>
         </div>`).join("") + joinNote;
@@ -692,7 +731,18 @@ export function createStoryPanel(host) {
     addGrips(plan);
     clips.querySelectorAll("[data-rewrite]").forEach((b) => {
       const k = Number(b.dataset.rewrite), after = v.clips.length - k;
-      const go = () => act("write", { clip: k });
+      const go = () => {
+        if (busy || writing) return;
+        // the same seed would write much the same again. One the user
+        // changed stands, and a rewrite that failed goes on with its own.
+        const was = v.clips.find((c) => c.clip === k)?.seed;
+        if (!was || was === Number(st.seed)) {
+          st.seed = (Number(st.seed) || 0) % 4294967295 + 1;
+          $('[data-k="seed"]').value = st.seed;
+          host.touch();
+        }
+        act("write", { clip: k });
+      };
       if (after > 0) twice(b, `Drops the ${after === 1 ? "clip" : `${after} clips`} after it. Click again`, go);
       else b.onclick = go;
     });
@@ -822,7 +872,7 @@ export function createStoryPanel(host) {
       const what = `${m.kind} ${m.n}${m.name ? `, ${m.name}` : ""}`;
       const hint = m.kind === "Video"
         ? (m.name ? "Empty: the LLM watches it when it writes a clip. Or press Describe, or write what it shows." : "Write what it shows.")
-        : st.song && m.n === 1 ? "The song: a note on its style (optional)." : "Write what it sounds like (the LLM can't hear it).";
+        : st.song && m.slot === 1 ? "The song: a note on its style (optional)." : "Write what it sounds like (the LLM can't hear it).";
       return `<div class="st-ref"><div class="st-refnote"><div class="st-dim">${esc(what)}</div>${noteBox(m.key, hint)}</div>${m.kind === "Video" && m.name ? `<div class="st-refdo"><button data-again="${esc(m.key)}" title="Have the LLM watch this video now and write the note.">Describe</button></div>` : ""}</div>${nowLine(m.key)}`;
     };
     const head = view ? `<div class="st-dim">Prompt type: <b>${NAMES[view.mode] || view.mode}</b>${st.mode === "auto" ? " (read from your workflow)" : ` (set by hand; your workflow looks like ${NAMES[view.auto_mode] || view.auto_mode})`}</div>` : "";
@@ -937,7 +987,7 @@ export function createStoryPanel(host) {
       ${keyBox(LLM_TIPS.key, "Only if your server asks for one")}
       <label title="${LLM_TIPS.own_model}">Model name<input data-l="own_model" spellcheck="false" value="${esc(L.own_model || "")}" placeholder="Only if your server has several"></label>
       <div class="st-row">${longest("max_tokens", LLM_TIPS.longest)}${thinks}</div>
-      <label class="st-toggle" title="Off: it stays loaded, for Basalt on another card or computer."><input type="checkbox" data-l="own_unload" ${L.own_unload !== false ? "checked" : ""}> Unload Basalt before renders</label>
+      <label class="st-toggle" title="Off: it stays loaded, for a server on another card or computer."><input type="checkbox" data-l="own_unload" ${L.own_unload !== false ? "checked" : ""}> Unload the server before renders</label>
       <div class="st-dim">${OWN_NOTE}</div>
       ${sampling}`;
     // drawing it again keeps the box being typed in, and what is in it

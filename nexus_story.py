@@ -15,6 +15,8 @@ import time
 
 from . import nexus_models as models
 from . import nexus_pipeline as pipeline
+from . import nexus_refs as refs
+from . import nexus_voices as voices
 from . import nexus_registry as reg
 from . import nexus_view as view
 from . import story_engine as eng
@@ -89,10 +91,13 @@ class NexusWhere(story.Where):
                 for r in self._refs("ref_images", "images")]
 
     def media_files(self):
-        return [{"kind": "Video", "n": r["n"], "name": r["name"], "load": {},
-                 "sound": r.get("use_audio") is not False, "note": str(r.get("note") or "")}
-                for r in self._refs("ref_videos", "videos")] + \
-               [{"kind": "Audio", "n": r["n"], "name": r["name"], "load": {}, "sound": False,
+        videos = self._refs("ref_videos", "videos")
+        heard = refs.video_sounds(videos)
+        first = max(heard, default=0)       # H3 counts the videos' own sound first
+        return [{"kind": "Video", "n": r["n"], "slot": 0, "name": r["name"], "load": {},
+                 "sound": n, "note": str(r.get("note") or "")}
+                for r, n in zip(videos, heard)] + \
+               [{"kind": "Audio", "n": first + r["n"], "slot": r["n"], "name": r["name"], "load": {}, "sound": 0,
                  "note": str(r.get("note") or "")} for r in self._refs("ref_audios", "audios")]
 
     def media(self):
@@ -104,6 +109,17 @@ class NexusWhere(story.Where):
                 if m["kind"] == "Video" and not m["note"].strip() else ([], [])
             out.append(dict(m, jpgs=jpgs, labels=labels, song=False))
         return out
+
+    def voices(self):
+        return voices.for_story(self.st)
+
+    def settle_voices(self, data, entry):
+        if not entry.get("voices"):
+            return
+        prompt, used = voices.settle(self.st, entry["prompt"], entry["voices"], entry["clip"])
+        if prompt != entry["prompt"] and self.rendered(data, entry["clip"]):
+            _put_aside(data, entry)
+        entry.update(prompt=prompt, voices=used)
 
     def refmods(self):
         out = []
@@ -251,7 +267,9 @@ def write_for_run(st, node, report):
     entry = story.clip_for_run(where, node, on_step=step)
     report(stage="story", state="done",
            note="%.0fs" % (time.perf_counter() - t0) if wrote else "already written")
-    return dict(st, user_prompt=entry["prompt"], use_enhanced=False)
+    # None for a clip made without Story: its voices go by Single clip's rule
+    return dict(st, user_prompt=entry["prompt"], use_enhanced=False,
+                story_voices=None if entry.get("joined") else entry.get("voices") or [])
 
 
 def _drop_blank(chain):

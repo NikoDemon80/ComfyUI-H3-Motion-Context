@@ -13,8 +13,9 @@ A fine-tune without its own mmproj can usually borrow its base model's.
 You can also point Nexus at a server you run yourself (llama-server,
 LM Studio, koboldcpp, anything that speaks the OpenAI chat API). Nexus
 cannot stop that one, so it keeps its memory during renders. The exception
-is Basalt, which has a command for it: Nexus tells it to unload its model
-before a render, and Basalt loads it again with the next request.
+is a server with a command for it, Basalt or one that says so (unloads()):
+Nexus tells it to unload its model before a render, and it loads it again
+with the next request.
 
 Or at an online service: OpenRouter, ChatGPT, Gemini, Claude or another
 (nexus_online.py). To the rest of Nexus that is one more server it doesn't
@@ -802,10 +803,12 @@ def start(exe, model, mmproj="", ctx=CTX_DEFAULT, gpu_layers="auto",
 
 
 # ---------------------------------------------------------------------------
-# A Basalt server the user runs (github.com/jesdga95/basalt)
+# A server of the user's own that can unload its model: Basalt
+# (github.com/jesdga95/basalt), or any other that says it can
 # ---------------------------------------------------------------------------
 
 UNLOAD_WAIT = 10.0         # seconds a request still being finished may take
+_AWAY = set()              # servers Nexus had unload, until their next request
 
 
 def _own_url(cfg):
@@ -813,10 +816,15 @@ def _own_url(cfg):
     return server_address(cfg["url"])
 
 
-def basalt(cfg):
-    """What Basalt says of itself (its /health), when the user's own server
-    is one and Nexus may unload it, or None. Asks nothing of any other
-    setup."""
+def unloads(cfg):
+    """What the user's own server says of itself (its /health), when it can
+    unload its model and Nexus may tell it to, or None. Asks nothing of any
+    other setup.
+
+    Basalt can, by its name. Any other server, or a proxy in front of one,
+    says so with "unload": true in its /health, and answers POST /unload
+    with {"status": "unloaded"} or "not loaded", or error 409 while it is
+    busy. "loaded" and "loading" in its /health say how it is now."""
     if not (cfg["own_server"] and cfg.get("url") and cfg.get("own_unload", True)):
         return None
     try:
@@ -825,22 +833,33 @@ def basalt(cfg):
         told = json.loads(body.decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
         return None
-    return told if isinstance(told, dict) and told.get("service") == "basalt" else None
+    return told if isinstance(told, dict) and (
+        told.get("service") == "basalt" or told.get("unload") is True) else None
+
+
+def _name(told):
+    return "Basalt" if told.get("service") == "basalt" else "Your LLM server"
 
 
 def needs_room(cfg):
-    """Whether Basalt is about to load its model, so ComfyUI's should leave
-    the graphics card first."""
-    told = basalt(cfg)
-    return bool(told) and not told.get("loaded") and not told.get("loading")
+    """Whether that server is about to load its model, so ComfyUI's should
+    leave the graphics card first. One that doesn't say whether it's loaded
+    is taken to be, unless Nexus had it unload."""
+    told = unloads(cfg)
+    if not told:
+        return False
+    if "loaded" not in told:
+        return _own_url(cfg) in _AWAY
+    return not told["loaded"] and not told.get("loading")
 
 
 def free_own_server(cfg, wait=UNLOAD_WAIT):
-    """Have the user's Basalt give its memory back. Whether it did. Any
-    other server is left alone. Never raises: a render goes on without."""
-    told = basalt(cfg)
-    if not told or not (told.get("loaded") or told.get("loading")):
+    """Have the user's own server give its memory back. Whether it did. One
+    that can't is left alone. Never raises: a render goes on without."""
+    told = unloads(cfg)
+    if not told or not (told.get("loaded", True) or told.get("loading")):
         return False
+    name = _name(told)
     req = _sign(urllib.request.Request(
         _own_url(cfg).rstrip("/") + "/unload", data=b"{}",
         headers={"Content-Type": "application/json"}, method="POST"),
@@ -851,7 +870,9 @@ def free_own_server(cfg, wait=UNLOAD_WAIT):
             with _open(req, 30.0) as r:
                 said = json.loads(r.read(ANSWER_BYTES).decode("utf-8")).get("status")
             if said in ("unloaded", "not loaded"):
-                log.info("[Nexus] Basalt unloaded its model (%.1f s)", time.time() - t0)
+                _AWAY.add(_own_url(cfg))
+                if said == "unloaded":
+                    log.info("[Nexus] %s unloaded its model (%.1f s)", name, time.time() - t0)
                 return True
             problem = said
         except urllib.error.HTTPError as e:
@@ -859,11 +880,29 @@ def free_own_server(cfg, wait=UNLOAD_WAIT):
                 time.sleep(0.5)
                 continue
             problem = {409: "it is busy with a request", 401: "it did not accept the API key",
-                       404: "its controls are on another port (--web-port)"}.get(e.code, "error %s" % e.code)
+                       404: "its controls are on another port (--web-port)" if name == "Basalt"
+                       else "it has no /unload"}.get(e.code, "error %s" % e.code)
         except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
             problem = e
-        log.warning("[Nexus] Basalt kept its model loaded: %s. The render has less memory.", problem)
+        log.warning("[Nexus] %s kept its model loaded: %s. The render has less memory.", name, problem)
         return False
+
+
+def with_room(cfg, send, clear=None):
+    """send(), a request with pictures. Basalt sizes its memory to what was
+    free when it loaded, so after a render it can be left with too little to
+    read a picture: then it unloads, ComfyUI's models leave the card (clear,
+    or free_comfy_memory), and send() gets one more try, with Basalt loading
+    again at its full size."""
+    try:
+        return send()
+    except NoRoom:
+        if not free_own_server(cfg):
+            raise
+        log.info("[Nexus] Basalt had too little memory for a picture. It loads again with "
+                 "the card cleared, and gets one more try.")
+        (clear or free_comfy_memory)()
+        return send()
 
 
 def free_comfy_memory():
@@ -969,6 +1008,10 @@ def followed(watch, cfg, work, pictures=False):
 
 class CutOff(RuntimeError):
     """The answer ran into its length limit."""
+
+
+class NoRoom(RuntimeError):
+    """Basalt had too little graphics memory to read a picture."""
 
 
 def image_part(png_bytes, mime="image/png"):
@@ -1093,6 +1136,10 @@ def chat(url, system, user, images=(), max_tokens=MAX_TOKENS,
             raise RuntimeError("The server at %s sends requests on to another "
                                "address. Type that one instead." % url)
         detail = _said(e)
+        if images and "expert-cache" in detail.lower():
+            raise NoRoom("Basalt has too little free memory on the graphics card to read a "
+                         "picture. Free some: close other programs that use the card, or "
+                         "restart Basalt. It said: %s" % detail)
         if images and ("image" in detail.lower() or "mmproj" in detail.lower()
                        or "multimodal" in detail.lower()):
             raise RuntimeError("This model cannot see pictures. Pick a "
@@ -1245,6 +1292,7 @@ def server_url(cfg, for_caption=False, on_wait=None):
             raise RuntimeError(str(e))
         if needs_room(cfg):
             free_comfy_memory()
+        _AWAY.discard(url)
         return url
     exe = find_server(cfg["exe"])
     if not exe:

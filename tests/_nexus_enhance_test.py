@@ -409,7 +409,10 @@ def main():
                 code, said = answers.pop(0) if answers else (200, "unloaded")
                 if said == "unloaded":
                     now["loaded"] = False
-                self._say(code, {"status": said})
+                self._say(code, {"error": said} if isinstance(said, dict) else {"status": said, "choices": [
+                    {"finish_reason": "stop", "message": {"content": said}}]})
+                if self.path.startswith("/v1/"):
+                    now["loaded"] = True
         srv = HTTPServer(("127.0.0.1", 0), Basalt)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         where = "127.0.0.1:%d" % srv.server_address[1]
@@ -427,11 +430,42 @@ def main():
             check("busy after a Stop: not waited for", not llm.free_own_server(mine, 0) and len(asked) == 4)
             answers[:] = [(404, "nope")]
             check("refused: said, never raised", not llm.free_own_server(mine))
+            full = {"message": "the image could not be read: the image needs 528 expert-cache slots and 454 can be lent"}
+            look = lambda cfg, n: llm.with_room(cfg, lambda: llm.chat("http://" + where, "s", "u", images=[b"x"]))
+            asked.clear(), cleared.clear()
+            now["loaded"], answers[:] = True, [(400, full), (200, "unloaded"), (200, "a red coat")]
+            check("no room for a picture: unloads, clears the card, tries once more", look(mine, 1) == "a red coat"
+                  and [p for p, _, _ in asked] == ["/v1/chat/completions", "/unload", "/v1/chat/completions"]
+                  and cleared == [1], (asked, cleared))
+            for cfg, n in ((mine, 3), (llm.config({"own_server": True, "url": where, "own_unload": False}), 1)):
+                asked.clear()
+                now["loaded"], answers[:] = True, [(400, full), (200, "unloaded"), (400, full)] if n == 3 else [(400, full)]
+                try:
+                    said = look(cfg, n)
+                except llm.NoRoom as e:
+                    said = str(e)
+                check("still none, after %d request(s): says so" % n, "too little free memory" in said and "528" in said
+                      and "cannot see" not in said and len(asked) == n, (said, asked))
             asked.clear()
             check("switched off: left alone", not llm.free_own_server(llm.config(
                 {"own_server": True, "url": where, "own_unload": False})) and not asked)
             now["service"] = "other"
             check("any other server is left alone", not llm.free_own_server(mine) and not asked)
+            now["service"], now["unload"], now["loaded"] = "strata", True, True
+            check("one that says it can unload does", not llm.needs_room(mine) and llm.free_own_server(mine)
+                  and [p for p, _, _ in asked] == ["/unload"], asked)
+            cleared.clear()
+            check("and gets room before it loads again", llm.needs_room(mine) and llm.server_url(mine) and cleared == [1])
+            del now["loaded"]
+            asked.clear(), cleared.clear()
+            check("one that doesn't say whether it's loaded: taken to be", llm.server_url(mine) and not cleared
+                  and not llm.needs_room(mine) and llm.free_own_server(mine) and len(asked) == 1, (asked, cleared))
+            now.pop("loaded", None)
+            check("until Nexus had it unload", llm.server_url(mine) and cleared == [1]
+                  and llm.server_url(mine) and cleared == [1], cleared)
+            now.update(loaded=True, unload="yes")
+            asked.clear()
+            check("only a plain true counts", not llm.free_own_server(mine) and not asked)
             check("llama-server's setup asks nothing", not llm.free_own_server(llm.config({"url": where})) and not asked)
         finally:
             srv.shutdown()

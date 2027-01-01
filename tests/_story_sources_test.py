@@ -55,6 +55,7 @@ sys.modules["h3pkg.nexus_bridge"] = bridge
 from h3pkg import story_sources as src  # noqa: E402
 from h3pkg import story_node as node  # noqa: E402
 from h3pkg import story_engine as eng  # noqa: E402
+from h3pkg import nexus_llm as real_llm  # noqa: E402
 
 import torch  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -202,16 +203,16 @@ def main():
     mg["43"] = {"class_type": "LoadAudio", "inputs": {"audio": "song.mp3"}}
     found = [(m["kind"], m["n"], m["name"], m["sound"]) for m in src.media_files(mg)]
     check("videos and sounds found, with H3's numbers", found == [("Video", 1, "dance.mp4", True),
-          ("Audio", 1, "song.mp3", False), ("Audio", 2, None, False)], found)
+          ("Audio", 2, "song.mp3", False), ("Audio", 3, None, False)], found)
     check("they aren't taken for pictures", len(src.ref_files(mg)) == 2)
     pics, labels = src.video_frames("dance.mp4", mg["40"]["inputs"])
     check("a video is watched over the stretch that's loaded", len(pics) == 6 and labels[0] == "0.00 s into the video"
           and 0.85 < float(labels[-1].split()[0]) < 1.0, labels)
     check("the whole video without settings", src.video_frames("dance.mp4")[1][-1].startswith("2.9"), src.video_frames("dance.mp4")[1])
     check("a file outside ComfyUI's folders isn't read", src.video_frames("../../etc/x.mp4") == ([], []))
-    mw = node.Where(mg, node.parse_ui(json.dumps({"story": {"song": True, "ref_notes": {"audio: 2": "rain"}}})), "9")
+    mw = node.Where(mg, node.parse_ui(json.dumps({"story": {"song": True, "ref_notes": {"audio: 3": "rain"}}})), "9")
     mj = mw.job(eng.new_story(), 1)
-    check("the first sound is the song", mj["song"] == {"start": 0.0, "audio": 1} and mj["media"][2]["note"] == "rain", mj["media"])
+    check("the first sound is the song", mj["song"] == {"start": 0.0, "audio": 2} and mj["media"][2]["note"] == "rain", mj["media"])
 
     # ---- First / Last workflows ----
     fl = {"2": {"class_type": "LoadImage", "inputs": {"image": "natalie.png"}},
@@ -338,7 +339,7 @@ def main():
     d3 = eng.load(spath)
     check("steer used once", d3["clips"][2]["steer"] == "she stands up" and look(3, sui).steer(d3, 4) == ""
           and look(3, sui).steer(d3, 3) == "she stands up"
-          and node.view(look(3, sui), d3)["steer_used"] == {"text": "she stands up", "clip": 3})
+          and node.view(look(3, sui), d3)["steer_used"] == {3: "she stands up"})
     steer = lambda text, clip=0: json.dumps({"story": {
         "idea": "Natalie tells Jay about her new job", "steer": text, "steer_clip": clip}})
     n = len(fake.calls)
@@ -349,23 +350,41 @@ def main():
     story.run(steer("he laughs"), graph=graph(3), unique_id="9")
     d3 = eng.load(spath)
     check("a new steer gets a clip that has a prompt written again", len(fake.calls) > n
-          and d3["clips"][2]["steer"] == "he laughs" and d3["steer_used"]["clip"] == 3, d3["clips"][2])
+          and d3["clips"][2]["steer"] == "he laughs" and d3["steer_used"] == {"3": "he laughs"}, d3["clips"][2])
     render_clip(3, 5)
     n = len(fake.calls)
     w = look(3, steer("she sits"))
-    check("clip 3 rendered: the steer is clip 4's", w.steer_target(d3) == 4 and not w.must_write(d3, 3))
+    check("clip 3 rendered: the steer is clip 4's", w.steers(d3) == {4: "she sits"} and not w.must_write(d3, 3))
     story.run(steer("she sits"), graph=graph(3), unique_id="9")
     check("re-rolling clip 3 doesn't take clip 4's steer", len(fake.calls) == n)
     w = look(3, steer("she sits", 3))
     check("unless it's given to clip 3", w.must_write(d3, 3) and w.steer(d3, 3) == "she sits" and w.steer(d3, 4) == "")
     w = look(3, steer("she sits"))
     w.asked = 3
-    check("Rewrite on a card uses it", w.steer(d3, 3) == "she sits")
+    check("and the writer knows it's a rewrite", w.job(d3, 3)["rewrite"] and not w.job(d3, 4)["rewrite"])
     w = look(3, steer("she sits", 4))
     w.asked = 3
     check("not when it was given to another clip", w.steer(d3, 3) == "")
     check("the same words can steer another clip", look(3, steer("he laughs", 4)).steer_waits(d3, 4)
           and not look(3, steer("he laughs")).steer_waits(d3, 4))
+    # ---- one for each clip, written ahead ----
+    many = lambda **k: json.dumps({"story": {"idea": "Natalie tells Jay about her new job", "steers": {
+        n.strip("c"): t for n, t in k.items()}}})
+    w = look(3, many(c3="he laughs", c4="she sits", c6="they kiss"))
+    check("each clip gets its own, and a used one isn't used again", not w.must_write(d3, 3) and w.steer(d3, 4) == "she sits"
+          and w.steer(d3, 5) == "" and w.steer(d3, 6) == "they kiss")
+    story.run(many(c3="he laughs", c4="she sits", c6="they kiss"), graph=graph(4), unique_id="9")
+    d3 = eng.load(spath)
+    plan = [c for c in fake.calls if c["system"].startswith("You plan short films")][-1]["text"]
+    check("the planner knows this clip's and the later ones", "DIRECTION\nFor clip 4: she sits" in plan
+          and "LATER DIRECTIONS\nFor clip 6: they kiss" in plan and "he laughs" not in plan, plan[-600:])
+    check("what was used is kept for each clip", d3["steer_used"] == {"3": "he laughs", "4": "she sits"}
+          and d3["clips"][3]["steer"] == "she sits", d3["steer_used"])
+    check("a story from 1.3 still knows its used one", node.used_steers({"steer_used": {"text": "up", "clip": 2}}) == {2: "up"}
+          and node.used_steers({"steer_used": {"text": "", "clip": 0}}) == {} and node.used_steers({}) == {})
+    check("bad ones are left out", node.parse_ui(json.dumps({"story": {"steers": {"0": "a", "x": "b", "2": " ", "7": " c "}}}))["steers"] == {7: "c"}
+          and node.parse_ui('{"story": {"steers": [1]}}')["steers"] == {})
+    d3["clips"] = d3["clips"][:3]
     d3["clips"][2].update(prompt="mine", edited=True)
     eng.save(spath, d3)
     said = []
@@ -535,7 +554,8 @@ def main():
                          check=lambda: None,
                          llm=types.SimpleNamespace(server_url=lambda cfg, for_caption=False, on_wait=None: "u",
                                                    chat=lambda *a, **k: "ok",
-                                                   answer_room=lambda cfg, base, thinking: base * (4 if thinking else 1), CutOff=CutOff, stop=lambda: stops.append(1)))
+                                                   answer_room=lambda cfg, base, thinking: base * (4 if thinking else 1), CutOff=CutOff, stop=lambda: stops.append(1),
+                                                   with_room=real_llm.with_room))
     for name in ("story-plan", "dialogue", "continuation"):
         real.ask(real.prompt(name), "x")
     check("LLM steps named", seen == ["Loading the LLM", "Planning the story",
@@ -589,6 +609,19 @@ def main():
     real.llm.chat = was_chat
     node.log.removeHandler(ear)
     node.log.setLevel(level)
+    did, was_free, was_room = [], real_llm.free_own_server, node._make_room
+    real_llm.free_own_server = lambda cfg: did.append("unload") or True
+    node._make_room = lambda cfg: did.append("clear")
+
+    def full_once(*a, **k):
+        did.append("ask")
+        if did.count("ask") == 1:
+            raise real_llm.NoRoom("full")
+        return "ok"
+    real.llm.chat = full_once
+    check("Basalt with no room for the frames: unloads, the card is cleared, one more try",
+          real.ask(real.prompt("motion-read"), "x", [b"1"], ["a"]) == "ok" and did == ["ask", "unload", "clear", "ask"], did)
+    real_llm.free_own_server, node._make_room, real.llm.chat = was_free, was_room, was_chat
     check("every step is logged by name", heard == ["[Story] Reading how the last clip ended: 0.0 s (wrote 9 tokens at 3.0/s)"]
           or (len(heard) == 1 and heard[0].startswith("[Story] Reading how the last clip ended: ") and "wrote 9 tokens" in heard[0]), heard)
     # an online service: what it is doing is shown beside the step, and Stop reaches it

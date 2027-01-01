@@ -22,9 +22,9 @@ What the enhancer is told, besides your prompt:
   - FRAME NOTES in First / Last mode: what each frame shows,
   - a REFERENCE INVENTORY in Reference mode: every picture, video and
     sound, numbered exactly as H3's Reference to Video node numbers them
-    (pictures, then videos, then sound files; a video's own soundtrack has
-    no number of its own), each with its note, and the RefMods with their
-    concept and description.
+    (pictures, then videos, then sounds: the videos' own sound first, then
+    your sound files, then the chain's saved voices), each with its note,
+    and the RefMods with their concept and description.
 
 Which LLM does the work comes from this computer's Nexus prefs (the
 "llm" entry of prefs.json in the user folder), never from the panel state
@@ -40,8 +40,10 @@ import re
 
 from . import nexus_llm as llm
 from . import nexus_presets as store
+from . import nexus_refs as refs
+from . import nexus_voices as voices
 from .safe_paths import open_media, open_picture
-from .story_engine import made_up_refs, refs_rejected
+from .story_engine import made_up_refs, match_ids, refs_rejected
 
 log = logging.getLogger("h3_motion_context")
 
@@ -213,21 +215,24 @@ def frame_notes(st, kind):
     return "\n\nFRAME NOTES\n" + "\n".join(lines)
 
 
-def reference_inventory(st, refmods=None):
+def reference_inventory(st, refmods=None, saved=()):
     """The REFERENCE INVENTORY, numbered the way H3's Reference to Video
-    node numbers its inputs."""
+    node numbers its inputs. saved: nexus_voices.sent()."""
     lines = []
+    heard = refs.video_sounds(refs.clean_refs(st)["ref_videos"])
 
-    def add(key, tag, what):
-        n = 0
+    def add(key, tag, what, n=0):
+        got = 0
         for item in st.get(key) or []:
             # switched off in the panel: not sent, so not listed or numbered
             if not _name(item) or (isinstance(item, dict) and item.get("enabled") is False):
                 continue
             n += 1
+            got += 1
             extra = ""
             if key == "ref_videos" and isinstance(item, dict):
-                extra = (" Its own sound is used with it." if item.get("use_audio") is not False
+                track = heard[got - 1] if got <= len(heard) else 0
+                extra = (" Its own sound is used with it, as <Audio %d>." % track if track
                          else " Its own sound is not used.")
             if key == "ref_images" and isinstance(item, dict) \
                     and item.get("role") in ("appearance", "scene"):
@@ -242,7 +247,8 @@ def reference_inventory(st, refmods=None):
 
     add("ref_images", "Picture", "image")
     add("ref_videos", "Video", "video clip")
-    add("ref_audios", "Audio", "audio")
+    add("ref_audios", "Audio", "audio", max(heard, default=0))
+    lines += [voices.voice_line(v) for v in saved]
     mods = []
     for m in refmods or []:
         if not isinstance(m, dict) or not (m.get("name") or "").strip() \
@@ -274,15 +280,15 @@ SONG_NOTE = (
     "in the track, the body, the hands, the timing.")
 
 
-def build_message(st, kind=None, refmods=None):
-    """The user message the enhancer gets."""
+def build_message(st, kind=None, refmods=None, saved=()):
+    """The user message the enhancer gets. saved: nexus_voices.sent()."""
     kind = kind or kind_for(st)
     idea = (st.get("user_prompt") or "").strip()
     if not idea:
         raise ValueError("Write your idea in Your prompt first.")
     msg = idea + "\n\nVideo duration: %.2f seconds." % seconds(st)
     if kind == "ref":
-        msg += reference_inventory(st, refmods)
+        msg += reference_inventory(st, refmods, saved)
     elif kind in ("i2v", "l2v", "fl2v"):
         msg += frame_notes(st, kind)
     if (st.get("song") or "").strip():
@@ -312,7 +318,8 @@ def enhance(st, user_root, refmods=None, on_wait=None, watch=None):
     # computer) falls back to the built-in one, and the panel is told so
     pname = prompt_used(user_root, kind, names.get(kind) or BUILT_IN)
     system = read_prompt(user_root, kind, pname)
-    message = build_message(st, kind, refmods)
+    saved = voices.sent(st) if kind == "ref" else []
+    message = build_message(st, kind, refmods, saved)
     cfg = llm_config(user_root)
     watch = watch or llm.Watch("Writing the prompt")
     url = llm.server_url(cfg, for_caption=False, on_wait=on_wait or watch.check)
@@ -343,6 +350,7 @@ def enhance(st, user_root, refmods=None, on_wait=None, watch=None):
                 text, odd = again, still
         except RuntimeError as e:       # the first draft is better than none
             log.info("[Nexus] Asking again didn't work (%s); the first draft is kept.", e)
+    text = voices.follow_only(match_ids(text), [v["n"] for v in saved])
     return {"text": text, "kind": kind, "prompt_name": pname, "warning":
             "The prompt uses %s, and there is no such reference. Fix it by hand, or press "
             "Enhance again." % ", ".join(odd) if odd else ""}
@@ -407,7 +415,11 @@ def caption(path, st, user_root, on_wait=None, role=None, watch=None):
     watch = watch or llm.Watch("Describing")
     url = llm.server_url(cfg, for_caption=True, on_wait=on_wait or watch.check)
     model = (cfg["caption_model"] or cfg["model"]) if cfg["own_server"] else ""
-    return llm.chat(url, system, caption_message(role), images=[img],
-                    max_tokens=llm.answer_room(cfg, CAPTION_TOKENS, False),
-                    temperature=0.2, model=model, api_key=cfg["api_key"],
-                    service=cfg["service"], cancelled=watch.gone.is_set, tell=watch.hear)
+
+    def send():
+        watch.check()
+        return llm.chat(url, system, caption_message(role), images=[img],
+                        max_tokens=llm.answer_room(cfg, CAPTION_TOKENS, False),
+                        temperature=0.2, model=model, api_key=cfg["api_key"],
+                        service=cfg["service"], cancelled=watch.gone.is_set, tell=watch.hear)
+    return llm.with_room(cfg, send)

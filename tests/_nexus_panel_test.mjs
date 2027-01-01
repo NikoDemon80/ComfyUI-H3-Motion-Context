@@ -22,6 +22,7 @@ const panel = web("").replace('import { app } from "../../scripts/app.js";', "")
   .replace("./h3_story_panel.js", storyPanel)
   .replace("./h3_nexus_help.js", moduleURL(web("_help")))
   .replace("./h3_nexus_lyrics.js", moduleURL(web("_lyrics")))
+  .replace("./h3_voice_saver.js", moduleURL(readFileSync(new URL("../web/h3_voice_saver.js", import.meta.url), "utf8")))
   .replace("./h3_nexus_viewer.js", moduleURL(web("_viewer").replace(
     'import { api } from "../../scripts/api.js";', "const api = window.nexusApi;").replace("./h3_run_watch.js",
     moduleURL(readFileSync(new URL("../web/h3_run_watch.js", import.meta.url), "utf8")
@@ -68,7 +69,7 @@ async function test(app, api) {
   };
   const saved = [];
   const history = {};
-  let progressNow = "", storyView = null, finishCaption, videos, picked = 1, finishStatus, sigmaAsk = "";
+  let progressNow = "", storyView = null, finishCaption, videos, picked = 1, finishStatus, sigmaAsk = "", chainVoices = [];
   api.apiURL = (path) => path;
   api.fetchApi = async (path, options = {}) => {
     const url = new URL(path, "https://example.invalid");
@@ -87,7 +88,16 @@ async function test(app, api) {
     else if (url.pathname.endsWith("/patch_schema")) data = schemas[url.searchParams.get("node")] || { installed: false, params: [] };
     else if (path.endsWith("/presets/save")) saved.push(body.config);
     else if (url.pathname.startsWith("/history/")) data = history[url.pathname.slice(9)] ? { [url.pathname.slice(9)]: history[url.pathname.slice(9)] } : {};
-    else if (url.pathname.endsWith("/chain")) data = { chain: url.searchParams.get("name"), clips: [1] };
+    else if (url.pathname.endsWith("/chain")) data = { chain: url.searchParams.get("name"), clips: [1], voices: chainVoices };
+    else if (url.pathname.endsWith("/has_sound")) data = { sound: !url.searchParams.get("name").includes("silent") };
+    else if (url.pathname.endsWith("/voices/wave")) data = { duration: 5, peaks: Array(500).fill(0.5), play: { filename: "w.wav", subfolder: "", type: "temp" } };
+    else if (path.endsWith("/voices/save")) {
+      chainVoices = [...chainVoices.filter((v) => v.name !== body.name), { id: `v${chainVoices.length + 1}`, name: body.name, on: true, seconds: 2, from: body.from, play: { filename: "v.wav" } }];
+      data = { chain: body.chain, voices: chainVoices };
+    } else if (path.endsWith("/voices/edit")) {
+      chainVoices = chainVoices.map((v) => (v.id === body.id ? { ...v, on: body.on ?? v.on, name: body.name ?? v.name } : v));
+      data = { chain: body.chain, voices: chainVoices };
+    } else if (path.endsWith("/voices/delete")) { chainVoices = chainVoices.filter((v) => v.id !== body.id); data = { chain: body.chain, voices: chainVoices }; }
     else if (url.pathname.endsWith("/takes")) data = {
       chain: url.searchParams.get("chain"), clip: 1, picked,
       takes: [1, 2].map((take) => ({ take, filename: `take${take}.mp4` })),
@@ -899,11 +909,189 @@ async function test(app, api) {
   check(showing(), "and it is back on the next");
   api.dispatchEvent(new CustomEvent("execution_error", { detail: { prompt_id: lr.prompt_id, node_id: String(pn.id), exception_message: "x" } })); await wait(20);
   check(!showing(), "an error takes it away");
+  {
+  // saved prompts: a queued run saves the prompt it renders, in that box's own list
+  const S = () => pn.state(), box = (k) => pn.field(`[data-pv=${k}]`), note = (k) => pn.field(`[data-pvbar=${k}] [data-pvnote]`).textContent;
+  const type = (sel, v) => { const t = pn.field(sel); t.value = v; t.dispatchEvent(new Event("input", { bubbles: true })); };
+  const go = (k, v) => { box(k).value = v; box(k).dispatchEvent(new Event("change", { bubbles: true })); };
+  const press = (k, what) => pn.field(`[data-pvbar=${k}] [data-pv${what}]`).click();
+  const load = (x) => pn.widget.setValue(JSON.stringify({ io_id: "live-io", execState: { chain_folder: "demo", mode: "t2v", seed_control: "fixed", ...x } }));
+  const run = () => pn.widget.afterQueued();
+  load({ user_prompt: "one" });
+  check(box("yours").disabled && note("yours") === "of 1, draft", "a prompt not rendered yet is a draft");
+  run(); run();
+  check(S().user_versions.join() === "one" && note("yours") === "of 1" && !S().enhanced_versions.length, "queueing saves it once, in its own list");
+  type("[data-prompt]", "two"); run(); type("[data-prompt]", "three");
+  check(S().user_versions.join() === "one,two" && box("yours").value === "3", "typing over a saved prompt starts a draft and leaves it alone");
+  go("yours", 1);
+  check(S().user_prompt === "one" && pn.field("[data-prompt]").value === "one", "the number box brings a prompt back");
+  go("yours", 99);
+  check(S().user_prompt === "three", "the draft waits while you look back");
+  go("yours", 1);
+  box("yours").nextElementSibling.dispatchEvent(new PointerEvent("pointerdown", { button: 0 }));
+  window.dispatchEvent(new PointerEvent("pointerup"));
+  check(S().user_prompt === "two", "it steps with - and + like the other number boxes");
+  run();
+  check(S().user_versions.join() === "one,two" && S().user_draft === "three", "rendering a saved prompt adds nothing and keeps the draft");
+  type("[data-prompt]", "two!"); press("yours", "undo");
+  check(S().user_prompt === "three", "Undo brings back the draft typing replaced");
+  press("yours", "undo"); check(S().user_prompt === "two!", "and switches back");
+  type("[data-prompt]", " one "); run();
+  check(S().user_versions.join() === "one,two" && S().user_index === 0 && S().user_prompt === "one", "a prompt already saved is not saved again");
+  press("yours", "del");
+  check(S().user_versions.join() === "two" && S().user_prompt === "two", "delete takes one out");
+  press("yours", "undo"); check(S().user_prompt === "one", "Undo brings a deleted prompt back");
+  // Enhance fills the box and saves nothing; what it replaced comes back with Undo
+  load({ user_prompt: "idea", enhanced: "first try", enhanced_versions: ["old", "first try"], enhanced_index: 1, use_enhanced: true });
+  check(box("enh").value === "2" && note("enh") === "of 2", "prompts saved by 1.3 are kept");
+  type("[data-enhta]", "my edit"); pn.field("[data-enhgo]").click(); await wait(30);
+  check(S().enhanced === "New text" && S().enhanced_versions.join() === "old,first try", "Enhance saves nothing");
+  press("enh", "undo"); check(S().enhanced === "my edit" && pn.field("[data-enhta]").value === "my edit", "Undo brings back what Enhance replaced");
+  run();
+  check(S().enhanced_versions.join() === "old,first try,my edit" && !S().user_versions.length, "Render with picks which prompt is saved");
+  pn.field("[data-usee='0']").click(); run();
+  check(S().user_versions.join() === "idea" && S().enhanced_versions.length === 3, "and the other one after switching");
+  type("[data-enhta]", ""); check(pn.field("[data-usee='1']").disabled, "an empty box can't be rendered");
+  // the list stays at 50, story runs save nothing, and it all survives a reload
+  load({ user_prompt: "new", user_versions: Array.from({ length: 50 }, (_, k) => `p${k}`), user_index: 50, user_draft: "new" }); run();
+  check(S().user_versions.length === 50 && S().user_versions[0] === "p1" && S().user_versions[49] === "new" && S().user_index === 49, "the oldest of 50 makes room");
+  type("[data-prompt]", "draft"); go("yours", 3); const kept = pn.widget.getValue(); pn.widget.setValue(kept);
+  check(S().user_prompt === "p3" && S().user_draft === "draft" && box("yours").value === "3" && box("yours").max === "51", "saved with the workflow");
+  load({ user_prompt: "single", prompt_mode: "story" }); run();
+  check(!S().user_versions.length, "Story keeps its own prompts");
+  load({});
+  check(!S().user_versions.length && note("yours") === "of 1" && pn.field("[data-pvbar=yours] [data-pvundo]").disabled, "an empty box");
+  }
+  {
+  // Save and Sync to chain: a list of prompts, one for each clip
+  const S = () => pn.state(), box = (k) => pn.field(`[data-pv=${k}]`), ta = pn.field("[data-prompt]");
+  const type = (v) => { ta.value = v; ta.dispatchEvent(new Event("input", { bubbles: true })); };
+  const go = (k, v) => { box(k).value = v; box(k).dispatchEvent(new Event("change", { bubbles: true })); };
+  const press = (k, what) => pn.field(`[data-pvbar=${k}] [data-pv${what}]`).click();
+  const sync = (k = "yours") => pn.field(`[data-pvsyncbox=${k}] [data-pvsync]`), says = (k = "yours") => pn.field(`[data-pvsyncbox=${k}]`).textContent;
+  const load = (x) => pn.widget.setValue(JSON.stringify({ io_id: "live-io", execState: { chain_folder: "demo", mode: "t2v", seed_control: "fixed", ...x } }));
+  const clip = async (n) => { pn.change("[data-c=clip_index]", n); await tick(); };
+  load({});
+  check(sync().disabled && pn.field("[data-pvbar=yours] [data-pvsave]").disabled, "nothing to save or sync yet");
+  for (const v of ["a", "b", "b"]) { type(v); press("yours", "save"); }
+  check(S().user_versions.join() === "a,b,b" && ta.selectionEnd === 1 && document.activeElement === ta, "Save adds each one, twice too, and selects the text for the next paste");
+  ta.blur(); go("yours", 1); sync().click();
+  check(S().prompt_sync === "yours" && S().sync_prompt === "a" && says().includes("Clip 1 uses prompt 1"), "the prompt shown goes with the clip being made");
+  await clip(2); check(S().sync_prompt === "b" && ta.value === "b" && box("yours").value === "2", "the next clip gets the next prompt, and the box shows it");
+  go("yours", 3); type("c!"); type("c");
+  check(S().user_versions.join() === "a,b,c" && S().sync_prompt === "b", "a later prompt is edited in its place, and the run keeps its own");
+  press("yours", "undo"); check(S().user_versions.join() === "a,b,b", "Undo puts it back in its place");
+  press("yours", "undo"); check(S().user_versions.join() === "a,b,c", "and back again");
+  go("yours", 1); check(pn.field("[data-pvbar=yours] [data-pvundo]").disabled && pn.field("[data-pvbar=yours] [data-pvdel]").disabled, "Undo and delete leave the other prompts alone");
+  go("yours", 3); type(""); check(S().user_versions[2] === "c", "a cleared box doesn't clear the clip's prompt");
+  go("yours", 4); check(ta.value === "", "an empty place for the next one");
+  type("d"); check(S().sync_prompt === "b" && S().user_versions.length === 3, "a draft isn't part of the list");
+  press("yours", "save"); check(S().user_versions.join() === "a,b,c,d" && ta.value === "" && box("yours").value === "5", "Save adds it and moves on to the next");
+  ta.focus(); await clip(3); check(box("yours").value === "5" && S().sync_prompt === "c", "typing isn't interrupted when the clip changes");
+  ta.blur();
+  await clip(5); check(S().sync_prompt === "d" && says().includes("No prompt of its own for clip 5"), "past the end");
+  pn.field("[data-pvend=loop]").click(); check(S().sync_prompt === "a", "Loop starts again");
+  await clip(6); check(S().sync_prompt === "b", "and carries on");
+  pn.field("[data-pvend=last]").click(); check(S().sync_prompt === "d", "Repeat last");
+  const kept = pn.widget.getValue(); pn.widget.setValue(kept);
+  check(S().prompt_sync === "yours" && S().prompt_sync_end === "last" && S().sync_prompt === "d", "saved with the workflow");
+  pn.widget.afterQueued(); check(S().user_versions.length === 4, "a synced run saves nothing more");
+  // started partway through both the list and the chain
+  load({ user_prompt: "p3", user_versions: ["p1", "p2", "p3", "p4"], user_index: 2, clip_index: 3 }); sync().click();
+  await clip(4); check(S().sync_prompt === "p4", "from the middle");
+  pn.field("[data-pvend=loop]").click(); await clip(5); check(S().sync_prompt === "p3", "Loop goes back to the first synced one");
+  pn.field("[data-cb=reset]").click(); await tick();
+  check(S().clip_index === 1 && S().sync_prompt === "p3" && ta.value === "p3", "Reset gives clip 1 the first synced prompt");
+  // 50 kept: dropping the oldest moves no clip's prompt
+  load({ user_prompt: "q1", user_versions: Array.from({ length: 50 }, (_, k) => `q${k}`), user_index: 1 }); sync().click();
+  go("yours", 51); type("q50"); press("yours", "save");
+  check(S().user_versions.length === 50 && S().sync_prompt === "q1", "a full list");
+  // the other box, and Story
+  load({ user_prompt: "mine", enhanced: "e1", enhanced_versions: ["e1", "e2"], enhanced_index: 0 }); sync("enh").click();
+  check(S().use_enhanced && S().sync_prompt === "e1", "syncing a box renders with it");
+  check(pn.field("[data-usee='0']").disabled && pn.field("[data-usee='1']").classList.contains("on") && pn.field("[data-enh]").classList.contains("used"), "the switch shows the synced box and is locked");
+  sync("enh").click(); check(!S().prompt_sync && S().sync_prompt === null && !pn.field("[data-usee='0']").disabled, "without the sync it picks again");
+  pn.field("[data-usee='0']").click(); check(!S().use_enhanced && pn.field("[data-yourscard]").classList.contains("used"), "and the picked box is lit");
+  sync().click(); check(S().prompt_sync === "yours" && S().user_versions.join() === "mine", "a draft is saved when it's synced");
+  pn.field("[data-pm=story]").click(); check(!S().sync_prompt, "Story writes its own"); pn.field("[data-pm=single]").click();
+  // whole chains, clip 1 made already: which prompt each run was sent with
+  const play = async (end, runs, segments = 0, list = ["a", "b", "c"], at = 0) => {
+    load({ user_prompt: list[at], user_versions: list, user_index: at, prompt_sync: "yours", prompt_sync_at: at, prompt_sync_end: end, segments });
+    await wait(30); queue.length = 0;
+    const got = [];
+    pn.field("[data-cb=chain]").click(); await wait(30);
+    while (queue.length && got.length < runs) {
+      const [, id, graph] = queue.pop(), s = JSON.parse(graph[pn.id].inputs.nexus_ui);
+      got.push(`${s.execState.clip_index}${s.execState.sync_prompt}`);
+      const r = { io_id: s.io_id, request_id: s.job.request_id, prompt_id: id };
+      emit("h3mc-nexus/status", { stage: "started", ...r });
+      emit("h3mc-nexus/status", { stage: "clip", state: "done", ...r });
+      emit("execution_success", { prompt_id: id }); await wait(30);
+    }
+    const more = queue.length > 0;
+    if (more) { pn.field("[data-cb=chain]").click(); emit("execution_interrupted", { prompt_id: queue[0][1] }); await tick(); }
+    return got.join() + (more ? " on" : "");
+  };
+  let ran = await play("stop", 9);
+  check(ran === "2b,3c" && pn.root.textContent.includes("Clip 3 used the last saved prompt"), "Stop ends the chain after the last prompt: " + ran);
+  ran = await play("loop", 5); check(ran === "2b,3c,4a,5b,6c on", "Loop goes round: " + ran);
+  ran = await play("last", 4); check(ran === "2b,3c,4c,5c on", "Repeat last stays on it: " + ran);
+  ran = await play("loop", 9, 4); check(ran === "2b,3c,4a,5b", "Chain makes still counts: " + ran);
+  for (const end of ["loop", "last"]) {
+    ran = await play(end, 3, 0, ["a"]); check(ran === "2a,3a,4a on", `one prompt, ${end}: ` + ran);
+    ran = await play(end, 3, 0, ["a", "b"], 1); check(ran === "2b,3b,4b on", `synced at the last prompt, ${end}: ` + ran);
+  }
+  ran = await play("stop", 3, 0, ["a"]); check(ran === "", "one prompt, stop: clip 1 was its clip: " + ran);
+  }
+  {
+    // saved voices: marked in the window, then listed with their number
+    const box = () => pn.field("[data-voices]"), tags = () => [...box().querySelectorAll(".nx-reftag")].map((t) => t.textContent).join();
+    const set = async (o) => { const s = JSON.parse(pn.widget.getValue()); Object.assign(s.execState, o); pn.widget.setValue(JSON.stringify(s)); await tick(); await tick(); };
+    await set({ mode: "ref", prompt_mode: "single", song: "", ref_videos: [], ref_audios: [] });
+    check(box().textContent.includes("None yet"), "an empty list says how to fill it");
+    emit("h3mc-nexus/status", { io_id: JSON.parse(pn.widget.getValue()).io_id, stage: "clip", state: "done", request_id: "rv", prompt_id: "qv",
+      result: { clip: 1, chain: "demo", filename: "t.mp4", subfolder: "", type: "output", frames: 85, seconds: 3.5, take: 1, has_audio: true } });
+    await tick();
+    const btn = [...pn.root.querySelectorAll(".nv-b")].find((b) => b.textContent === "Voice");
+    check(btn && !btn.disabled, "Voice button on a video");
+    btn.click(); await tick(); await tick();
+    const win = document.querySelector(".nx-voicebox"), save = win.querySelector("[data-save]"), wave = win.querySelector("[data-wave]");
+    const drag = (a, b) => { const r = wave.getBoundingClientRect(); wave.setPointerCapture = () => {};
+      for (const [t, x] of [["pointerdown", a], ["pointermove", b], ["pointerup", b]])
+        wave.dispatchEvent(new PointerEvent(t, { clientX: r.left + r.width * x / 5, clientY: r.top + 9, button: 0, bubbles: true })); };
+    const name = win.querySelector("[data-name]");
+    name.value = "Ana"; name.dispatchEvent(new Event("input"));
+    check(save.disabled, "nothing marked, nothing to save");
+    drag(1, 1.4); check(save.disabled && win.textContent.includes("A voice needs 1 to 15 seconds"), "too short to save");
+    drag(1.4, 3); check(!save.disabled && win.querySelector("[data-len]").textContent.includes("1.0 s to 3.0 s"), "an end can be dragged: " + win.querySelector("[data-len]").textContent);
+    save.click(); await tick(); await tick();
+    const sentVoice = calls.filter(([p]) => p.endsWith("/voices/save")).at(-1)[1];
+    check(sentVoice.name === "Ana" && Math.abs(sentVoice.at - 1) < 0.02 && Math.abs(sentVoice.end - 3) < 0.02, "the marked part is saved: " + JSON.stringify(sentVoice));
+    check(!document.querySelector(".nx-voicebox") && tags() === "Audio 1", "saved, closed and listed: " + tags());
+    chainVoices = [1, 2, 3].map((n) => ({ id: `v${n}`, name: `N${n}`, on: n !== 2, seconds: 3, from: "", play: {} }));
+    await set({ chain_folder: "voices2", ref_audios: [{ name: "a.wav" }], ref_videos: [{ name: "talk.mp4", use_audio: true }, { name: "silent.mp4", use_audio: true }] });
+    pn.change("[data-c=chain_folder]", "voices3"); await tick(); await tick(); await tick();
+    check(tags() === "Audio 3,off,Audio 4", "voices come after the video's sound and your own: " + tags());
+    check(pn.field("[data-refdrop=ref_audios] .nx-reftag").textContent === "Audio 2", "your sound file counts after the video's sound");
+    box().querySelector("[data-von=v2]").click(); await tick(); await tick();
+    check(tags() === "Audio 3,Audio 4,no room", "three sounds at most: " + tags());
+    box().querySelector("[data-vdel=v1]").click(); check(chainVoices.length === 3, "Delete asks once");
+    box().querySelector("[data-vdel=v1]").click(); await tick(); await tick(); check(chainVoices.length === 2 && tags() === "Audio 3,Audio 4", "deleted: " + tags());
+    storyView = { clips: [], beats: [], refs: [], cast: ["N2 Smith", "Ana"], timing: { frames: 124, fps: 24, held: 22, trim: 17, unread: [], words: [8, 8] }, mode: "ref", run_clip: 1, next_write: 1 };
+    await set({ prompt_mode: "story" }); await wait(400);
+    check(tags() === "ready,no match", "Story: a voice is matched with the plan's names: " + tags());
+    [...pn.root.querySelectorAll(".nv-b")].find((b) => b.textContent === "Voice").click(); await tick();
+    const who = [...document.querySelectorAll(".nx-voicebox [data-who]")];
+    who[1]?.click(); check(who.length === 2 && document.querySelector(".nx-voicebox [data-name]").value === "Ana", "the window offers the plan's names");
+    document.querySelector(".nx-voicebox [data-close]").click();
+    await set({ prompt_mode: "single" });
+    await set({ mode: "t2v" }); check(box().textContent.includes("only takes voices in Reference mode"), "other modes say so");
+  }
   for (const n of nodes) n.onRemoved();
 }
 
 // ComfyUI's page drops any request after 60 seconds unless told not to
-for (const name of ["h3_chain_upscale", "h3_motion_context", "h3_nexus", "h3_nexus_viewer", "h3_story_panel"]) {
+for (const name of ["h3_chain_upscale", "h3_motion_context", "h3_nexus", "h3_nexus_viewer", "h3_story_panel", "h3_voice_saver"]) {
   const code = readFileSync(new URL(`../web/${name}.js`, import.meta.url), "utf8");
   for (const [i, line] of code.split("\n").entries())
     if (/api\.fetchApi\(/.test(line) && !/"\/queue"|\/history\//.test(line)

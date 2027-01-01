@@ -203,6 +203,45 @@ def decode_audio(name, seconds=None):
         np.ascontiguousarray(wave)).float().unsqueeze(0), "sample_rate": rate}
 
 
+_HEARD = {}     # (path, size, time) -> whether the file has sound
+
+
+def has_sound(name):
+    """Whether an input file has any sound in it. False when it's gone."""
+    path = input_path(name)
+    if not path:
+        return False
+    key = (path, *stamp(name))
+    if key not in _HEARD:
+        if len(_HEARD) > 500:
+            _HEARD.clear()
+        try:
+            with open_media(path) as c:
+                _HEARD[key] = any(s.type == "audio" and s.codec_context.sample_rate
+                                  for s in c.streams)
+        except (OSError, ValueError):
+            return False
+    return _HEARD[key]
+
+
+def video_sounds(videos):
+    """The number H3 gives each reference video's own sound, 0 for a video
+    without one. H3 counts these before the sound files: with one video that
+    is heard, your first sound file is <Audio 2>. videos: the ones that are
+    on, in order."""
+    out, n = [], 0
+    for v in videos:
+        heard = v.get("use_audio") is not False and has_sound(v["name"])
+        n += heard
+        out.append(n if heard else 0)
+    return out
+
+
+def soundtracks(refs):
+    """How many <Audio N> numbers clean_refs()'s videos take."""
+    return max(video_sounds(refs["ref_videos"]), default=0)
+
+
 def _name(item):
     if isinstance(item, dict):
         return (item.get("name") or "").strip()

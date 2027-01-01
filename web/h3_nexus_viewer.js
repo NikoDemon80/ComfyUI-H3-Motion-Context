@@ -160,6 +160,7 @@ const I = {
   nextj: svg(`<path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13 2v12" stroke="var(--warn)" stroke-width="1.6"/>`),
   loopj: svg(`<path d="M8 2v12" stroke="var(--warn)" stroke-width="1.6"/><path d="M5 5a4 4 0 1 0 0 6M11 5a4 4 0 1 1 0 6" fill="none" stroke="currentColor" stroke-width="1.4"/>`),
   refresh: svg(`<path d="M13 8a5 5 0 1 1-1.5-3.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 1.5v3.5H8.5" fill="none" stroke="currentColor" stroke-width="1.6"/>`),
+  voice: svg(`<rect x="6" y="1.5" width="4" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>`),
   up: svg(`<path d="M8 13V3M4 7l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.7"/>`),
   grid: svg(`<rect x="2" y="2" width="12" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 2v12M10 2v12M2 6h12M2 10h12" stroke="currentColor" stroke-width="1.3"/>`),
   pix: svg(`<circle cx="6.5" cy="6.5" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 10l4.5 4.5" stroke="currentColor" stroke-width="1.8"/><rect x="5" y="5" width="3" height="3" fill="currentColor"/>`),
@@ -1082,12 +1083,13 @@ export function createLowViewer(opts) {
   const markLbl = el("span", "nv-mark");
   const clipB = btn("Clip", "", () => cutClip());
   const saveB = btn(I.save, "Save a copy to output/Nexus/kept", () => save());
+  const voiceB = btn(`${I.voice}<span>Voice</span>`, "", () => { const e = cur(); if (e) opts.saveVoice?.(e, { in: clipIn, out: clipOut }); });
   const useB = btn(`${I.check}<span>Use take</span>`, "", () => useTake(), "nv-b primary");
   useB.style.display = "none";
   const audioB = btn(I.vol, "", () => { movieAudio = !movieAudio; paintActions(); opts.onChange?.(); });
   const movieB = btn(`${I.film}<span>Movie</span>`, "", () => createMovie());
   const chainB = btn(`${I.chain}<span>Chain movie</span>`, "", () => chainMovie());
-  player.actions.append(inB, outB, markLbl, clipB, saveB, useB, el("span", "nv-sp"), audioB, movieB, chainB);
+  player.actions.append(inB, outB, markLbl, clipB, saveB, voiceB, useB, el("span", "nv-sp"), audioB, movieB, chainB);
 
   const info = el("div", "nv-info");
   const infoT = el("span", "nv-info-t");
@@ -1143,6 +1145,8 @@ export function createLowViewer(opts) {
     saveB.disabled = !e;
     saveB.innerHTML = e?.saved ? I.check : I.save;
     saveB.title = e?.saved ? `Saved as ${e.savedPath || e.filename}. Click to save another copy.` : "Save a copy to output/Nexus/kept";
+    voiceB.disabled = !e || e.has_audio === false;
+    voiceB.title = e && e.has_audio === false ? "This video has no sound" : "Save someone's voice from this video, so later clips keep it";
     const state = e?.kind === "take" ? opts.takeState?.(e) : null;
     useB.style.display = state === "other" ? "" : "none";
     if (state === "other") {
