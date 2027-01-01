@@ -470,12 +470,16 @@ def describe_clip(pictures, st, user_root, watch=None, times=None,
     watch = watch or llm.Watch("Describing")
     url = llm.server_url(cfg, for_caption=True, on_wait=watch.check)
     model = (cfg["caption_model"] or cfg["model"]) if cfg["own_server"] else ""
-    return tidy_clip_answer(llm.chat(url, system, clip_message(times, refs, transcript),
-                    images=ref_pics + pictures,
-                    max_tokens=llm.answer_room(cfg, CAPTION_TOKENS * 4, False),
-                    temperature=0.2, model=model, api_key=cfg["api_key"],
-                    service=cfg["service"], cancelled=watch.gone.is_set,
-                    tell=watch.hear))
+
+    def send():
+        watch.check()
+        return llm.chat(url, system, clip_message(times, refs, transcript),
+                        images=ref_pics + pictures,
+                        max_tokens=llm.answer_room(cfg, CAPTION_TOKENS * 4, False),
+                        temperature=0.2, model=model, api_key=cfg["api_key"],
+                        service=cfg["service"], cancelled=watch.gone.is_set,
+                        tell=watch.hear)
+    return tidy_clip_answer(llm.with_room(cfg, send))
 
 
 _CLIP_TAIL = re.compile(r"\n[ \t#*_]*(Rules|Instructions|Notes?)[ \t*_]*:?[ \t*_]*\n", re.I)

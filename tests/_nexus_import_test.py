@@ -193,6 +193,25 @@ def main():
               and enh.tidy_clip_answer("PROMPT\nRules: none here.\nSOUND\nWind.") == "PROMPT\nRules: none here.\nSOUND\nWind.")
         check("the clip system prompt is a kind of its own", "clip" in enh.KINDS
               and "SUBJECTS" in enh.read_prompt(out, "clip") and "SPEECH" in enh.read_prompt(out, "clip"))
+        # the LLM's server has too little memory for the pictures the first time
+        llm, sent, cleared = enh.llm, [], []
+        kept = (llm.server_url, llm.chat, llm.free_own_server, llm.free_comfy_memory)
+
+        def chat(url, system, user, images=(), **kw):
+            sent.append(len(images))
+            if len(sent) == 1:
+                raise llm.NoRoom("full")
+            return "PROMPT\nA fox.\nSOUND\nWind."
+        try:
+            llm.server_url = lambda cfg, **kw: "http://127.0.0.1:1"
+            llm.chat, llm.free_own_server = chat, lambda cfg, *a: True
+            llm.free_comfy_memory = lambda: cleared.append(1)
+            said = enh.describe_clip([b"a", b"b"], {}, out, times=[0.0, 1.0])
+        finally:
+            llm.server_url, llm.chat, llm.free_own_server, llm.free_comfy_memory = kept
+        check("no room for the frames: the card is cleared and it tries once more",
+              said == "PROMPT\nA fox.\nSOUND\nWind." and sent == [2, 2] and cleared == [1],
+              str((said, sent, cleared)))
 
         wave, rate = imp.sound(long_, 0, 5)
         check("the sound is read, stereo", rate == RATE and wave.shape[0] == 2
