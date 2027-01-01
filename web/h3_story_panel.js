@@ -113,30 +113,66 @@ export const sourceOf = (C) => C.online ? "online" : C.own_server ? "1" : "0";
 // an online service leaves the choice under it as it was
 export const sourcePatch = (v) => v === "online" ? { online: true } : { online: false, own_server: v === "1" };
 export const serviceOf = (C) => Object.hasOwn(SERVICES, C.service || "") ? C.service : "openrouter";
-export const serviceKey = (C) => `${serviceOf(C)}|${serviceOf(C) === "other" ? C.service_url || "" : ""}`;
+// The kinds of server of your own (nexus_local.py), listed the way the online
+// services are. Speeds are Qwen4 35B A3B writing a Story plan on a DGX Spark.
+export const LOCAL_KINDS = {
+  basalt: { name: "Basalt (fast)", key: "API key", where: "127.0.0.1:8080",
+    note: "Basalt runs on NVIDIA Blackwell cards: the RTX 50 series, RTX PRO and the DGX Spark. For the RTX 40 series use the Basalt-Ada fork, for the RTX 30 series Basalt-Ampere. About twice as fast as Ollama with the same model, and more on cards with little memory. Nexus unloads it before every render. Start it with --vision dynamic and, for Story, --max-context 24576 or more." },
+  ollama: { name: "Ollama (slow)", key: "Token", where: "127.0.0.1:11434",
+    note: "Runs on most cards, at about half Basalt's speed. Ollama sets the context size itself, so give it 24576 or more for Story (OLLAMA_CONTEXT_LENGTH). Nexus can't unload it, so on this computer it keeps its memory during renders." },
+  other: { name: "Other: llama-server, LM Studio, koboldcpp", key: "API key", where: "http://127.0.0.1:8080",
+    note: "Any server that speaks the OpenAI chat API. It unloads for renders if it says it can. Most can't, and keep their memory. To describe pictures, load a vision model there with its mmproj, and for Story give it a context of 24576 or more." },
+};
+export const kindOf = (C) => Object.hasOwn(LOCAL_KINDS, C.own_kind || "") ? C.own_kind : "other";
+export const serviceKey = (C) => sourceOf(C) === "1" ? `own|${kindOf(C)}|${C.url || ""}`
+  : `${serviceOf(C)}|${serviceOf(C) === "other" ? C.service_url || "" : ""}`;
 export const LLM_TIPS = {
   service_url: "The service's OpenAI-style address, as its own guide gives it.",
   service_key: "Kept on this computer, sent only to this service, and never in a workflow. Each service keeps its own.",
   service_model: "The model's name as the service writes it. Find models fills the list. Story and Describe need one that can see pictures.",
   service_longest: "The most tokens the LLM may write in one answer, its thinking included. Empty: 15360 for Enhance, 12688 for Describe and 16384 for Story. You only pay for what it writes. Raise it if answers get cut off.",
-  url: "Any server that speaks the OpenAI chat API: llama-server, Ollama, LM Studio, koboldcpp, Basalt.",
-  key: "Only for a server that asks for one. Kept on this computer, sent only to the address above, and never in a workflow.",
-  own_model: "Which of the server's models to use, as the server names it. Ollama needs it. A server with one model loaded usually doesn't.",
+  kind: "Which server you run. Each gets its own port when you type just a name or number, and Connect knows how to ask it.",
+  url: "Where your server is. Basalt and Ollama take it the way you have it: a name or number (their own port is added), with a port, or a whole address such as https://example.com/ollama. Connect checks it and lists its models.",
+  key: "Only for a server, or a proxy in front of it, that asks for one. Kept on this computer, sent only to the address above, and never in a workflow.",
+  own_model: "Which of the server's models to use. Connect fills the list. Story and Describe need one that can see pictures.",
+  own_model_other: "Which of the server's models to use, as the server names it. Connect lists them. A server with one model loaded usually doesn't need it.",
   longest: "The most tokens the LLM may write in one answer, its thinking included. Empty: 3072 for Enhance, 400 for Describe and 4096 for Story, with 12288 more when thinking is on. Raise it if answers get cut off, for example with a model that always thinks. Keep it below your server's context size.",
 };
 export const SENT_NOTE = "<b>Your prompts and reference pictures are sent to this service.</b> It may charge for them, and it may decline some prompts. Nothing loads on your computer, so renders keep all of its memory. The LLM's sampling settings aren't sent.";
-export const OWN_NOTE = "Basalt unloads for renders, and so does any server that says it can. The others keep their memory. To describe pictures, load a vision model there with its mmproj. Start Basalt with --vision dynamic, and for Story with a context of 24576 or more.";
+// The model picker's options, from what Connect found: {list, saved model}
+export const localOptions = (list, cur) => {
+  const row = (id, text, on) => `<option value="${esc(id)}"${on ? " selected" : ""}>${esc(text)}</option>`;
+  if (!list.length) return row(cur || "", cur || "Press Connect to list the models", true);
+  const gone = !!cur && !list.some((m) => m.id === cur);
+  return [row("", "Pick a model", !cur), ...(gone ? [row(cur, `${cur} (not on this server)`, true)] : []),
+    ...list.map((m) => row(m.id, m.note ? `${m.id} · ${m.note}` : m.id, m.id === cur))].join("");
+};
+export const localGone = (list, cur) => list.length && cur && !list.some((m) => m.id === cur)
+  ? `${cur} is no longer on this server. Pick another model.` : "";
 export const pickNote = (m) => m?.note ? `${m.free ? "This model is free. " : "This model costs money. "}${m.sees ? "It can see pictures." : "It can't see pictures, so Describe won't work with it."}` : "";
 export const mixNote = (C) => {
   const name = String(C.model_openrouter || "").trim();
   return serviceOf(C) === "openrouter" && /^openrouter\/(free|auto)\b/i.test(name)
     ? `<b>This isn't one model.</b> OpenRouter ${/\/free/i.test(name) ? "picks a free one at random" : "picks one"} for every request, so results vary. Story sends several for each clip and works best with one model picked by name.` : "";
 };
-// The models of the service saved now: {key, list, msg, busy}, for serviceKey(C)
+// What Connect found at a server of your own, in words
+const connected = (d, list) => {
+  const n = list.length, models = `${n} model${n === 1 ? "" : "s"}`;
+  if (d.kind === "ollama") return `Connected to Ollama ${d.version} at ${d.url}. ${n
+    ? `It has ${models}.` : "It has no models yet. Add one there with ollama pull."}`;
+  if (d.kind === "basalt") return [`Connected to Basalt${d.version ? " " + d.version : ""} at ${d.url}. ${n
+    ? `It has ${models}.` : "It has no models. Add one to its configuration."}`,
+    d.context && d.context < 24576 ? `It holds ${d.context} tokens, too few for Story: start it with --max-context 32768.` : "",
+    d.images === false ? "It can't see pictures, so Describe and Story can't read them: start it with --vision dynamic." : ""].filter(Boolean).join(" ");
+  return `Connected to your server at ${d.url}. ${n ? `It lists ${models}.` : "It lists no models. Type the name, or leave it empty if it has one."}`;
+};
+// The models of the service saved now: {key, list, msg, busy}, for serviceKey(C).
+// For a Basalt or Ollama, url is the address it was asked at.
 export const findModels = async (key) => {
   try {
     const d = await post("/h3_motion_context/nexus/llm/models", {});
     const list = d.models || [], free = list.filter((m) => m.free).length;
+    if (d.kind) return { key, list, busy: false, url: d.kind === "other" ? "" : d.url, msg: connected(d, list) };
     return { key, list, busy: false, msg: list.length
       ? `${list.length} models found${free ? `, ${free} of them free` : ""}. Clear the box and type part of a name${free ? `, or "free"` : ""}.`
       : "The service listed no models. Type the name instead." };
@@ -961,7 +997,7 @@ export function createStoryPanel(host) {
     if (!llmPrefs) { box.innerHTML = `<div class="st-dim">Loading...</div>`; return; }
     const L = llmPrefs, from = sourceOf(L);
     const opts = (list, cur, none) => [`<option value="">${none}</option>`, ...list.map((m) => `<option ${m === cur ? "selected" : ""}>${esc(m)}</option>`)].join("");
-    const keyBox = (tip, empty) => `<label title="${tip}">API key<span class="st-pair"><input type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${L.api_key_set ? "Saved. Type a new one to replace it" : empty}">${L.api_key_set ? `<button data-lkeydel>Remove</button>` : ""}</span></label>`;
+    const keyBox = (tip, empty, name = "API key") => `<label title="${tip}">${name}<span class="st-pair"><input type="password" data-lkey autocomplete="new-password" spellcheck="false" placeholder="${L.api_key_set ? "Saved. Type a new one to replace it" : empty}">${L.api_key_set ? `<button data-lkeydel>Remove</button>` : ""}</span></label>`;
     const longest = (k, tip) => `<label title="${tip}">Longest answer (tokens)<input type="number" min="256" max="131072" step="256" data-l="${k}" value="${L[k] ?? ""}" placeholder="Auto"></label>`;
     const thinks = `<label class="st-toggle" title="Let the model think before every step. Slower${from === "online" ? ", and it costs more. Some online models always think a bit" : ""}."><input type="checkbox" data-l="thinking" ${L.thinking ? "checked" : ""}> Thinking</label>`;
     const sid = serviceOf(L), S = SERVICES[sid], mk = `model_${sid}`;
@@ -982,13 +1018,19 @@ export function createStoryPanel(host) {
     const sampling = `
       <div class="st-row">${SAMPLING.map(([k, lab, lo, hi, step]) => `<label title="${k === "temperature" ? "Empty = 0.7." : "Empty = the server's general default, not tuned for your model."}">${lab}<input type="number" min="${lo}" max="${hi}" step="${step}" data-l="${k}" value="${L[k] ?? ""}" placeholder="${k === "temperature" ? "0.7" : "general"}"></label>`).join("")}</div>
       <div class="st-dim">An empty Temperature uses 0.7; any other empty box uses the server's general value, not one tuned for your model. Recommended model: Qwen4 35B A3B with its vision file, which also suits cards with little memory. Its settings with Thinking off: temperature 0.7, top P 0.8, top K 20, min P 0, presence penalty 1.5, repeat penalty 1.0. With Thinking on: temperature 1.0, top P 0.95, presence penalty 0, the rest the same.</div>`;
+    const kind = kindOf(L), K = LOCAL_KINDS[kind], gone = kind === "other" ? "" : localGone(found.list, L.own_model);
     const own = () => `
-      <label title="${LLM_TIPS.url}">Server address<input data-l="url" spellcheck="false" value="${esc(L.url || "")}" placeholder="http://127.0.0.1:8080"></label>
-      ${keyBox(LLM_TIPS.key, "Only if your server asks for one")}
-      <label title="${LLM_TIPS.own_model}">Model name<input data-l="own_model" spellcheck="false" value="${esc(L.own_model || "")}" placeholder="Only if your server has several"></label>
+      <label title="${LLM_TIPS.kind}">Server<select data-l="own_kind">${Object.entries(LOCAL_KINDS).map(([v, k]) => `<option value="${v}"${v === kind ? " selected" : ""}>${esc(k.name)}</option>`).join("")}</select></label>
+      <div class="st-dim">${K.note}</div>
+      <label title="${LLM_TIPS.url}">Server address<span class="st-pair"><input data-l="url" spellcheck="false" value="${esc(L.url || "")}" placeholder="${K.where}"><button data-svcmodels ${found.busy ? "disabled" : ""}>${found.busy ? "Connecting..." : "Connect"}</button></span></label>
+      ${keyBox(LLM_TIPS.key, "Only if your server asks for one", K.key)}
+      ${kind === "other" ? `<label title="${LLM_TIPS.own_model_other}">Model name<input data-l="own_model" list="${svcId}" spellcheck="false" value="${esc(L.own_model || "")}" placeholder="Only if your server has several"></label>
+      <datalist id="${svcId}">${found.list.map((m) => `<option value="${esc(m.id)}"></option>`).join("")}</datalist>`
+      : `<label title="${LLM_TIPS.own_model}">Model<select data-l="own_model">${localOptions(found.list, L.own_model)}</select></label>`}
+      ${found.msg ? `<div class="st-dim" data-svcmsg>${esc(found.msg)}</div>` : ""}
+      ${gone ? `<div class="st-warn" data-svcgone>${esc(gone)}</div>` : ""}
       <div class="st-row">${longest("max_tokens", LLM_TIPS.longest)}${thinks}</div>
-      <label class="st-toggle" title="Off: it stays loaded, for a server on another card or computer."><input type="checkbox" data-l="own_unload" ${L.own_unload !== false ? "checked" : ""}> Unload the server before renders</label>
-      <div class="st-dim">${OWN_NOTE}</div>
+      ${kind === "ollama" ? "" : `<label class="st-toggle" title="Off: it stays loaded, for a server on another card or computer."><input type="checkbox" data-l="own_unload" ${L.own_unload !== false ? "checked" : ""}> Unload the server before renders</label>`}
       ${sampling}`;
     // drawing it again keeps the box being typed in, and what is in it
     const at = box.contains(document.activeElement) ? document.activeElement : null;
@@ -1018,6 +1060,9 @@ export function createStoryPanel(host) {
       if (el.type === "number") v = el.value === "" ? null : Number(el.value);
       el.sent = el.value;
       saveLlm({ [el.dataset.l]: v });
+      // a new address, or another kind of server, is looked at right away
+      if (sourceOf(llmPrefs) === "1" && (el.dataset.l === "url" ? v : el.dataset.l === "own_kind" && llmPrefs.url))
+        box.querySelector("[data-svcmodels]")?.click();
     });
     // the key goes straight to the server and is never kept in the page
     const key = box.querySelector("[data-lkey]");
@@ -1031,6 +1076,9 @@ export function createStoryPanel(host) {
       svc = { key: k, list: [], msg: "", busy: true };
       renderLlm();
       svc = await findModels(k);
+      // a Basalt's or Ollama's address is kept the way it is asked, and shown that way
+      if (svc.url && svc.url !== llmPrefs.url) await saveLlm({ url: svc.url });
+      if (svc.url) svc.key = serviceKey(llmPrefs);
       renderLlm();
     };
   };
@@ -1040,7 +1088,8 @@ export function createStoryPanel(host) {
       try {
         const p = await post(`${NEXUS}/prefs`, { llm: patch });
         llmPrefs = p.llm;
-        shareLlm({ ...patch, api_key_set: !!p.llm.api_key_set });
+        // a Basalt or Ollama address is saved the way it is asked
+        shareLlm({ ...patch, ...("url" in patch ? { url: p.llm.url } : {}), api_key_set: !!p.llm.api_key_set });
       } catch (e) { status(`Could not save the LLM setting: ${e.message}`, true); }
       renderLlm();
     });

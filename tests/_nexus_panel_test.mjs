@@ -82,7 +82,8 @@ async function test(app, api) {
         if (i >= 0) queue.splice(i, 1);
       }
       data = { queue_pending: queue };
-    } else if (path.endsWith("/llm/models")) data = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
+    } else if (path.endsWith("/llm/models") && window.ownSays) data = window.ownSays;
+    else if (path.endsWith("/llm/models")) data = { models: [{ id: "a/one", note: "free, sees pictures", free: true, sees: true }, { id: "b/two", note: "text only", free: false, sees: false }] };
     else if (path.endsWith("/models")) data = { spec, plugins, refmods_ready: true, status: { loaded: true },
       loras: ["turbo.safetensors", "Style/Fine_Detail.safetensors", "Style/anime.safetensors"] };
     else if (url.pathname.endsWith("/patch_schema")) data = schemas[url.searchParams.get("node")] || { installed: false, params: [] };
@@ -456,6 +457,66 @@ async function test(app, api) {
   L = await llmNow();
   check(L.online === false && L.own_server === true && L.model_openrouter === "c/three" && L.online_max_tokens === 9000 && !L.max_tokens
     && b.field("[data-lf=url]").value === "http://box:8080", "and back to your own server as it was");
+  // which server: listed the way the online services are, Other to start with
+  const kinds = () => [...b.field("[data-lf=own_kind]").options].map((o) => o.textContent).join("|");
+  check(b.field("[data-lf=own_kind]").value === "other" && kinds() === "Basalt (fast)|Ollama (slow)|Other: llama-server, LM Studio, koboldcpp"
+    && b.field("[data-lf=own_model]").tagName === "INPUT" && b.field("[data-svcmodels]").textContent === "Connect"
+    && [...b.root.querySelectorAll("[data-llmown]")].map((x) => x.textContent.trim()).join("|") === "Nexus runs llama-server|My own server|Online service"
+    && b.root.querySelector('[data-lpt="own_unload"]'), "My own server has a Server list, Other picked, and no Ollama choice beside it");
+  // Ollama: the address, key and model of your own server, Connect and a list
+  b.change("[data-lf=own_model]", "qwen:q8");
+  window.ownSays = { service: "own", kind: "ollama", url: "http://box:11434", version: "0.40.26",
+    models: [{ id: "qwen:q8", note: "loaded, 27B, Q8_0, 29 GB", loaded: true }, { id: "zeta:latest", note: "" }] };
+  const listAsks = () => calls.filter(([p]) => p.endsWith("/llm/models")).length, listAsksBefore = listAsks();
+  b.change("[data-lf=own_kind]", "ollama");
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  L = await llmNow();
+  check(L.own_server === true && L.own_kind === "ollama" && L.online === false && L.own_model === "qwen:q8",
+    "picking Ollama keeps your own server's model");
+  check(b.field("[data-lf=own_model]").tagName === "SELECT" && b.field("[data-lf=own_model]").value === "qwen:q8"
+    && !b.root.querySelector('[data-lpt="own_unload"]') && /Token/.test(b.field("[data-lkey]").closest(".nx-field").textContent)
+    && /half Basalt's speed/.test(b.field("[data-lf=url]").closest(".nx-field").parentElement.textContent),
+    "it has a token, a list of models, and says what it is");
+  const pickable = () => [...b.field("[data-lf=own_model]").options].map((o) => o.textContent);
+  check(listAsks() === listAsksBefore + 1 && b.field("[data-lf=url]").value === "http://box:11434"
+    && b.field("[data-svcmsg]").textContent === "Connected to Ollama 0.40.26 at http://box:11434. It has 2 models.",
+    "picking it connects by itself, and shows which Ollama and where");
+  check(pickable().join("|") === "Pick a model|qwen:q8 \u00b7 loaded, 27B, Q8_0, 29 GB|zeta:latest"
+    && b.field("[data-lf=own_model]").value === "qwen:q8" && !b.field("[data-svcgone]"), "its models fill the list, the saved one picked");
+  b.change("[data-lf=url]", "box/api/tags");
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  check(listAsks() === listAsksBefore + 2 && b.field("[data-lf=url]").value === "http://box:11434", "a typed address connects by itself");
+  b.change("[data-lf=own_model]", "zeta:latest");
+  L = await llmNow();
+  check(L.own_model === "zeta:latest" && L.url === "http://box:11434" && L.own_kind === "ollama", "the picked model and the address are saved");
+  window.ownSays = { ...window.ownSays, models: [{ id: "qwen:q8", note: "" }] };
+  b.field("[data-svcmodels]").click();
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  check(/zeta:latest is no longer on this server/.test(b.field("[data-svcgone]")?.textContent || "")
+    && pickable().includes("zeta:latest (not on this server)") && b.field("[data-lf=own_model]").value === "zeta:latest",
+    "a saved model that is gone is said, and kept until another is picked");
+  b.change("[data-lkey]", "tok-secret");
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  check(calls.filter(([p]) => p.endsWith("/prefs")).some(([, d]) => d.llm?.api_key === "tok-secret")
+    && !JSON.stringify(b.state()).includes("tok-secret") && !b.root.outerHTML.includes("tok-secret"), "the token goes the way the key does");
+  // Basalt: Connect says what Story needs of how it was started, and it can be unloaded
+  window.ownSays = { service: "own", kind: "basalt", url: "http://box:8080", version: "0.12.0", context: 32768, images: false,
+    models: [{ id: "Qwen4-35B-A3B", note: "loaded, context 32768, text only", loaded: true }] };
+  b.change("[data-lf=own_kind]", "basalt");
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  L = await llmNow();
+  const msg = b.field("[data-svcmsg]")?.textContent || "";
+  check(L.own_kind === "basalt" && L.url === "http://box:8080" && /^Connected to Basalt 0\.12\.0 at http:\/\/box:8080\. It has 1 model\./.test(msg)
+    && /--vision dynamic/.test(msg) && !/--max-context/.test(msg) && b.root.querySelector('[data-lpt="own_unload"]')
+    && /API key/.test(b.field("[data-lkey]").closest(".nx-field").textContent), "Basalt connects, says it can't see pictures, and can be unloaded");
+  window.ownSays = null;
+  b.change("[data-lf=own_kind]", "other");
+  await tick(); await new Promise((r) => setTimeout(r, 400));
+  L = await llmNow();
+  check(L.own_server === true && L.own_kind === "other" && b.field("[data-lf=own_model]").tagName === "INPUT"
+    && b.root.querySelector('[data-lpt="own_unload"]'), "Other is as it was");
+  b.change("[data-lf=url]", "http://box:8080");
+  b.change("[data-lf=own_model]", "");
   // Thinking: off to start with, on both kinds of server
   const think = () => b.field('[data-lpt="thinking"]').getAttribute("aria-pressed");
   check(think() === "false", "Thinking starts off");
