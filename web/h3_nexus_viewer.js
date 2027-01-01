@@ -137,6 +137,35 @@ export const VIEWER_CSS = `
 .nv-picker .nv-pr span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .nv-picker .nv-pr span:last-child{color:#9AA1AB;}
 .nv-picker .nv-pe{padding:24px;text-align:center;color:#9AA1AB;}
+.nv-picker header .nv-up-b{background:#7AA7FF;color:#0F1114;border-radius:6px;padding:4px 10px;font:600 12px system-ui,sans-serif;margin-left:auto;margin-right:10px;}
+.nv-picker header .nv-up-b:hover{background:#9BBCFF;}
+.nv-picker.nv-up{width:min(780px,94vw);max-height:92vh;}
+.nv-up .nv-up-body{padding:12px 14px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;}
+.nv-up video{width:100%;max-height:44vh;background:#000;border-radius:8px;object-fit:contain;}
+.nv-up .nv-up-tl{position:relative;height:30px;background:#131518;border:1px solid #272B31;border-radius:7px;cursor:pointer;touch-action:none;}
+.nv-up .nv-up-win{position:absolute;top:2px;bottom:2px;background:rgba(122,167,255,.28);border:2px solid #7AA7FF;border-radius:5px;cursor:grab;box-sizing:border-box;}
+.nv-up .nv-up-win.on{cursor:grabbing;}
+.nv-up .nv-up-head{position:absolute;top:0;bottom:0;width:2px;background:#E8EAED;pointer-events:none;}
+.nv-up .nv-up-t{display:flex;justify-content:space-between;font:12px ui-monospace,Consolas,monospace;color:#9AA1AB;}
+.nv-up .nv-up-t b{color:#E8EAED;font-weight:600;}
+.nv-up .nv-up-n{font-size:12px;color:#9AA1AB;line-height:1.45;}
+.nv-up .nv-up-n.warn{color:#F2B35B;}
+.nv-up textarea{min-height:74px;resize:vertical;padding:7px 10px;background:#131518;border:1px solid #272B31;border-radius:7px;color:#E8EAED;font:13px system-ui,sans-serif;outline:none;}
+.nv-up textarea:focus{border-color:#7AA7FF;}
+.nv-up .nv-up-row{display:flex;align-items:center;gap:8px;}
+.nv-up .nv-up-row .nv-up-l{font-weight:600;font-size:12px;flex:1;}
+.nv-up footer{display:flex;justify-content:flex-end;gap:8px;padding:10px 14px;border-top:1px solid #272B31;}
+.nv-up button.nv-up-btn{background:#23272D;border:1px solid #33383F;color:#E8EAED;border-radius:7px;padding:6px 12px;font:12px system-ui,sans-serif;cursor:pointer;}
+.nv-up button.nv-up-btn:hover{border-color:#7AA7FF;}
+.nv-up button.nv-up-btn.primary{background:#7AA7FF;border-color:#7AA7FF;color:#0F1114;font-weight:600;}
+.nv-up button.nv-up-btn:disabled{opacity:.5;cursor:default;}
+.h3nx .nv-bar.nv-drop{outline:2px dashed var(--accent);outline-offset:-2px;}
+.nv-up .nv-up-refs{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;}
+.nv-up .nv-up-ref{width:76px;display:flex;flex-direction:column;gap:3px;font-size:11px;color:#9AA1AB;}
+.nv-up .nv-up-ref img{width:76px;height:76px;object-fit:cover;border-radius:6px;border:1px solid #272B31;background:#131518;}
+.nv-up .nv-up-ref span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.nv-up .nv-up-addref{width:76px;height:76px;border:2px dashed #33383F;border-radius:6px;background:none;color:#9AA1AB;font-size:22px;cursor:pointer;}
+.nv-up .nv-up-addref:hover{border-color:#7AA7FF;color:#7AA7FF;}
 `;
 
 const svg = (d, w = 14) =>
@@ -1039,6 +1068,151 @@ export function createLive(player) {
 }
 
 // ---------------------------------------------------------------------------
+// upload a clip: pick the part of an uploaded video that becomes a clip
+// ---------------------------------------------------------------------------
+//   o.src        address the video plays from
+//   o.plan       what /import/plan said: length, seconds, have_seconds,
+//                longer, shorter, wanted, width, height, width_to, height_to,
+//                has_audio, clip, chain
+//   o.name       the file's name, for the title
+//   o.describe(start) -> Promise<text or {text, transcript_note}>, or none
+//                to leave Describe out
+//   o.refs()     -> [{label, name, url, note}] the panel's reference pictures
+//                that are on; Describe matches the clip's subjects to them
+//   o.addRefs(files) -> Promise; adds pictures to the panel's References
+//   o.add({start, note}) -> Promise; the dialog closes once it resolves
+export function openClipEditor(o) {
+  const p = o.plan, len = Number(p.seconds) || 0, dur = Math.max(Number(p.have_seconds) || 0, len);
+  const spare = Math.max(0, dur - len);
+  let start = 0, playing = true;
+  const box = el("div", "nv-picker-o");
+  const fmt = (t) => `${t.toFixed(2)}s`;
+  box.innerHTML = `<div class="nv-picker nv-up" role="dialog" aria-label="Upload a clip">
+    <header><span>Upload as clip ${esc(p.clip)} of ${esc(p.chain)}</span><button title="Close (Esc)">✕</button></header>
+    <div class="nv-up-body">
+      <video playsinline muted loop preload="auto"></video>
+      <div class="nv-up-tl" title="${spare > 0 ? `Drag the highlighted part, or click, to pick which ${fmt(len)} become the clip` : "The whole video becomes the clip"}"><div class="nv-up-win"></div><div class="nv-up-head"></div></div>
+      <div class="nv-up-t"><span>From <b data-from></b> to <b data-to></b></span><span>${esc(o.name || "")} · ${fmt(dur)}</span></div>
+      <div class="nv-up-n" data-what></div>
+      ${o.refs ? `<div class="nv-up-row"><span class="nv-up-l">References</span></div>
+      <div class="nv-up-refs" data-refs></div>` : ""}
+      <div class="nv-up-row"><span class="nv-up-l">What happens in this clip</span>${o.describe ? `<button class="nv-up-btn" data-describe title="Ask the enhancer's LLM to describe the picked part: it reads the References first and names the people and things in the clip after them, from frames taken across it in order and, with a Whisper model, what is said">Describe</button>` : ""}</div>
+      <textarea placeholder="Who and what is in it and what happens. It becomes the clip's prompt: the next clip continues from this clip, and Story and the enhancer read this to know what happened." spellcheck="true"></textarea>
+    </div>
+    <footer><button class="nv-up-btn" data-cancel>Cancel</button><button class="nv-up-btn primary" data-add>Add as clip ${esc(p.clip)}</button></footer>
+  </div>`;
+  overlayHost().appendChild(box);
+  const q = (sel) => box.querySelector(sel);
+  const video = q("video"), tl = q(".nv-up-tl"), win = q(".nv-up-win"), head = q(".nv-up-head");
+  const note = q("textarea"), addB = q("[data-add]"), descB = q("[data-describe]");
+  note.value = o.note || "";
+  const lines = [];
+  if (p.shorter) lines.push(`<span class="warn">This video is ${fmt(Number(p.have_seconds))}, shorter than the clip length (${fmt(Number(p.wanted) / 24)}). It becomes a ${fmt(len)} clip (${p.length} frames), the longest a clip can be from it.</span>`);
+  else if (spare > 0) lines.push(`The clip is ${fmt(len)} (${p.length} frames). Drag the highlighted part to pick which ${fmt(len)} of the video it is.`);
+  lines.push(`Scaled to fill ${p.width_to}×${p.height_to} and cropped from the middle${p.width && p.height ? ` (the video is ${p.width}×${p.height})` : ""}.`);
+  const fps = Math.round(Number(p.fps) * 100) / 100;
+  if (p.rate === "decimate") lines.push(`It is ${fps} fps: frames are dropped by time to make 24 fps.`);
+  if (p.rate === "interpolate") lines.push(`It is ${fps} fps: in-between frames are drawn with the frame interpolation model (the one Upscale uses for 48 fps) to make 24 fps.`);
+    if (!p.has_audio) lines.push("It has no sound: the clip gets silence.");
+  q("[data-what]").innerHTML = lines.join(" ");
+  const paint = () => {
+    win.style.left = `${dur ? (start / dur) * 100 : 0}%`;
+    win.style.width = `${dur ? (len / dur) * 100 : 100}%`;
+    q("[data-from]").textContent = fmt(start);
+    q("[data-to]").textContent = fmt(start + len);
+  };
+  const paintHead = () => { head.style.left = `${dur ? (video.currentTime / dur) * 100 : 0}%`; };
+  const seekStart = () => { try { video.currentTime = start; } catch { /* not loaded yet */ } };
+  video.src = o.src;
+  video.addEventListener("loadedmetadata", () => { seekStart(); video.play().catch(() => {}); });
+  // the picked part loops
+  video.addEventListener("timeupdate", () => {
+    if (video.currentTime >= start + len - 0.02 || video.currentTime < start - 0.1) seekStart();
+    paintHead();
+  });
+  video.onclick = () => { playing = !playing; if (playing) video.play().catch(() => {}); else video.pause(); };
+  const setStart = (t) => { start = Math.round(Math.min(Math.max(0, t), spare) * 100) / 100; paint(); seekStart(); };
+  // drag the window, or click the bar to centre it there
+  let grab = null;
+  tl.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    if (!spare) return;
+    const r = tl.getBoundingClientRect(), at = ((e.clientX - r.left) / r.width) * dur;
+    if (e.target !== win) setStart(at - len / 2);
+    grab = { x: e.clientX, from: start, w: r.width };
+    win.classList.add("on");
+    tl.setPointerCapture?.(e.pointerId);
+  });
+  tl.addEventListener("pointermove", (e) => {
+    if (!grab) return;
+    setStart(grab.from + ((e.clientX - grab.x) / grab.w) * dur);
+  });
+  const drop = () => { grab = null; win.classList.remove("on"); };
+  tl.addEventListener("pointerup", drop);
+  tl.addEventListener("pointercancel", drop);
+  const close = () => { video.pause(); video.removeAttribute("src"); video.load(); box.remove(); document.removeEventListener("keydown", key, true); };
+  const key = (ev) => {
+    if (ev.key === "Escape") { ev.stopPropagation(); close(); return; }
+    if (ev.target === note) return;
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+      ev.stopPropagation(); ev.preventDefault();
+      setStart(start + (ev.key === "ArrowLeft" ? -1 : 1) / (ev.shiftKey ? 2.4 : 24));
+    }
+  };
+  document.addEventListener("keydown", key, true);
+  note.addEventListener("keydown", (ev) => ev.stopPropagation());
+  q("header button").onclick = close;
+  q("[data-cancel]").onclick = close;
+  box.onclick = (ev) => { if (ev.target === box) close(); };
+  const refsBox = q("[data-refs]");
+  const paintRefs = () => {
+    if (!refsBox) return;
+    const list = o.refs() || [];
+    refsBox.innerHTML = list.map((r) => `<div class="nv-up-ref" title="${esc(r.note || r.name)}"><img src="${esc(r.url)}" alt=""/><span><b>${esc(r.label)}</b></span><span>${esc(r.note || r.name)}</span></div>`).join("")
+      + (o.addRefs ? `<button class="nv-up-addref" title="Add reference pictures of the people and things in this clip. They go into References, so Describe matches the clip to them and later clips can use them.">+</button>` : "")
+      + (list.length ? "" : `<span class="nv-up-n">No reference pictures. Add the people and things in this clip so Describe and the clips after it name them the same way.</span>`);
+    const addB = refsBox.querySelector(".nv-up-addref");
+    if (addB) addB.onclick = () => {
+      const pick = document.createElement("input");
+      pick.type = "file"; pick.accept = "image/*"; pick.multiple = true;
+      pick.onchange = async () => { if (pick.files?.length) { await o.addRefs(Array.from(pick.files)); paintRefs(); } };
+      pick.click();
+    };
+  };
+  if (refsBox && o.addRefs) {
+    refsBox.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
+    refsBox.addEventListener("drop", async (e) => {
+      const files = Array.from(e.dataTransfer?.files || []).filter((f) => /^image\//.test(f.type));
+      if (!files.length) return;
+      e.preventDefault(); e.stopPropagation();
+      await o.addRefs(files); paintRefs();
+    });
+  }
+  paintRefs();
+  if (descB) descB.onclick = async () => {
+    descB.disabled = true; const was = descB.textContent; descB.textContent = "Describing...";
+    try {
+      const got = await o.describe(start);
+      const text = typeof got === "string" ? got : got?.text;
+      if (text) note.value = text;
+      if (got?.transcript_note) q("[data-what]").innerHTML += ` <span class="warn">${esc(got.transcript_note)}</span>`;
+    }
+    catch (err) { q("[data-what]").innerHTML += ` <span class="warn">Describe failed: ${esc(err.message || err)}</span>`; }
+    finally { descB.disabled = false; descB.textContent = was; }
+  };
+  addB.onclick = async () => {
+    addB.disabled = true; addB.textContent = "Adding...";
+    try { await o.add({ start, note: note.value.trim() }); close(); }
+    catch (err) {
+      addB.disabled = false; addB.textContent = `Add as clip ${p.clip}`;
+      q("[data-what]").innerHTML += ` <span class="warn">${esc(err.message || err)}</span>`;
+    }
+  };
+  paint();
+  return { close, setStart, start: () => start, root: box, paintRefs };
+}
+
+// ---------------------------------------------------------------------------
 // low-res: the staging viewer with its scene bar
 // ---------------------------------------------------------------------------
 //   opts.chain()           the chain folder the panel is on
@@ -1102,11 +1276,29 @@ export function createLowViewer(opts) {
   const bar = el("div", "nv-bar");
   bar.setAttribute("aria-label", "Scene bar");
   const add = el("div", "nv-add", "+");
-  add.title = "Load a video from the output folder into the scene bar";
+  add.title = opts.uploadClip ? "Load a video from the output folder into the scene bar, or upload a clip of your own"
+    : "Load a video from the output folder into the scene bar";
   add.addEventListener("pointerdown", (e) => e.stopPropagation());
   add.onclick = (e) => { e.stopPropagation(); openPicker(); };
   bar.appendChild(add);
   wheelSlides(bar);
+  // a video file dropped on the scene bar is uploaded as a clip
+  if (opts.uploadClip) {
+    const isVideo = (dt) => Array.from(dt?.items || []).some((it) => it.kind === "file" && /^video\//.test(it.type));
+    bar.addEventListener("dragover", (e) => {
+      if (!isVideo(e.dataTransfer)) return;
+      e.preventDefault(); e.stopPropagation();
+      e.dataTransfer.dropEffect = "copy"; bar.classList.add("nv-drop");
+    });
+    bar.addEventListener("dragleave", () => bar.classList.remove("nv-drop"));
+    bar.addEventListener("drop", (e) => {
+      bar.classList.remove("nv-drop");
+      const f = Array.from(e.dataTransfer?.files || []).find((x) => /^video\//.test(x.type));
+      if (!f) return;
+      e.preventDefault(); e.stopPropagation();
+      opts.uploadClip(f);
+    });
+  }
   const shelf = el("div", "nv-shelf");
   const shelfH = el("div", "nv-shelf-h", "<b>Scene bar</b><span></span>");
   const shelfN = shelfH.querySelector("span");
@@ -1405,7 +1597,7 @@ export function createLowViewer(opts) {
   const openPicker = async () => {
     closePicker?.();
     const o = el("div", "nv-picker-o");
-    o.innerHTML = `<div class="nv-picker" role="dialog" aria-label="Load a video"><header><span>Load a video into the scene bar</span><button title="Close (Esc)">✕</button></header>
+    o.innerHTML = `<div class="nv-picker" role="dialog" aria-label="Load a video"><header><span>Load a video into the scene bar</span>${opts.uploadClip ? `<button class="nv-up-b" data-upload title="Upload a video of your own as the clip being made: it is sized and cut to the clip, and the next clip continues from it">Upload a clip...</button>` : ""}<button data-close title="Close (Esc)">✕</button></header>
       <input type="text" placeholder="Search the output folder" spellcheck="false" autocomplete="off"/>
       <div class="nv-pl"><div class="nv-pe">Loading...</div></div></div>`;
     overlayHost().appendChild(o);
@@ -1414,7 +1606,9 @@ export function createLowViewer(opts) {
     closePicker = close;
     const key = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(); } };
     document.addEventListener("keydown", key, true);
-    o.querySelector("header button").onclick = close;
+    o.querySelector("[data-close]").onclick = close;
+    const upB = o.querySelector("[data-upload]");
+    if (upB) upB.onclick = () => { close(); opts.uploadClip(); };
     o.onclick = (ev) => { if (ev.target === o) close(); };
     input.addEventListener("keydown", (ev) => ev.stopPropagation());
     input.focus();

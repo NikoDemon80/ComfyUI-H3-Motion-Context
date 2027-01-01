@@ -19,7 +19,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { openFileMenu } from "./h3_file_menu.js";
-import { VIEWER_CSS, createLive, createLowViewer, createUpViewer, overlayHost } from "./h3_nexus_viewer.js";
+import { VIEWER_CSS, createLive, createLowViewer, createUpViewer, openClipEditor, overlayHost } from "./h3_nexus_viewer.js";
 import { HELP, HELP_CSS, helpHTML, helpText } from "./h3_nexus_help.js";
 import { LYRICS_CSS, createLyrics } from "./h3_nexus_lyrics.js";
 import { VOICE_CSS, openVoiceSaver } from "./h3_voice_saver.js";
@@ -1524,6 +1524,8 @@ app.registerExtension({
         onPlayPrefs: (p) => { if (link) up.player.applyPrefs(p); },
         onShow: () => paintLink(),
         saveVoice: (e, range) => saveVoice(e, range),
+        // a video of your own as the clip being made (nexus_import.py)
+        uploadClip: (file) => uploadClip(file),
       });
       const up = createUpViewer({
         chain: chainRel,
@@ -4029,6 +4031,39 @@ app.registerExtension({
         if (!r.ok || !d.name) throw new Error(d.error || `upload failed (HTTP ${r.status})`);
         return d.subfolder ? `${d.subfolder}/${d.name}` : d.name;
       };
+      // Upload a clip: the file goes to the input folder, the server says
+      // what it becomes at this clip's length and size, the editor picks
+      // the part and the description, and the import runs as a queued job
+      // like any clip, so the next clip continues from it.
+      const uploadClip = async (file) => {
+        if (busy()) { low.player.toast("Wait for the run to finish, then upload the clip."); return; }
+        if (!file) {
+          const pick = document.createElement("input");
+          pick.type = "file"; pick.accept = "video/*";
+          pick.onchange = () => { if (pick.files?.[0]) uploadClip(pick.files[0]); };
+          pick.click();
+          return;
+        }
+        let name, plan;
+        try {
+          low.player.toast(`Uploading ${file.name}...`);
+          name = await upload(file);
+          plan = await post("/import/plan", { name, state: st });
+        } catch (err) { low.player.toast("Could not upload it: " + (err.message || err)); return; }
+        const clip = Number(st.clip_index);
+        openClipEditor({
+          src: viewURL(name), plan, name: leaf(name),
+          describe: async (start) => await post("/import/describe", { name, start, state: st }),
+          refs: () => (st.ref_images || []).filter(refOn).map((it, i) => ({
+            label: `Picture ${i + 1}`, name: it.name || it, note: it.note || "", url: viewURL(it.name || it) })),
+          addRefs: (files) => addRefFiles(files, "ref_images"),
+          add: async ({ start, note }) => {
+            if (busy()) throw new Error("A run started. Add the clip once it is done.");
+            if (Number(st.clip_index) !== clip) throw new Error(`The clip being made is now ${st.clip_index}. Close this and upload again.`);
+            await queueJob({ kind: "import", clip, file: name, start, note });
+          },
+        });
+      };
       // What a drop carries, as files. A frame dragged out of a Nexus player
       // arrives as a file in some browsers only: Chromium drops the file
       // once text is added beside it, so the frame also comes as a PNG
@@ -4577,7 +4612,7 @@ app.registerExtension({
       let confirmSysDel = false;
       const VERSIONS_MAX = 50;      // saved prompts kept for each box
       const BUILT_IN = "Built in";
-      const KIND_LABEL = { t2v: "Text", i2v: "First frame", l2v: "Last frame", fl2v: "First and last frame", ref: "Reference", caption: "Describe a picture" };
+      const KIND_LABEL = { t2v: "Text", i2v: "First frame", l2v: "Last frame", fl2v: "First and last frame", ref: "Reference", caption: "Describe a picture", clip: "Describe an uploaded clip" };
       // The LLM setup belongs to this computer: shared by every Nexus node,
       // saved with the look settings, never in a workflow or a preset.
       const LC = () => ({ ...LLM_DEFAULTS, ...(PREFS.llm || {}) });

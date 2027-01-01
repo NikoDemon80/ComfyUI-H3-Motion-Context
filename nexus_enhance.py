@@ -47,10 +47,11 @@ from .story_engine import made_up_refs, match_ids, refs_rejected
 
 log = logging.getLogger("h3_motion_context")
 
-KINDS = ("t2v", "i2v", "l2v", "fl2v", "ref", "caption")
+KINDS = ("t2v", "i2v", "l2v", "fl2v", "ref", "caption", "clip")
 KIND_LABELS = {"t2v": "Text", "i2v": "First frame", "l2v": "Last frame",
                "fl2v": "First and last frame", "ref": "Reference",
-               "caption": "Describe a picture"}
+               "caption": "Describe a picture",
+               "clip": "Describe an uploaded clip"}
 BUILT_IN = "Built in"
 NAME_MAX = 60
 TEXT_MAX = 200_000
@@ -400,6 +401,100 @@ def caption_message(role):
     """The user message for one Describe."""
     lead = CAPTION_ROLES.get(str(role or ""))
     return (lead + " " if lead else "") + "Describe this picture."
+
+
+# Describe for an uploaded clip (nexus_import): the film's reference
+# pictures first, then frames across the part that becomes the clip, in
+# order with their times, then what Whisper heard. The clip system prompt
+# (prompts/clip.txt) matches the clip's subjects to the references and
+# names them, so later clips and Story carry the same names.
+CLIP_REF_EDGE = 512
+
+
+def reference_list(st):
+    """[(label, name, note)] for the reference pictures that are on, in
+    the order and numbering H3's Reference to Video gives them."""
+    out, n = [], 0
+    for item in st.get("ref_images") or []:
+        if not _name(item) or (isinstance(item, dict) and item.get("enabled") is False):
+            continue
+        n += 1
+        out.append(("<Picture %d>" % n, _name(item), _note(item)))
+    return out
+
+
+def clip_message(times, refs=(), transcript="No words heard."):
+    """Describe's message: the references with their notes, which images
+    are which, when each frame is taken, and the transcript."""
+    refs = list(refs)
+    lines = ["REFERENCES"]
+    if refs:
+        lines += ["%s: %s" % (label, note or "no note given")
+                  for label, _name_, note in refs]
+    else:
+        lines.append("No reference pictures.")
+    when = ", ".join("%d at %.1fs" % (k + 1, t) for k, t in enumerate(times))
+    lines += ["",
+              ("The first %d images are the reference pictures, in that order. "
+               % len(refs) if refs else "") +
+              "The next %d images are frames of the clip, in time order, taken "
+              "evenly from its first frame to its last (frame %s)." % (len(times), when),
+              "", "TRANSCRIPT", transcript or "No words heard.", "",
+              "Describe the clip."]
+    return "\n".join(lines)
+
+
+def describe_clip(pictures, st, user_root, watch=None, times=None,
+                  transcript="No words heard."):
+    """The clip's prompt, from its frames (PNG bytes, in order; times,
+    seconds from the clip's start), the reference pictures that are on and
+    the transcript."""
+    from . import nexus_refs as refs_mod
+    pictures = list(pictures)
+    if not times or len(times) != len(pictures):
+        times = [float(k) for k in range(len(pictures))]
+    refs, ref_pics = [], []
+    for label, name, note in reference_list(st):
+        path = refs_mod.input_path(name)
+        if not path:
+            continue
+        try:
+            ref_pics.append(picture_bytes(path, CLIP_REF_EDGE))
+        except (OSError, ValueError) as e:
+            log.warning("[Nexus] Describe left out %s: %s", name, e)
+            continue
+        refs.append((label, name, note))
+    names = st.get("sys_prompts") if isinstance(st.get("sys_prompts"), dict) else {}
+    system = read_prompt(user_root, "clip", names.get("clip") or BUILT_IN)
+    cfg = llm_config(user_root)
+    watch = watch or llm.Watch("Describing")
+    url = llm.server_url(cfg, for_caption=True, on_wait=watch.check)
+    model = (cfg["caption_model"] or cfg["model"]) if cfg["own_server"] else ""
+
+    def send():
+        watch.check()
+        return llm.chat(url, system, clip_message(times, refs, transcript),
+                        images=ref_pics + pictures,
+                        max_tokens=llm.answer_room(cfg, CAPTION_TOKENS * 4, False),
+                        temperature=0.2, model=model, api_key=cfg["api_key"],
+                        service=cfg["service"], cancelled=watch.gone.is_set,
+                        tell=watch.hear)
+    return tidy_clip_answer(llm.with_room(cfg, send))
+
+
+_CLIP_TAIL = re.compile(r"\n[ \t#*_]*(Rules|Instructions|Notes?)[ \t*_]*:?[ \t*_]*\n", re.I)
+
+
+def tidy_clip_answer(text):
+    """Describe's answer, ending at its SOUND section: some models copy the
+    system prompt's rules after it."""
+    text = (text or "").strip()
+    sound = re.search(r"^[ \t#*_]*SOUND\b", text, re.M)
+    if sound:
+        tail = _CLIP_TAIL.search(text, sound.end())
+        if tail:
+            text = text[:tail.start()].rstrip()
+    return text
 
 
 def caption(path, st, user_root, on_wait=None, role=None, watch=None):

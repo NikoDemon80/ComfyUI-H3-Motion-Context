@@ -121,7 +121,14 @@ class MiniMaxH3MotionContextNexus:
         story_node.let_writing_finish()
         story_node.stop_llm()
         kind = job.get("kind") or "clip"
-        if kind in ("upscale", "movie"):
+        if kind == "import":
+            # a clip of your own, uploaded to the scene bar (nexus_import)
+            from . import nexus_import
+            result = nexus_import.import_clip(st, job, send=report)
+            if result.get("take"):
+                nexus_story.follow_take(result["chain"], result["clip"])
+            kind = "clip"
+        elif kind in ("upscale", "movie"):
             result = pipeline.run_upscale(
                 st, graph=prompt, unique_id=unique_id,
                 clip=job.get("clip"), movie=kind == "movie", send=report)
