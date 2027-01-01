@@ -82,7 +82,7 @@ SESSION_KEYS = frozenset({
     "enhanced_index", "use_enhanced",
     "ref_images", "ref_videos", "ref_audios", "refmods",
     "width", "height", "aspect_lock", "chain_folder", "up_output", "clip_index", "job",
-    "song", "song_start", "song_end",
+    "song", "song_start", "song_end", "video_track", "video_start",
     "live_preview",             # kept in prefs.json
 })
 

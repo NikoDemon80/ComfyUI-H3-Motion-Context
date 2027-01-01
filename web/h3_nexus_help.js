@@ -485,6 +485,23 @@ export const HELP = [
     ],
   },
   {
+    id: "vtrack", group: "Making clips", title: "Video track",
+    keys: "video track reference long whole chain character swap lora motion follow cut split start held frames",
+    body: [
+      "Load one video and your whole chain follows it. Each clip gets its own part as a reference video, so you don't have to cut it into pieces. It works in Reference mode.",
+      { steps: [
+        "Pick **Reference** at the top left and load your file under [Video track](vtrack).",
+        "Set where in it clip 1 starts.",
+        "Write your prompt. The section shows the track's number, like Video 1, and which frames the next clip gets.",
+      ] },
+      "The frames a clip holds from the one before are counted in, and so is Geiru drop. Both clips see the same frames at a join.",
+      "Your own reference videos are still sent, and keep their numbers. H3 takes three videos, so the track needs one of those places.",
+      "When the video ends, Chain stops. The last clip can run past the end, and H3 makes up that bit by itself.",
+      { warn: "If you remake an earlier clip with a different length, every clip after it moves. Nexus tells you which ones to make again." },
+      { tip: "The video's sound isn't used. If you want it, load the same file as your [Audio track](song) too, with the same Start." },
+    ],
+  },
+  {
     id: "lyrics", group: "Music and sound", title: "Timing your lyrics",
     keys: "lyrics lrc time tap words sing song music video karaoke transcribe whisper hearttranscriptor download follow undo clear",
     body: [

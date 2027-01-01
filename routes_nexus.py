@@ -28,6 +28,7 @@
   GET  has_sound       whether a reference video has sound of its own
   GET  song            an audio track's length, waveform and a copy the
                        browser can jump around in exactly
+  GET  video_track     a video track's length in frames at 24 fps
   GET  thumb           a small copy of a picture in the input or output
                        folder, or of a video's first frame, for the panels
   GET  files           pictures, videos or sounds in the input or output
@@ -621,6 +622,12 @@ def register_nexus_routes():
     async def _song(request):
         from . import nexus_song
         return await _guard(nexus_song.info,
+                            (request.rel_url.query.get("name") or "").strip())
+
+    @routes.get(PREFIX + "/video_track")
+    async def _video_track(request):
+        from . import nexus_video
+        return await _guard(nexus_video.info,
                             (request.rel_url.query.get("name") or "").strip())
 
     # ---- takes and the viewers (nexus_view.py) ----

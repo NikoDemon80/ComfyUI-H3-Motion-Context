@@ -16,6 +16,7 @@ import time
 from . import nexus_models as models
 from . import nexus_pipeline as pipeline
 from . import nexus_refs as refs
+from . import nexus_video as video
 from . import nexus_voices as voices
 from . import nexus_registry as reg
 from . import nexus_view as view
@@ -70,7 +71,8 @@ class NexusWhere(story.Where):
 
     def _refs(self, key, limit):
         """The references that are switched on, in H3's order."""
-        rows = [r if isinstance(r, dict) else {"name": r} for r in self.st.get(key) or []]
+        rows = [r if isinstance(r, dict) else {"name": r} for r in
+                (video.listed(self.st) if key == "ref_videos" else self.st.get(key)) or []]
         rows = [r for r in rows if str(r.get("name") or "").strip() and r.get("enabled") is not False]
         return [dict(r, name=str(r["name"]).strip(), n=n)
                 for n, r in enumerate(rows[:reg.REF_LIMITS[limit]], start=1)]

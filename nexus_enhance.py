@@ -41,6 +41,7 @@ import re
 from . import nexus_llm as llm
 from . import nexus_presets as store
 from . import nexus_refs as refs
+from . import nexus_video as video
 from . import nexus_voices as voices
 from .safe_paths import open_media, open_picture
 from .story_engine import made_up_refs, match_ids, refs_rejected
@@ -223,7 +224,7 @@ def reference_inventory(st, refmods=None, saved=()):
 
     def add(key, tag, what, n=0):
         got = 0
-        for item in st.get(key) or []:
+        for item in (video.listed(st) if key == "ref_videos" else st.get(key)) or []:
             # switched off in the panel: not sent, so not listed or numbered
             if not _name(item) or (isinstance(item, dict) and item.get("enabled") is False):
                 continue

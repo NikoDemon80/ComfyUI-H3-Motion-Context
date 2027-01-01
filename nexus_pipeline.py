@@ -37,6 +37,7 @@ from . import nexus_models as models
 from . import nexus_refs as refs
 from . import nexus_registry as reg
 from . import nexus_song as tracks
+from . import nexus_video
 from . import nexus_view as view
 from . import nexus_voices as voices
 from . import vram
@@ -334,6 +335,7 @@ def cond_key(s, cfg, chaining, weights=None):
     elif s["mode"] == reg.MODE_REF:
         for k in ("ref_images", "ref_videos", "ref_audios"):
             files.append([[i["name"], i.get("use_audio"), refs.stamp(i["name"])]
+                          + ([i["first"], i["count"]] if "first" in i else [])
                           for i in r[k]])
         files.append(voices.key(s["voices"]))
         files.append(r["ref_image_px"] if r["ref_image_size"] == "size"
@@ -654,6 +656,7 @@ def make_clip(st, graph=None, send=lambda **kw: None):
 
     chaining = s["clip"] > 1
     track = tracks.prepare(s)
+    guide = nexus_video.prepare(s)
     weights = models.file_keys(cfg)
     key = cond_key(s, cfg, chaining, weights)
     main_key, final_key = stage_keys(s, cfg, key, weights, plugin_keys(st),
@@ -714,7 +717,7 @@ def make_clip(st, graph=None, send=lambda **kw: None):
              "sampler": s["sampler"], "frames": kept,
              "width": width, "height": height,
              "seconds": round(kept / reg.FPS, 2),
-             "prompt": s["prompt"][:240], **tracks.record(track)},
+             "prompt": s["prompt"][:240], **tracks.record(track), **guide},
             out=upscale_settings(st)["output"])
 
     take_path = os.path.join(view.takes_dir(s["chain"], s["clip"]),

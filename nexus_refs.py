@@ -20,10 +20,12 @@ H3 RefMod), so Nexus never reads a RefMod file itself.
 torch, av and numpy are imported inside the functions that need them.
 """
 
+import itertools
 import logging
 import os
 
 from . import nexus_registry as reg
+from . import nexus_video
 from .nexus_bridge import call_node, has_node, node_class
 from .safe_paths import open_media
 
@@ -90,21 +92,46 @@ def slots_reached(t, filled, target, fps=REF_FPS):
     return filled
 
 
-def read_frames(container, vs, target):
+def frames_near(container, vs, first):
+    """(time of the video's first frame, its frames from the last keyframe
+    before slot `first` on), so a part far into a long video is reached
+    without decoding what comes before it."""
+    frames = container.decode(vs)
+    head = next(frames, None)
+    if head is None or head.pts is None or not vs.time_base:
+        raise ValueError("[Nexus] The video track has no time stamps.")
+    start = float(head.pts * vs.time_base)
+    want = start + (first - 0.5) / REF_FPS - 0.001
+    container.seek(int(want / vs.time_base), stream=vs)
+    frames = container.decode(vs)
+    near = next(frames, None)
+    if near is None or near.pts is None or float(near.pts * vs.time_base) > want:
+        # some files land after the place asked for: read from the start
+        container.seek(head.pts, stream=vs)
+        return start, container.decode(vs)
+    return start, itertools.chain([near], frames)
+
+
+def read_frames(container, vs, target, first=0):
     """Up to `target` frames at 24 fps, as one uint8 array [N, H, W, 3]
     filled in place (no list of frames, no stacked copy). Frames are picked
     by their time stamps (slots_reached); a frame of another size is
-    scaled to the first frame's."""
+    scaled to the first frame's. first: the slot to begin at. Slots are
+    counted from the video's start, so a slot is the same frame whatever
+    `first` is."""
     import numpy as np
     out, i, tb, start = None, 0, vs.time_base, None
-    for frame in container.decode(vs):
+    frames = container.decode(vs)
+    if first:
+        start, frames = frames_near(container, vs, first)
+    for frame in frames:
         if i >= target:
             break
         t = float(frame.pts * tb) if (frame.pts is not None and tb) \
             else i / REF_FPS
         if start is None:
             start = t
-        reach = slots_reached(t - start, i, target)
+        reach = slots_reached(t - start, first + i, first + target) - first
         if reach <= i:
             continue
         if out is None:
@@ -118,8 +145,9 @@ def read_frames(container, vs, target):
     return out[:i]
 
 
-def decode_video(name, cap_frames, want_audio=True):
-    """(IMAGE [N,H,W,3] at 24 fps, AUDIO dict or None)."""
+def decode_video(name, cap_frames, want_audio=True, first=None):
+    """(IMAGE [N,H,W,3] at 24 fps, AUDIO dict or None). first: read exactly
+    cap_frames from this 24 fps frame on (nexus_video.place worked both out)."""
     import av
     import numpy as np
     import torch
@@ -142,12 +170,13 @@ def decode_video(name, cap_frames, want_audio=True):
             seconds = vs.frames / src_fps
         est = int(seconds * REF_FPS) if seconds else int(
             (vs.frames or 0) * REF_FPS / (src_fps or REF_FPS))
-        target = legal_ref_length(max(est, MIN_REF_FRAMES), cap_frames)
+        target = legal_ref_length(max(est, MIN_REF_FRAMES), cap_frames) \
+            if first is None else cap_frames
         if target < MIN_REF_FRAMES:
             raise ValueError(
                 "[Nexus] %s is %.2fs, under the %d frames a reference video "
                 "needs." % (os.path.basename(path), seconds, MIN_REF_FRAMES))
-        frames = read_frames(container, vs, target)
+        frames = read_frames(container, vs, target, first or 0)
         if len(frames) < target:
             snapped = legal_ref_length(len(frames), cap_frames)
             if snapped < MIN_REF_FRAMES:
@@ -267,6 +296,10 @@ def clean_refs(st):
                                           and item.get("use_audio") is False)
             items.append(entry)
         out[key] = items[:lim[kind]]
+    # the video track comes after them (nexus_video.prepare checks for room)
+    track = nexus_video.clean(st)
+    if track:
+        out["ref_videos"].append(track)
     size = st.get("ref_image_size") or "match"
     out["ref_image_size"] = size if size in reg.REF_SIZES else "match"
     lo, hi, px = reg.REF_PX
@@ -311,8 +344,9 @@ def load_reference_set(refs, cap_frames):
         size = "max"
     videos, tracks = [], []
     for item in refs.get("ref_videos") or []:
-        frames, audio = decode_video(item["name"], cap_frames,
-                                     want_audio=item.get("use_audio", True))
+        frames, audio = decode_video(item["name"], item.get("count", cap_frames),
+                                     want_audio=item.get("use_audio", True),
+                                     first=item.get("first"))
         videos.append(frames)
         tracks.append(audio if item.get("use_audio", True) else None)
     audios = []

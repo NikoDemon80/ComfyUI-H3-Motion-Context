@@ -208,6 +208,10 @@ Ctrl K searches settings and help together.
   window, which leaves full screen. Dropping and pasting work too.
 - **Takes:** every run of a clip is kept. Switch between them at any time;
   each keeps its own upscale.
+- **Video track:** one video that guides the whole chain in Reference mode,
+  for a character swap for example. Pick where clip 1 starts and every clip
+  gets its own frames as a reference video, held frames and Geiru drop
+  included.
 - **Audio track:** one song, voice or other sound under the whole chain.
   Pick where clip 1 starts and every later clip finds its own part, held
   frames and Geiru drop included. Finished clips and movies carry the
@@ -1866,6 +1870,7 @@ python tests/_nexus_models_test.py   # Nexus: loading, LoRAs, speed patches
 python tests/_nexus_pipeline_test.py # Nexus: a clip from prompt to saved take, plugins, upscale
 python tests/_live_preview_test.py   # Nexus: which frames the live preview shows and when, and that it never stops a clip
 python tests/_nexus_song_test.py     # Nexus: which part of the audio track each clip gets
+python tests/_nexus_video_test.py    # Nexus: which frames of the video track each clip gets, read back from real files
 python tests/_nexus_voices_test.py   # Nexus: saved voices, their numbers and how the prompt names them
 python tests/_nexus_lyrics_test.py   # Nexus: timing lyrics, .lrc files, and Story's use of word times
 python tests/_nexus_store_test.py    # Nexus: presets and settings files
@@ -1880,6 +1885,7 @@ node tests/_chain_upscale_panel_test.mjs <chrome>   # the Chain Upscale panel
 node tests/_nexus_panel_test.mjs <chrome>           # the Nexus panel
 node tests/_player_rest_test.mjs <chrome>           # both players resting while ComfyUI works
 node tests/_nexus_song_panel_test.mjs <chrome>      # the Nexus audio track strip
+node tests/_nexus_video_panel_test.mjs <chrome>     # the Nexus video track section
 node tests/_story_panel_test.mjs <chrome>           # the Story panel
 python tests/seam_probe.py A.flac B_untrimmed.flac    # is the join real continuation?
 python tests/cut_probe.py clip.mp4                    # which frames 48 fps treats as scene cuts
@@ -2032,6 +2038,7 @@ Open an issue.
 | `nexus_registry.py`, `nexus_models.py`, `nexus_refs.py` | What Nexus knows about H3, its model loading and speed patches, and its references. |
 | `nexus_preview.py` | The live preview: each step's frames, rough or with taeh3, for the panel to loop. |
 | `nexus_song.py` | The audio track: each clip's part, and the original sound put back. |
+| `nexus_video.py` | The video track: which frames each clip gets as a reference video. |
 | `nexus_lyrics.py`, `web/h3_nexus_lyrics.js` | When each word of a song is sung, and the lyrics under the audio track. |
 | `nexus_voices.py`, `web/h3_voice_saver.js` | Saved voices: cutting one out of a clip, the chain's list, and the Save voice window. |
 | `nexus_online.py` | Online services as the LLM: OpenRouter, ChatGPT, Gemini, Claude and others. |

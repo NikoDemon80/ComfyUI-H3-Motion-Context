@@ -204,7 +204,8 @@ def report(chain):
     into that clip. song and at say which track the take in use was made for
     and where it starts on it, both None for a clip made without one; end is
     the End marker then (None: the file's end), and last says the clip was
-    made as the track's last, with its ending kept. Read from file headers
+    made as the track's last, with its ending kept. video and video_first are
+    the same for the video track (nexus_video). Read from file headers
     only."""
     from . import nexus_view as view
     folder = os.path.join(view.output_dir(), *reg.chain_rel(chain).split("/"))
@@ -225,11 +226,13 @@ def report(chain):
         rows.append({"clip": k, "frames": frames, "hold": hold, "drop": drop,
                      "song": song, "at": take.get("song_at") if song else None,
                      "end": (take.get("song_end") or None) if song else None,
-                     "last": bool(take.get("song_last")) if song else False})
+                     "last": bool(take.get("song_last")) if song else False,
+                     "video": take.get("video") or None,
+                     "video_first": take.get("video_first")})
     return rows
 
 
-def offset(rows, clip, hold, drop):
+def offset(rows, clip, hold, drop, what="audio track"):
     """Frames from clip 1's start to the start of clip `clip`. rows is
     report(); hold and drop are the join into `clip`, the ones into earlier
     clips are in their own rows."""
@@ -239,8 +242,8 @@ def offset(rows, clip, hold, drop):
     missing = [k for k in range(1, clip) if k not in have]
     if missing:
         raise FileNotFoundError(
-            "[Nexus] Clip %d cannot be placed on the audio track: clip %d is "
-            "not in the chain." % (clip, missing[0]))
+            "[Nexus] Clip %d cannot be placed on the %s: clip %d is "
+            "not in the chain." % (clip, what, missing[0]))
     at = 0
     for k in range(2, clip + 1):
         h, d = (hold, drop) if k == clip else (have[k]["hold"],

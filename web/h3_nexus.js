@@ -515,6 +515,7 @@ const SICON = {
   lrrefine: sv(`<path d="M8 1.5l1.4 3.6 3.6 1.4-3.6 1.4L8 11.5 6.6 7.9 3 6.5l3.6-1.4z"/><path d="M12.5 11l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/>`),
   chain: sv(`<rect x="1.5" y="5.5" width="6" height="5" rx="2"/><rect x="8.5" y="5.5" width="6" height="5" rx="2"/><path d="M6 8h4"/>`),
   song: sv(`<path d="M6 12V3.5l7-1.5v8.5"/><circle cx="4.2" cy="12" r="1.8"/><circle cx="11.2" cy="10.5" r="1.8"/>`),
+  vtrack: sv(`<rect x="1.5" y="3.5" width="13" height="9" rx="1.5"/><path d="M5.8 3.5v9M10.2 3.5v9"/>`),
   enhancer: sv(`<path d="M2.5 13.5l7-7M8.5 2l.5 1.5L10.5 4 9 4.5 8.5 6 8 4.5 6.5 4 8 3.5zM12.5 6l.4 1.1 1.1.4-1.1.4-.4 1.1-.4-1.1-1.1-.4 1.1-.4z"/>`),
   look: sv(`<circle cx="8" cy="8" r="6"/><path d="M8 2v12" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>`),
   help: sv(`<circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.8.6-.8 1.1v.5M8 11.6v.1"/>`),
@@ -845,7 +846,7 @@ app.registerExtension({
         chain_folder: "h3_context", clip_index: 1, segments: 0,
         context_length: 22, audio_context_length: 18, sound_release: 12,
         geiru_drop: false, dense_after: 12,
-        song: "", song_start: 0, song_end: 0,
+        song: "", song_start: 0, song_end: 0, video_track: "", video_start: 0,
         start_image: "", end_image: "",
         ref_images: [], ref_videos: [], ref_audios: [], ref_image_size: "match", ref_image_px: 1024,
         refmods: [],
@@ -982,7 +983,7 @@ app.registerExtension({
           return send();             // the panel's view, for clip 1
         },
         watch: () => JSON.stringify([st.mode, st.chain_folder, st.clip_index, st.frames, st.context_length, st.geiru_drop,
-          st.song, st.song_start, st.start_image, st.end_image,
+          st.song, st.song_start, st.video_track, st.start_image, st.end_image,
           ...["ref_images", "ref_videos", "ref_audios"].map((k) => (st[k] || []).filter((r) => r && r.enabled !== false).map((r) => [r.name || r, r.use_audio]))]),
       });
       work.querySelector("[data-story]").append(story.root);
@@ -1116,7 +1117,7 @@ app.registerExtension({
       const tabsBox = work.querySelector("[data-tabs]");
       const refCount = () => st.mode === "ref"
         ? ["ref_images", "ref_videos", "ref_audios"].reduce((a, k) => a + (st[k] || []).filter((it) => it && it.enabled !== false).length, 0)
-          + (st.refmods || []).filter((r) => r && r.name && r.enabled !== false).length
+          + (st.video_track ? 1 : 0) + (st.refmods || []).filter((r) => r && r.name && r.enabled !== false).length
         : st.mode === "i2v" ? (st.start_image ? 1 : 0) + (st.end_image ? 1 : 0) : 0;
       const renderTabs = () => {
         const t = open.midtab === "refs" ? "refs" : "prompt";
@@ -2186,7 +2187,7 @@ app.registerExtension({
       };
       // whether the chain ends with clip n: the track's end, the
       // story's, or no synced prompt left for the next one
-      const chainEnds = (n) => songCovered(n) || storyDone(n) || hooks.promptsLeft(n) <= 0;
+      const chainEnds = (n) => songCovered(n) || trackCovered(n) || storyDone(n) || hooks.promptsLeft(n) <= 0;
       // the shortest length that reaches the end from `at` seconds. Not
       // under 73 frames, the shortest of the usual clip lengths, or under
       // what Motion Context can hold: the held sound runs on over the Geiru
@@ -2241,6 +2242,7 @@ app.registerExtension({
         const run = st.auto_upscale === "approve" || (st.auto_upscale === "all" && !upDone(n))
           ? queueJob({ kind: "upscale", clip: n }) : null;
         chain.msg = songCovered(n) ? `Clip ${n} reaches the end of the audio track, so the chain is finished.`
+          : trackCovered(n) ? `Clip ${n} reaches the end of the video track, so the chain is finished.`
           : storyDone(n) ? `Clip ${n} is the story's last one, so the film is finished. Raise Clips in the story to keep going.`
           : `Clip ${n} used the last saved prompt, so the chain is finished. Save another prompt to keep going.`;
         renderRail(); renderHead();
@@ -2810,11 +2812,92 @@ app.registerExtension({
           </div>
           <span class="nx-note">Listen and plan on the waveform at the bottom of the panel. Sound reaches back and Sound release are not used while a track is loaded.</span>`}`;
       };
+      // ---- the video track ----
+      // One video the whole chain follows in Reference mode. Places are whole
+      // frames at 24 fps, worked out as nexus_video.place does, only to show
+      // and plan them; the server does its own for the run.
+      let trackInfo = null, trackFor = "", trackErr = "";
+      const trackOn = () => st.mode === "ref" && !!st.video_track && trackInfo?.name === st.video_track;
+      const trackFirst = (off) => Math.round(st.video_start * FPS()) + off;
+      // clip n's part of it. count 0: no new frames left. null: a clip before it is missing
+      const trackPart = (n) => {
+        const H = Number(st.context_length), D = dropNow(), off = songOffset(n, H, D), hold = n > 1 ? H : 0;
+        if (off == null) return null;
+        const left = Math.min(trackInfo.frames - trackFirst(off), Number(st.frames));
+        const count = left < 5 ? 0 : left - (left - 5) % 17;
+        // the clip before already shows the first hold + drop of them
+        return { first: trackFirst(off), hold, count: count > (n > 1 ? H + D : 0) ? count : 0 };
+      };
+      // whether clip n, as made, leaves the next one nothing
+      const trackCovered = (n) => trackOn() && trackPart(n + 1)?.count === 0;
+      const trackNo = () => (st.ref_videos || []).filter(refOn).length + 1;
+      const loadTrack = async () => {
+        const name = trackFor = st.video_track;
+        trackErr = ""; trackInfo = null;
+        if (name) {
+          try {
+            const r = await api.fetchApi(`${BASE}/video_track?name=${encodeURIComponent(name)}`, { timeoutMs: null });
+            const d = await r.json();
+            if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+            if (removed || trackFor !== name) return;
+            trackInfo = { ...d, name };
+          } catch (err) {
+            if (removed || trackFor !== name) return;
+            trackErr = `Could not read the video track: ${err.message || err}`;
+          }
+        }
+        paintTrack();
+      };
+      const trackRead = () => {
+        if (trackErr) return `<span class="nx-warn">${esc(trackErr)}</span>`;
+        if (st.mode !== "ref") return `<span class="nx-warn">Not used: H3 only takes a video in Reference mode.</span>`;
+        if (!trackOn()) return `<span class="nx-note">Reading the video...</span>`;
+        if (trackNo() > LIMIT("ref_videos")) return `<span class="nx-warn">H3 takes ${LIMIT("ref_videos")} reference videos, and yours use them all. Switch one off to make room.</span>`;
+        const n = Number(st.clip_index), p = trackPart(n), at = (f) => songTime(f / FPS());
+        const off = songRows().filter((r) => r.video !== st.video_track || r.video_first !== trackFirst(songOffset(r.clip, r.hold, r.drop))).map((r) => r.clip);
+        const text = !p ? `Where clip ${n} sits depends on the clips before it, and one is missing.`
+          : !p.count ? n > 1 ? `Clip ${n - 1} reaches the end of the video.` : "Start is too close to the end of the video."
+          : `<b>Clip ${n}</b> gets ${at(p.first)} to ${at(p.first + p.count)}, frames ${p.first} to ${p.first + p.count - 1}`
+            + (p.hold ? `. The first ${p.hold} are the ones it holds from clip ${n - 1}` : "")
+            + (p.count < Number(st.frames) ? `. The video ends there, so H3 makes the other ${Number(st.frames) - p.count} without it` : "") + ".";
+        return `<span class="nx-note">${text} In the prompt it is <b>Video ${trackNo()}</b>.</span>`
+          + (off.length ? `<span class="nx-warn">${clipNames(off)} ${off.length === 1 ? "was" : "were"} made without this track or for another part of it. Make ${off.length === 1 ? "it" : "them"} again${off.length > 1 ? ", in order" : ""}.</span>` : "");
+      };
+      const paintTrack = () => {
+        if (removed) return;
+        if (trackFor !== st.video_track) { loadTrack(); return; }
+        scope.querySelectorAll("[data-vtread]").forEach((el) => { el.innerHTML = trackRead(); });
+      };
+      const setTrack = (name) => {
+        if (busy()) return;
+        st.video_track = name; st.video_start = 0; errorText = "";
+        renderRail(); renderRefs(); renderStrip();
+      };
+      const uploadTrack = async (files) => {
+        const f = (files || [])[0];
+        if (!f || busy()) return;
+        if (!(f.type.startsWith("video/") || VIDEO_RE.test(f.name))) { errorText = `${f.name} is not a video.`; renderStrip(); return; }
+        try { const name = await upload(f); if (!removed) setTrack(name); }
+        catch (err) { errorText = "Upload failed: " + err.message; renderStrip(); }
+      };
+      const trackBody = () => {
+        const off = busy() ? " disabled" : "";
+        if (!st.video_track) return `
+          <button class="nx-btn" data-vtadd data-vtdrop${off}>Load a video track</button>
+          <span class="nx-note">One video the whole chain follows, in Reference mode. Each clip gets its own part of it as a reference video, held frames included, so there is nothing to cut. Drop a file here or click.</span>`;
+        return `
+          <div class="nx-row" data-vtdrop style="flex-wrap:nowrap"><b style="flex:1;min-width:0;font-size:.9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(st.video_track)}">${esc(leaf(st.video_track))}</b>
+            <button class="nx-btn sm" data-vtview>View</button><button class="nx-btn sm" data-vtadd${off}>Replace</button><button class="nx-btn sm" data-vtdel${off}>Remove</button></div>
+          <div class="nx-field" title="Where in the video clip 1 starts. The - and + boxes move it one frame. Later clips follow by themselves."><span class="nx-lbl">Start of clip 1 (seconds)</span>
+            <input class="nx-in num" type="number" data-c="video_start" value="${esc(Number(st.video_start.toFixed(3)))}" step="${(1 / FPS()).toFixed(4)}" min="0"${off}/></div>
+          <div class="nx-field" data-vtread></div>
+          <span class="nx-note">Its sound isn't used. For that, load the same file under Audio track too, with the same Start.</span>`;
+      };
       // After a clip finishes: Chain carries on, everything else stops here.
       const chainNext = async () => {
-        // with an audio track, the clip just made decides whether the chain
-        // goes on, so the folder is read again first
-        if (chain.on && st.song) {
+        // with an audio or video track, the clip just made decides whether
+        // the chain goes on, so the folder is read again first
+        if (chain.on && (st.song || st.video_track)) {
           const read = await loadChain();
           if (!chain.waiting || removed) return;
           if (!read) { chain.waiting = false; chain.msg = "Could not read the chain, so Chain stopped."; stopChain(); renderHead(); return; }
@@ -2834,7 +2917,10 @@ app.registerExtension({
         if (fitted) { chain.msg = fitted; renderRail(); }
       };
       // the track is still being read (a workflow just opened)
-      const songWait = async () => { if (st.song && !songInfo) await loadSong(); };
+      const songWait = async () => {
+        if (st.song && !songInfo) await loadSong();
+        if (st.video_track && !trackInfo) await loadTrack();
+      };
       const chainFailed = () => { chain.waiting = false; jobs = []; job = null; stopChain(); renderHead(); renderRail(); up.repaint(); };
       const chainButton = async (what) => {
         if (what === "chain" && chain.on) { stopChain(); renderHead(); return; }
@@ -3190,6 +3276,13 @@ app.registerExtension({
               renderRail();
               return;
             }
+            if (k === "video_start") {
+              const one = stepping && stepping.dir ? st.video_start + stepping.dir / FPS() : parseFloat(v);
+              if (Number.isFinite(one)) st.video_start = Math.min(1e6, Math.max(0, one));
+              if (stepping) { el.value = String(Number(st.video_start.toFixed(3))); paintTrack(); return; }
+              renderRail();
+              return;
+            }
             if (k === "frames") { v = snapUp(v); fitFrom = null; }
             if (k === "width" || k === "height") {
               v = snapDim(v);
@@ -3273,6 +3366,13 @@ app.registerExtension({
         $$("[data-songdrop]").forEach((b) => {
           b.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
           b.addEventListener("drop", async (e) => { e.preventDefault(); e.stopPropagation(); setSong(await dropFiles(e.dataTransfer)); });
+        });
+        $$("[data-vtadd]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); pick("video", "Load a video track", 1, "video/*", ([name]) => setTrack(name), uploadTrack); });
+        $$("[data-vtdel]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); setTrack(""); });
+        $$("[data-vtview]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); peek(st.video_track, "video"); });
+        $$("[data-vtdrop]").forEach((b) => {
+          b.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
+          b.addEventListener("drop", async (e) => { e.preventDefault(); e.stopPropagation(); uploadTrack(await dropFiles(e.dataTransfer)); });
         });
         area.querySelector("[data-geiru]")?.addEventListener("click", (e) => { e.stopPropagation(); st.geiru_drop = !st.geiru_drop; renderRail(); });
       };
@@ -3497,6 +3597,8 @@ app.registerExtension({
           sum: () => `${st.chain_folder || "h3_context"} · carry ${st.context_length}`, body: chainBody },
         { key: "song", label: "Audio track", keys: "audio track song music mp3 wav sound voice lip sync start end soundtrack waveform",
           sum: () => st.song ? leaf(st.song) : "none", body: songBody },
+        { key: "vtrack", label: "Video track", keys: "video track reference guide whole chain start character swap follow motion",
+          sum: () => st.video_track ? leaf(st.video_track) : "none", body: trackBody },
         { key: "upscale", side: "right", label: "Upscale", keys: "upscale scale size model frame rate 48 fps smooth rife film interpolation",
           sum: () => `${st.scale === "Custom" ? `${st.custom_scale}x` : st.scale} · ${st.frame_rate} fps${st.sharpen === true ? ` · sharpen ${Number(st.sharpen_amount).toFixed(2)}` : ""}`, body: upscaleBody },
         { key: "uprefine", side: "right", label: "Upscale refine", keys: "refine upscale strength start noise steps tile budget detail",
@@ -3585,7 +3687,7 @@ app.registerExtension({
           write("frames", st.frames); write("seconds", (st.frames / FPS()).toFixed(2));
           const note = scope.querySelector("[data-lennote]");
           if (note) note.textContent = lengthNote().text;
-          paintSong();
+          paintSong(); paintTrack();
         } else if (k === "width" || k === "height") {
           write("width", st.width); write("height", st.height);
           const mp = scope.querySelector("[data-mp]");
@@ -3683,7 +3785,7 @@ app.registerExtension({
         stepperize(ctlBox);
         restoreFocus(kept);
         work.scrollTop = top;
-        paintSong();
+        paintSong(); paintTrack();
         storyPoke();
       };
       const renderRail = () => {
@@ -3707,6 +3809,7 @@ app.registerExtension({
         restoreFocus(kept);
         railScroll.scrollTop = top; railScroll2.scrollTop = top2; work.scrollTop = top3;
         paintSong();
+        paintTrack();
         renderPromptMode();
       };
 
@@ -4298,6 +4401,7 @@ app.registerExtension({
           refsBox.innerHTML = `
             ${refGroup("ref_images", "Pictures", "Picture", "image/*")}
             ${refGroup("ref_videos", "Video", "Video", "video/*")}
+            ${st.video_track ? `<span class="nx-note">The <b>video track</b> is Video ${trackNo()}: ${esc(leaf(st.video_track))}</span>` : ""}
             ${refGroup("ref_audios", "Sound (a video gives its sound)", "Audio", "audio/*,video/*")}
             <div class="nx-field" data-voices></div>
             <div class="nx-field"><span class="nx-lbl">Reference size</span>
@@ -4318,6 +4422,7 @@ app.registerExtension({
           refsBox.innerHTML = `<div class="nx-ph">Text mode makes the clip from the prompt alone. Switch to First / Last or Reference to add pictures, video, sound or RefMods.</div><div class="nx-field" data-voices hidden></div>`;
         }
         bindRefs();
+        paintTrack();
         voiceHTML = "";
         paintVoices();
         hooks.bindNotes();
@@ -5373,6 +5478,7 @@ app.registerExtension({
         out.segments = num(out.segments, 0, 0, 9999, true);
         out.song_start = num(out.song_start, 0, 0, 1e6);
         out.song_end = num(out.song_end, 0, 0, 1e6);
+        out.video_start = num(out.video_start, 0, 0, 1e6);
         if (!(h.windows || [5, 22, 39, 56]).includes(out.context_length)) out.context_length = d.context_length;
         out.audio_context_length = num(out.audio_context_length, d.audio_context_length, 0, h.sound_max || 240, true);
         out.sound_release = num(out.sound_release, d.sound_release, 0, h.release_max || 120, true);
